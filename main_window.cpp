@@ -43,16 +43,16 @@ static QString translucent(const QColor& color, qreal opacity)
 static QString build_style_sheet(const reading_theme& theme)
 {
     QString sheet = R"(
-        QToolBar, QStatusBar { background: transparent; border: none; }
-        QToolBar { spacing: 4px; padding: 4px 8px; }
+        QStatusBar { background: transparent; border: none; }
+        QToolBar { background: transparent; border: none; border-bottom: 1px solid @line; spacing: 4px; padding: 5px; }
         QStatusBar::item { border: none; }
-        QToolBar QToolButton { color: @text; background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 5px 7px; }
-        QToolBar QToolButton:hover { background: @hover; }
-        QToolBar QToolButton:checked { background: @selected; }
-        QToolBar QToolButton:focus { border-color: @accent; }
-        QToolBar QToolButton:disabled { color: @muted; }
-        QToolBar QToolButton::menu-indicator { image: none; }
-        #searchInput { color: @text; background: @hover; border: 1px solid @line; border-radius: 4px; padding: 4px 8px; }
+        QToolBar > QToolButton { color: @text; background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 4px 10px; min-height: 20px; }
+        QToolBar > QToolButton:hover { background: @hover; }
+        QToolBar > QToolButton:checked { color: @accent; }
+        QToolBar > QToolButton:focus { border-color: @accent; }
+        QToolBar > QToolButton:disabled { color: @muted; }
+        QToolBar > QToolButton::menu-indicator { image: none; }
+        #searchInput { color: @text; background: @hover; border: 1px solid transparent; border-radius: 4px; padding: 0 8px; }
         #searchInput:focus { border-color: @accent; }
         #searchCount { color: @muted; padding: 0 4px; }
         #novelView, #chapterList, #welcomeRecentList { background: transparent; border: none; }
@@ -200,7 +200,7 @@ void main_window::setup_tool_bar()
     main_tool_bar_->addAction(open_file_action_);
     recent_files_menu_ = new QMenu(this);
     recent_files_menu_->setToolTipsVisible(true);
-    recent_files_action_ = add_menu_button("最近 ▾", recent_files_menu_);
+    recent_files_action_ = add_menu_button("最近", recent_files_menu_);
 
     auto* spacer = new QWidget();
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -213,15 +213,22 @@ void main_window::setup_tool_bar()
     search_input_->setToolTip("搜索全文（Ctrl+F）");
     search_input_->setClearButtonEnabled(true);
     search_input_->setFixedWidth(160);
+    search_input_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);    // 与按钮等高，按钮高度随字体变化
     main_tool_bar_->addWidget(search_input_);
     search_count_label_ = new QLabel();
     search_count_label_->setObjectName("searchCount");
     search_count_action_ = main_tool_bar_->addWidget(search_count_label_);
     find_prev_action_ = main_tool_bar_->addAction("上一个");
     find_next_action_ = main_tool_bar_->addAction("下一个");
+    find_prev_action_->setIconText("↑");
+    find_next_action_->setIconText("↓");
+    for (QAction* action : {find_prev_action_, find_next_action_})
+    {
+        main_tool_bar_->widgetForAction(action)->setAccessibleName(action->text());
+    }
 
     reading_settings_action_ = main_tool_bar_->addAction("阅读设置");
-    add_menu_button("更多 ▾", more_menu_);
+    add_menu_button("更多", more_menu_);
 
     connect(add_window_action("搜索", QKeySequence::Find), &QAction::triggered, this, &main_window::focus_search);
     on_app_state_search_results_changed();

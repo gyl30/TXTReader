@@ -423,6 +423,13 @@ class test_reader : public QObject
         const auto* tool_bar = r.window->findChild<QToolBar*>();
         QVERIFY(!tool_bar->findChild<QToolButton*>("qt_toolbar_ext_button")->isVisible());
         QVERIFY(r.search_input->isVisible());
+        for (const auto* button : tool_bar->findChildren<QToolButton*>(QString(), Qt::FindDirectChildrenOnly))
+        {
+            if (button->isVisible())
+            {
+                QCOMPARE(button->height(), r.search_input->height());
+            }
+        }
     }
 
     void sidebar_width_is_adjustable_and_remembered()
@@ -542,6 +549,7 @@ class test_reader : public QObject
             QVERIFY2(contrast(theme.text, theme.background) >= 7.0, qPrintable(theme.id));
             QVERIFY2(contrast(theme.muted_text, theme.background) >= 4.5, qPrintable(theme.id));
             QVERIFY2(contrast(theme.accent_text, theme.accent) >= 4.5, qPrintable(theme.id));
+            QVERIFY2(contrast(theme.accent, theme.background) >= 4.5, qPrintable(theme.id));
         }
     }
 
