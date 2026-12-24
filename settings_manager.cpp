@@ -243,17 +243,6 @@ void settings_manager::set_letter_spacing(qreal spacing)
     }
 }
 
-void settings_manager::set_max_chars_per_line(int count)
-{
-    if (max_chars_per_line_ != count)
-    {
-        max_chars_per_line_ = count;
-        QSettings settings(kSelfName, kSelfName);
-        settings.setValue(kMaxCharsPerLine, count);
-        emit reading_style_changed();
-    }
-}
-
 reading_style settings_manager::get_reading_style() const { return {view_font_, line_spacing_, letter_spacing_, max_chars_per_line_}; }
 
 QString settings_manager::get_theme_id() const { return theme_id_; }

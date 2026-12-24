@@ -60,7 +60,10 @@ class novel_view : public QAbstractScrollArea
     // 目标章节必须已显示。内容不足以滚动到位时返回 false，加载后续章节后可重试。
     bool scroll_to_top(const txtreader::parser::ChapterPosition& position);
     bool scroll_to_center(const txtreader::parser::ChapterPosition& position);
+    void scroll_by_lines(int lines);
+    void scroll_by_pages(qreal pages);
     void set_search_highlight(const QString& keyword, const txtreader::parser::ChapterPosition& current_match);
+
    signals:
     void need_previous_chapter();
     void need_next_chapter();
@@ -87,6 +90,7 @@ class novel_view : public QAbstractScrollArea
     [[nodiscard]] const chapter_layout* find_chapter(int chapter_index) const;
     [[nodiscard]] qreal line_top(const txtreader::parser::ChapterPosition& position) const;
     bool scroll_to(qreal y);
+    void scroll_by(int distance);
     [[nodiscard]] bool has_selection() const;
     void append_search_formats(int chapter_index, const paragraph_layout& para, QVector<QTextLayout::FormatRange>& formatting) const;
     void update_scrollbar();
@@ -100,6 +104,7 @@ class novel_view : public QAbstractScrollArea
    private:
     QList<chapter_layout> chapter_layouts_;
     qreal total_height_ = 0.0;
+    int pending_scroll_up_ = 0;
 
     reading_style style_;
     qreal column_left_ = 0.0;

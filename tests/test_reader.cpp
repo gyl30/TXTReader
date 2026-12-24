@@ -1,7 +1,5 @@
 #include <QAction>
 #include <QClipboard>
-#include <QDoubleSpinBox>
-#include <QSpinBox>
 #include <QPushButton>
 #include <QSplitter>
 #include <QToolBar>
@@ -211,7 +209,10 @@ class test_reader : public QObject
         r.open_and_wait(write_book("font.txt", 5, 60));
         r.view->verticalScrollBar()->setValue(4000);
         const auto before = r.view->reading_position();
-        r.window->findChild<QDoubleSpinBox*>()->setValue(48);    // 面板第一项是字号
+        for (int i = 0; i < 10; ++i)
+        {
+            r.click_action("字体+");
+        }
         const auto after = r.view->reading_position();
         QCOMPARE(after.chapter_index, before.chapter_index);
         QVERIFY(qAbs(after.offset - before.offset) < 60);
@@ -272,7 +273,7 @@ class test_reader : public QObject
         reader r;
         r.open_and_wait(write_file("english.txt", QByteArray("It was a dark and stormy night.\n").repeated(300)));
         r.search("中文");
-        QVERIFY(!r.find_action("下一个")->isVisible());
+        QVERIFY(!r.find_action("下一个")->isEnabled());
         r.search("stormy");
         QVERIFY(r.find_action("下一个")->isVisible());
     }
@@ -353,16 +354,17 @@ class test_reader : public QObject
             }
             return -1;
         };
+        r.open_and_wait(write_book("speed.txt", 5, 60));
         r.click_action("自动滚动");
         QVERIFY(running_interval() > 0);
-        for (QSpinBox* spin : r.window->findChildren<QSpinBox*>())
-        {
-            if (spin->suffix().contains("像素/秒"))
-            {
-                spin->setValue(100);
-            }
-        }
-        QCOMPARE(running_interval(), 10);
+        const int interval = running_interval();
+        r.click_action("加速");
+        QCOMPARE(running_interval(), interval - 1);
+        r.click_action("减速");
+        r.click_action("减速");
+        QCOMPARE(running_interval(), interval + 1);
+        r.click_action("停止滚动");
+        QCOMPARE(running_interval(), -1);
     }
 
     void body_text_is_centered_with_margins_and_limited_width_data()
@@ -410,26 +412,148 @@ class test_reader : public QObject
         QFont spaced = font;
         spaced.setLetterSpacing(QFont::AbsoluteSpacing, 1.5);
         const qreal char_width = QFontMetricsF(spaced).horizontalAdvance("国");
-        QVERIFY2(qAbs(left - right_margin) <= char_width, qPrintable(QString("%1 %2").arg(left).arg(right_margin)));
+        QVERIFY2(qAbs(left - right_margin) <= char_width / 4, qPrintable(QString("%1 %2").arg(left).arg(right_margin)));
         QVERIFY(right - left <= (max_chars * char_width) + 1);
     }
 
-    void every_toolbar_item_fits_at_minimum_width_while_searching()
+    void toolbar_shows_every_function_in_one_row_at_minimum_width()
     {
         reader r;
         r.open_and_wait(write_book("toolbar.txt", 60, 30));
         r.window->resize(r.window->minimumSize());
+        // 切换后文字最长的状态
+        r.click_action("开启动态背景");
+        r.click_action("自动滚动");
         r.search("竹林");
+
+        QCOMPARE(r.window->findChildren<QToolBar*>().size(), 1);
         const auto* tool_bar = r.window->findChild<QToolBar*>();
-        QVERIFY(!tool_bar->findChild<QToolButton*>("qt_toolbar_ext_button")->isVisible());
-        QVERIFY(r.search_input->isVisible());
-        for (const auto* button : tool_bar->findChildren<QToolButton*>(QString(), Qt::FindDirectChildrenOnly))
+        QStringList texts;
+        for (const QAction* action : tool_bar->actions())
         {
-            if (button->isVisible())
+            if (!action->text().isEmpty())
             {
-                QCOMPARE(button->height(), r.search_input->height());
+                texts.append(action->text());
+                QVERIFY2(tool_bar->widgetForAction(const_cast<QAction*>(action))->isVisible(), qPrintable(action->text()));
             }
         }
+        QCOMPARE(texts,
+                 QStringList({"打开",  "最近",  "目录",     "设置字体", "字体+",        "字体-",    "行距+",  "行距-", "字距+",
+                              "字距-", "停止滚动", "加速", "减速",     "关闭动态背景", "切换背景", "上一个", "下一个"}));
+        QVERIFY(!tool_bar->findChild<QToolButton*>("qt_toolbar_ext_button")->isVisible());
+        QVERIFY(r.search_input->isVisible());
+    }
+
+    void step_buttons_change_layout_and_are_remembered()
+    {
+        const auto style = [] { return settings_manager().get_reading_style(); };
+        const reading_style before = style();
+        {
+            reader r;
+            for (const char* name : {"字体+", "行距+", "字距+"})
+            {
+                r.click_action(name);
+            }
+        }
+        QCOMPARE(style().font.pointSizeF(), before.font.pointSizeF() + 2.0);
+        QCOMPARE(style().line_spacing, before.line_spacing + 0.1);
+        QCOMPARE(style().letter_spacing, before.letter_spacing + 0.5);
+        reader r;
+        for (const char* name : {"字体-", "行距-", "字距-"})
+        {
+            r.click_action(name);
+        }
+        QCOMPARE(style().font.pointSizeF(), before.font.pointSizeF());
+        QCOMPARE(style().line_spacing, before.line_spacing);
+        QCOMPARE(style().letter_spacing, before.letter_spacing);
+    }
+
+    void vim_keys_scroll_by_line_and_page()
+    {
+        reader r;
+        r.open_and_wait(write_book("motions.txt", 5, 100));
+        r.window->activateWindow();
+        const auto* bar = r.view->verticalScrollBar();
+        const int page = r.view->viewport()->height();
+        const auto distance = [&](Qt::Key key, Qt::KeyboardModifiers modifiers)
+        {
+            const int before = bar->value();
+            QTest::keyClick(r.window, key, modifiers);
+            return bar->value() - before;
+        };
+        const int line = distance(Qt::Key_J, Qt::NoModifier);
+        QVERIFY(line > 0 && line < page / 2);
+        QCOMPARE(distance(Qt::Key_K, Qt::NoModifier), -line);
+        QCOMPARE(distance(Qt::Key_F, Qt::ControlModifier), page);
+        QCOMPARE(distance(Qt::Key_B, Qt::ControlModifier), -page);
+        QCOMPARE(distance(Qt::Key_D, Qt::ControlModifier), qRound(page / 2.0));
+        QCOMPARE(distance(Qt::Key_U, Qt::ControlModifier), -qRound(page / 2.0));
+
+        r.list->setFocus();    // 点过目录后焦点在列表上
+        const int before = bar->value();
+        QTest::keyClick(r.list, Qt::Key_J);
+        QCOMPARE(bar->value() - before, line);
+        QCOMPARE(r.list->currentRow(), 0);
+    }
+
+    void vim_keys_jump_between_chapters_and_book_ends()
+    {
+        reader r;
+        r.open_and_wait(write_book("jumps.txt", 50, 60));
+        r.window->activateWindow();
+        const auto chapter = [&r] { return r.window->reading_position().chapter_index; };
+        const auto twice = [&r](Qt::Key key)
+        {
+            QTest::keyClick(r.window, key);
+            QTest::keyClick(r.window, key);
+        };
+        twice(Qt::Key_BracketRight);
+        QTRY_COMPARE(chapter(), 1);
+        twice(Qt::Key_BracketLeft);
+        QTRY_COMPARE(chapter(), 0);
+
+        QTest::keyClick(r.window, Qt::Key_G, Qt::ShiftModifier);
+        QTRY_COMPARE(chapter(), 49);
+        r.settle();
+        QCOMPARE(r.view->verticalScrollBar()->value(), r.view->verticalScrollBar()->maximum());
+
+        twice(Qt::Key_G);
+        QTRY_COMPARE(chapter(), 0);
+        QTRY_COMPARE(r.view->verticalScrollBar()->value(), 0);
+        QTest::keyClick(r.window, Qt::Key_J);
+        twice(Qt::Key_G);
+        QTRY_COMPARE(r.view->verticalScrollBar()->value(), 0);
+    }
+
+    void scrolling_up_from_chapter_top_continues_into_previous_chapter()
+    {
+        reader r;
+        r.open_and_wait(write_book("upward.txt", 20, 60));
+        r.window->activateWindow();
+        emit r.window->chapter_selected(10);
+        r.settle();
+        QCOMPARE(r.window->reading_position().chapter_index, 10);
+        QTest::keyClick(r.window, Qt::Key_B, Qt::ControlModifier);
+        QTRY_COMPARE(r.window->reading_position().chapter_index, 9);
+    }
+
+    void vim_keys_search_and_type_normally_in_search_box()
+    {
+        reader r;
+        r.open_and_wait(write_file("keys.txt", "第1章 甲\njk one\n第2章 乙\njk two\n第3章 丙\njk three\n"));
+        r.window->activateWindow();
+        const auto count = [&r] { return r.window->findChild<QLabel*>("searchCount")->text(); };
+        QTest::keyClick(r.window, Qt::Key_Slash);
+        QTRY_VERIFY(r.search_input->hasFocus());
+        QTest::keyClicks(r.search_input, "jk");
+        QCOMPARE(r.search_input->text(), QString("jk"));
+        QTest::keyClick(r.search_input, Qt::Key_Return);
+        QVERIFY(!r.search_input->hasFocus());
+        QTRY_COMPARE(count(), QString("1 / 3"));
+        QTest::keyClick(r.window, Qt::Key_N);
+        QCOMPARE(count(), QString("2 / 3"));
+        QTest::keyClick(r.window, Qt::Key_N, Qt::ShiftModifier);
+        QCOMPARE(count(), QString("1 / 3"));
     }
 
     void sidebar_width_is_adjustable_and_remembered()
@@ -480,27 +604,23 @@ class test_reader : public QObject
         QTRY_VERIFY(r.window->findChild<QPushButton*>("welcomeOpenButton")->isVisible());
     }
 
-    void theme_choice_is_applied_and_remembered()
+    void switching_background_cycles_themes_and_is_remembered()
     {
-        const auto pick = [](const reader& r, const QString& name)
-        {
-            for (QToolButton* button : r.window->findChildren<QToolButton*>())
-            {
-                if (button->text() == name)
-                {
-                    button->click();
-                }
-            }
-        };
-        const auto background = [](const reader& r) { return r.window->grab().toImage().pixelColor(r.window->rect().center().x(), 60); };
+        const auto background = [](const reader& r)
+        { return r.window->grab().toImage().pixelColor(r.window->rect().center().x(), r.window->height() - 60); };
+        const auto& themes = reading_themes();
         {
             reader r;
-            QVERIFY(background(r).lightnessF() > 0.8);
-            pick(r, "夜间");
-            QVERIFY(background(r).lightnessF() < 0.2);
+            for (const auto& theme : themes)
+            {
+                QCOMPARE(background(r), theme.background);
+                r.click_action("切换背景");
+            }
+            QCOMPARE(background(r), themes.first().background);
+            r.click_action("切换背景");
         }
         reader r;
-        QVERIFY(background(r).lightnessF() < 0.2);
+        QCOMPARE(background(r), themes[1].background);
     }
 
     void body_and_labels_use_theme_text_color()
@@ -553,20 +673,28 @@ class test_reader : public QObject
         }
     }
 
-    void full_screen_hides_chrome_and_search_shortcut_brings_it_back()
+    void full_screen_hides_chrome_and_search_brings_it_back()
     {
         reader r;
         r.open_and_wait(write_book("full.txt", 3, 30));
         auto* tool_bar = r.window->findChild<QToolBar*>();
         r.window->activateWindow();
-        QTest::keyClick(r.window, Qt::Key_F11);
+        QTest::keyClick(r.window, Qt::Key_P, Qt::ControlModifier);
         QTRY_VERIFY(r.window->isFullScreen());
         QVERIFY(!tool_bar->isVisible());
-        QTest::keyClick(r.window, Qt::Key_F, Qt::ControlModifier);
+        QTest::keyClick(r.window, Qt::Key_Slash);
         QTRY_VERIFY(r.search_input->hasFocus());
+        QTest::keyClick(r.window, Qt::Key_Escape);
+        QVERIFY(!r.search_input->hasFocus());
+        QVERIFY(!tool_bar->isVisible());
+        QVERIFY(r.window->isFullScreen());
         QTest::keyClick(r.window, Qt::Key_Escape);
         QTRY_VERIFY(!r.window->isFullScreen());
         QVERIFY(tool_bar->isVisible());
+        QTest::keyClick(r.window, Qt::Key_P, Qt::ControlModifier);
+        QTRY_VERIFY(r.window->isFullScreen());
+        QTest::keyClick(r.window, Qt::Key_P, Qt::ControlModifier);
+        QTRY_VERIFY(!r.window->isFullScreen());
     }
 
     void closing_without_tray_quits()

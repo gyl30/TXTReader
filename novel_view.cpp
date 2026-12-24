@@ -61,8 +61,10 @@ void novel_view::set_reading_style(const reading_style& style)
 void novel_view::update_column()
 {
     const qreal available = qMax(1.0, viewport()->width() - (2 * kMinimumMargin));
-    const qreal limit = qCeil(QFontMetricsF(style_.font).horizontalAdvance("国") * style_.max_chars_per_line);
-    column_width_ = qMin(available, limit);
+    const qreal char_width = QFontMetricsF(style_.font).horizontalAdvance("国");
+    // 取整数个字宽，否则不足一个字的余量会全部留在右侧，看起来偏左
+    const int chars_per_line = qBound(1, qFloor(available / char_width), style_.max_chars_per_line);
+    column_width_ = qCeil(char_width * chars_per_line);
     column_left_ = qFloor((viewport()->width() - column_width_) / 2);
 }
 
@@ -70,6 +72,7 @@ void novel_view::clear_content()
 {
     chapter_layouts_.clear();
     total_height_ = 0;
+    pending_scroll_up_ = 0;
     clear_selection();
     update_scrollbar();
     viewport()->update();
@@ -82,7 +85,7 @@ void novel_view::prepend_chapter_content(int chapter_index, const QString& conte
     layout_chapter(new_layout, content, has_heading);
 
     const qreal new_height = new_layout.height;
-    const int old_scroll_value = verticalScrollBar()->value();
+    const int old_scroll_value = verticalScrollBar()->value() - std::exchange(pending_scroll_up_, 0);
 
     for (auto& chapter_layout : chapter_layouts_)
     {
@@ -576,9 +579,29 @@ bool novel_view::needs_next_chapter() const
     return !chapter_layouts_.isEmpty() && verticalScrollBar()->value() > verticalScrollBar()->maximum() - (viewport()->height() / 2);
 }
 
+void novel_view::scroll_by_lines(int lines) { scroll_by(qRound(lines * QFontMetricsF(style_.font).height() * style_.line_spacing)); }
+
+void novel_view::scroll_by_pages(qreal pages) { scroll_by(qRound(pages * viewport()->height())); }
+
+void novel_view::scroll_by(int distance)
+{
+    const int target = verticalScrollBar()->value() + distance;
+    verticalScrollBar()->setValue(target);
+    if (target < 0 && first_displayed_chapter_index() > 0)
+    {
+        // 上一章还没加载，剩下的距离等它加载后再滚
+        pending_scroll_up_ = -target;
+        emit need_previous_chapter();
+    }
+}
+
 void novel_view::on_scroll_value_changed(int value)
 {
     viewport()->update();
+    if (value > 0)
+    {
+        pending_scroll_up_ = 0;
+    }
 
     if (!chapter_layouts_.isEmpty() && value < viewport()->height() / 2)
     {

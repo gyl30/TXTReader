@@ -56,6 +56,7 @@ class app_controller : public QObject
     void setup_connections();
     void load_new_file(const QString& file_path, const QString& regex);
     void go_to(const scroll_target& target);
+    void go_to_text_offset(qsizetype text_offset);
     void open_position(const scroll_target& target);
     void settle_pending_target();
     void request_chapter(int chapter_index);

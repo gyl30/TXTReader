@@ -1,6 +1,8 @@
 #ifndef TXTREADER_MAIN_WINDOW_H
 #define TXTREADER_MAIN_WINDOW_H
 
+#include <functional>
+
 #include <QColor>
 #include <QList>
 #include <QMainWindow>
@@ -23,7 +25,6 @@ class QStackedWidget;
 class QTimer;
 class QToolBar;
 class novel_view;
-class reading_settings_panel;
 class welcome_page;
 
 class main_window : public QMainWindow
@@ -63,6 +64,8 @@ class main_window : public QMainWindow
     void open_recent_file_triggered(const QVariantMap& file_info);
     void clear_recent_files_triggered();
     void chapter_selected(int index);
+    void book_start_triggered();
+    void book_end_triggered();
     void regex_dialog_triggered();
     void application_quit_triggered();
     void save_progress_requested();
@@ -79,11 +82,13 @@ class main_window : public QMainWindow
     void perform_auto_scroll();
     void on_auto_scroll_toggled(bool enabled);
     void on_dynamic_background_toggled(bool enabled);
-    void on_theme_picked(const QString& theme_id);
+    void switch_to_next_theme();
     void change_to_next_color_scheme();
     void on_select_font_dialog();
     void toggle_full_screen();
     void focus_search();
+    void leave_search();
+    void on_escape();
 
     void on_app_state_cleared();
     void on_app_state_chapters_loaded();
@@ -96,12 +101,17 @@ class main_window : public QMainWindow
    private:
     void setup_ui();
     void setup_tool_bar();
-    void setup_more_menu();
+    void set_reading_actions_enabled(bool enabled);
+    void setup_shortcuts();
     void setup_status_bar();
     void setup_timers();
     void setup_connections();
     void setup_color_schemes();
     QAction* add_window_action(const QString& text, const QKeySequence& shortcut);
+    void add_step_action(const QString& text, const std::function<void()>& step);
+    void change_font_size(qreal delta);
+    void change_line_spacing(qreal delta);
+    void change_letter_spacing(qreal delta);
     void populate_recent_files_menu();
     void apply_reading_style();
     void apply_theme();
@@ -130,7 +140,6 @@ class main_window : public QMainWindow
     QSplitter* splitter_;
     QListWidget* chapter_list_;
     novel_view* novel_view_;
-    reading_settings_panel* settings_panel_;
 
     QToolBar* main_tool_bar_;
     QAction* toggle_list_action_;
@@ -139,14 +148,12 @@ class main_window : public QMainWindow
     QMenu* recent_files_menu_;
     QLineEdit* search_input_;
     QLabel* search_count_label_;
-    QAction* search_count_action_;
     QAction* find_prev_action_;
     QAction* find_next_action_;
-    QAction* reading_settings_action_;
-    QMenu* more_menu_;
     QAction* scroll_action_;
-    QAction* full_screen_action_;
-    QAction* leave_full_screen_action_;
+    QAction* dynamic_background_action_;
+    QAction* switch_theme_action_;
+    QList<QAction*> motion_actions_;
 
     tray_icon* tray_icon_ = nullptr;
     QLabel* status_chapter_label_ = nullptr;

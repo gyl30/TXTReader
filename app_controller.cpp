@@ -38,6 +38,8 @@ void app_controller::setup_connections()
     connect(main_window_, &main_window::open_recent_file_triggered, this, &app_controller::on_open_recent_file_triggered);
     connect(main_window_, &main_window::clear_recent_files_triggered, this, &app_controller::on_clear_recent_files_triggered);
     connect(main_window_, &main_window::chapter_selected, this, &app_controller::on_chapter_selected);
+    connect(main_window_, &main_window::book_start_triggered, this, [this]() { go_to_text_offset(0); });
+    connect(main_window_, &main_window::book_end_triggered, this, [this]() { go_to_text_offset(app_state_->text_length()); });
     connect(main_window_, &main_window::regex_dialog_triggered, this, &app_controller::on_regex_dialog_triggered);
     connect(main_window_, &main_window::application_quit_triggered, this, &app_controller::on_application_quit);
 
@@ -153,6 +155,14 @@ void app_controller::go_to(const scroll_target& target)
     else
     {
         open_position(target);
+    }
+}
+
+void app_controller::go_to_text_offset(qsizetype text_offset)
+{
+    if (app_state_->total_chapters() > 0)
+    {
+        go_to({txtreader::parser::locate(app_state_->chapters(), text_offset), scroll_alignment::top});
     }
 }
 

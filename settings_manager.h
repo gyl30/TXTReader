@@ -34,7 +34,6 @@ class settings_manager : public QObject
 
     void set_letter_spacing(qreal spacing);
 
-    void set_max_chars_per_line(int count);
     reading_style get_reading_style() const;
 
     QString get_theme_id() const;

@@ -4,3 +4,22 @@
 
 
 <img width="2560" height="1540" alt="image" src="https://github.com/user-attachments/assets/6edf0409-e91b-42eb-8ddf-1aa1dedcc814" />
+
+## 快捷键
+
+移动和搜索与 vim 一致。
+
+| 按键 | 功能 |
+|---|---|
+| `j` / `k` | 向下 / 向上一行 |
+| `Ctrl+D` / `Ctrl+U` | 向下 / 向上半页 |
+| `Ctrl+F` / `Ctrl+B` | 向下 / 向上一页 |
+| `gg` / `G` | 全书开头 / 末尾 |
+| `]]` / `[[` | 下一章 / 上一章 |
+| `/` | 搜索，回车确认 |
+| `n` / `N` | 下一个 / 上一个搜索结果 |
+| `Esc` | 离开搜索框，或退出全屏 |
+| `Ctrl+P` | 切换全屏 |
+| `Ctrl+O` | 打开文件 |
+| `Ctrl+R` | 设置章节规则 |
+| `F5` | 开始 / 停止自动滚动 |
