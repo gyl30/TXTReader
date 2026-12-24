@@ -1,3 +1,5 @@
+#include <functional>
+#include <array>
 #include <QAction>
 #include <QClipboard>
 #include <QPushButton>
@@ -5,6 +7,7 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QScrollBar>
@@ -18,6 +21,8 @@
 #include "app_controller.h"
 #include "novel_view.h"
 #include "src/parser/chapter_parser.h"
+#include "src/ui/dialogs.h"
+#include "src/ui/reading_status_bar.h"
 
 static const QString kSentence = "夜色渐深，山间的风吹过竹林，他握紧了手中的长剑，心中思绪万千。\n";
 
@@ -195,12 +200,94 @@ class test_reader : public QObject
     {
         reader r;
         r.open_and_wait(write_book("status.txt", 3, 60));
-        QStringList labels;
-        for (const QLabel* label : r.window->findChildren<QLabel*>())
+        const auto* chapter = r.window->findChild<QLabel*>("statusChapter");
+        QTRY_COMPARE(chapter->text(), QString("第1章 标题1"));    // 先显示几秒章节数提示
+    }
+
+    void status_notice_gives_way_to_chapter()
+    {
+        reading_status_bar bar;
+        auto* chapter = bar.findChild<QLabel*>("statusChapter");
+        bar.set_chapter("第一章");
+        bar.show_notice("找到 3 个结果", 50);
+        bar.set_chapter("第二章");
+        QCOMPARE(chapter->text(), QString("找到 3 个结果"));
+        QTRY_COMPARE(chapter->text(), QString("第二章"));
+    }
+
+    void long_chapter_title_does_not_widen_window()
+    {
+        reader r;
+        const int before = r.window->minimumSizeHint().width();
+        r.window->set_status_message(QString("长").repeated(500), "");
+        QCOMPARE(r.window->minimumSizeHint().width(), before);
+    }
+
+    void text_starts_at_the_same_edge_in_every_area()
+    {
+        for (const auto& theme : reading_themes())
         {
-            labels.append(label->text().trimmed());
+            QSettings("TXTReader", "TXTReader").setValue("theme", theme.id);
+            reader r;
+            r.open_and_wait(write_book("edges.txt", 30, 30));
+            r.window->set_status_message("国国国", "");
+            reader::settle();
+            const QImage image = r.window->grab().toImage();
+            // 与该行底色差别明显的第一个像素。跳过边框和选中项左侧的标记。
+            const auto first_ink = [&](const QWidget* widget, const QRect& area)
+            {
+                const QPoint origin = widget->mapTo(r.window, area.topLeft());
+                for (int x = 6; x < 60; ++x)
+                {
+                    for (int y = 3; y < area.height() - 3; ++y)
+                    {
+                        const QColor ground = image.pixelColor(origin.x() + 5, origin.y() + y);
+                        if (qAbs(qGray(image.pixel(origin.x() + x, origin.y() + y)) - qGray(ground.rgb())) > 60)
+                        {
+                            return origin.x() + x;
+                        }
+                    }
+                }
+                return -1;
+            };
+            const auto* title = r.window->findChild<QWidget*>("titleBar");
+            const auto* tool_bar = r.window->findChild<QToolBar*>();
+            const auto* status = r.window->findChild<reading_status_bar*>();
+            const QList<int> edges = {first_ink(title, title->rect()),
+                                      first_ink(tool_bar, tool_bar->rect()),
+                                      first_ink(r.list->viewport(), r.list->visualItemRect(r.list->item(2))),
+                                      first_ink(status, status->rect())};
+            const auto [low, high] = std::minmax_element(edges.begin(), edges.end());
+            QVERIFY2(*low > 0 && *high - *low <= 3,
+                     qPrintable(QString("%1: %2 %3 %4 %5").arg(theme.id).arg(edges[0]).arg(edges[1]).arg(edges[2]).arg(edges[3])));
         }
-        QVERIFY2(labels.contains("第1章 标题1"), qPrintable(labels.join("|")));
+    }
+
+    void search_highlight_follows_theme()
+    {
+        for (const auto& theme : reading_themes())
+        {
+            QSettings("TXTReader", "TXTReader").setValue("theme", theme.id);
+            reader r;
+            r.open_and_wait(write_file("highlight.txt", QString("第1章 标题\n竹林一竹林一竹林\n").toUtf8()));
+            r.search("竹林");
+            reader::settle();
+            const QImage image = r.window->grab().toImage();
+            const QPoint origin = r.view->viewport()->mapTo(r.window, QPoint(0, 0));
+            int accent = 0;
+            int yellow = 0;
+            for (int y = 0; y < r.view->viewport()->height(); ++y)
+            {
+                for (int x = 0; x < r.view->viewport()->width(); ++x)
+                {
+                    const QColor color = image.pixelColor(origin + QPoint(x, y));
+                    accent += color == theme.accent ? 1 : 0;
+                    yellow += color.hsvHue() >= 55 && color.hsvHue() <= 65 && color.hsvSaturation() > 140 ? 1 : 0;
+                }
+            }
+            QVERIFY2(accent > 100, qPrintable(theme.id));
+            QCOMPARE(yellow, 0);
+        }
     }
 
     void font_change_keeps_position()
@@ -444,6 +531,167 @@ class test_reader : public QObject
         QVERIFY(r.search_input->isVisible());
     }
 
+    void xp_theme_styles_toolbar_sidebar_and_scrollbar()
+    {
+        QSettings("TXTReader", "TXTReader").setValue("theme", "xp");
+        reader r;
+        r.open_and_wait(write_book("xp.txt", 80, 30));
+        r.window->resize(r.window->minimumSize());
+        reader::settle();
+        auto* tool_bar = r.window->findChild<QToolBar*>();
+        QVERIFY(!tool_bar->findChild<QToolButton*>("qt_toolbar_ext_button")->isVisible());
+
+        const QImage image = r.window->grab().toImage();
+        const auto color_at = [&](const QWidget* widget, const QPoint& point) { return image.pixelColor(widget->mapTo(r.window, point)); };
+        QVERIFY(color_at(tool_bar, {1, tool_bar->height() - 4}) != QColor(Qt::white));
+        const QWidget* rows = r.list->viewport();
+        QCOMPARE(color_at(rows, {rows->width() - 4, r.list->visualItemRect(r.list->item(0)).center().y()}), QColor("#316AC5"));
+        QCOMPARE(color_at(rows, {rows->width() - 4, r.list->visualItemRect(r.list->item(2)).center().y()}), QColor("#D6DFF7"));
+
+        // 箭头图片能从资源里加载
+        const QScrollBar* bar = r.list->verticalScrollBar();
+        QVERIFY(bar->isVisible());
+        bool arrow_found = false;
+        for (int y = 0; y < 17; ++y)
+        {
+            for (int x = 0; x < bar->width(); ++x)
+            {
+                arrow_found = arrow_found || color_at(bar, {x, y}) == QColor("#4D6185");
+            }
+        }
+        QVERIFY(arrow_found);
+    }
+
+    void reading_area_is_one_plain_surface()
+    {
+        for (const auto& theme : reading_themes())
+        {
+            QSettings("TXTReader", "TXTReader").setValue("theme", theme.id);
+            reader r;
+            r.open_and_wait(write_book("surface.txt", 3, 60));
+            r.window->resize(1900, 800);
+            reader::settle();
+            r.view->verticalScrollBar()->setValue(0);
+            const QImage image = r.window->grab().toImage();
+            const QWidget* viewport = r.view->viewport();
+            const auto color_at = [&](int x, int y) { return image.pixelColor(viewport->mapTo(r.window, QPoint(x, y))); };
+            for (int x = 0; x < viewport->width(); ++x)
+            {
+                QCOMPARE(color_at(x, 2), theme.background);
+            }
+            bool heading_found = false;
+            for (int y = 0; y < viewport->height() / 3 && !heading_found; ++y)
+            {
+                for (int x = 0; x < viewport->width() && !heading_found; ++x)
+                {
+                    heading_found = color_at(x, y) == theme.heading_text;
+                }
+            }
+            QVERIFY2(heading_found, qPrintable(theme.id));
+        }
+    }
+
+    void title_bar_replaces_system_frame()
+    {
+        reader r;
+        r.open_and_wait(write_book("frame.txt", 3, 30));
+        QVERIFY(r.window->windowFlags().testFlag(Qt::FramelessWindowHint));
+        auto* bar = r.window->findChild<QWidget*>("titleBar");
+        QCOMPARE(bar->findChild<QLabel*>("windowTitle")->text(), r.window->windowTitle());
+        QVERIFY(bar->mapTo(r.window, QPoint(0, bar->height())).y() <= r.window->findChild<QToolBar*>()->mapTo(r.window, QPoint(0, 0)).y());
+
+        auto* maximize = bar->findChild<QToolButton*>("windowMaximize");
+        maximize->click();
+        QTRY_VERIFY(r.window->isMaximized());
+        QCOMPARE(maximize->toolTip(), QString("还原"));
+        QCOMPARE(r.window->contentsMargins(), QMargins());
+        QTest::mouseDClick(bar, Qt::LeftButton, {}, QPoint(200, bar->height() / 2));
+        QTRY_VERIFY(!r.window->isMaximized());
+        QVERIFY(r.window->contentsMargins().left() > 0);
+
+        QTest::keyClick(r.window, Qt::Key_P, Qt::ControlModifier);
+        QTRY_VERIFY(r.window->isFullScreen());
+        QVERIFY(!bar->isVisible());
+        QTest::keyClick(r.window, Qt::Key_P, Qt::ControlModifier);
+        QTRY_VERIFY(bar->isVisible());
+
+        QSignalSpy quit(r.window, &main_window::application_quit_triggered);
+        bar->findChild<QToolButton*>("windowClose")->click();
+        QCOMPARE(quit.count(), 1);
+    }
+
+    void title_bar_buttons_fill_the_corner()
+    {
+        for (const auto& theme : reading_themes())
+        {
+            QSettings("TXTReader", "TXTReader").setValue("theme", theme.id);
+            reader r;
+            const auto* bar = r.window->findChild<QWidget*>("titleBar");
+            QCOMPARE(bar->height(), theme.title_bar.height);
+            auto* close = bar->findChild<QToolButton*>("windowClose");
+            QVERIFY(close->width() >= 28 && close->height() >= 26);
+            r.window->showMaximized();
+            QTRY_VERIFY(r.window->isMaximized());
+            reader::settle();
+            if (theme.title_bar.button_margin == 0)
+            {
+                QCOMPARE(r.window->childAt(r.window->width() - 1, 0), close);
+            }
+        }
+    }
+
+    void only_resizable_dialogs_can_be_dragged_larger()
+    {
+        reader r;
+        const auto edge_accepts_mouse = [](const std::function<void()>& open_dialog)
+        {
+            bool accepts = false;
+            QTimer::singleShot(50,
+                               [&]
+                               {
+                                   auto* dialog = QApplication::activeModalWidget();
+                                   const auto* edge = dialog->childAt(dialog->width() - 1, dialog->height() / 2);
+                                   accepts = edge != nullptr && edge->cursor().shape() == Qt::SizeHorCursor;
+                                   dialog->close();
+                               });
+            open_dialog();
+            return accepts;
+        };
+        QVERIFY(edge_accepts_mouse([&r] { choose_font(r.window, "提示", QFont()); }));
+        QVERIFY(!edge_accepts_mouse([&r] { show_warning(r.window, "提示", "内容"); }));
+    }
+
+    void every_theme_reaches_dialogs()
+    {
+        for (const auto& theme : reading_themes())
+        {
+            QSettings("TXTReader", "TXTReader").setValue("theme", theme.id);
+            reader r;
+            const std::array<std::function<void()>, 3> dialogs = {
+                [&r] { show_warning(r.window, "提示", "内容"); },
+                [&r] { prompt_text(r.window, "提示", "内容", "abc"); },
+                [&r] { choose_font(r.window, "提示", QFont()); },
+            };
+            for (const auto& open_dialog : dialogs)
+            {
+                bool checked = false;
+                QTimer::singleShot(50,
+                                   [&]
+                                   {
+                                       auto* dialog = QApplication::activeModalWidget();
+                                       auto* bar = dialog->findChild<QWidget*>("titleBar");
+                                       checked = bar != nullptr && bar->isVisible() && dialog->windowFlags().testFlag(Qt::FramelessWindowHint) &&
+                                                 dialog->palette().color(QPalette::Window) == theme.window &&
+                                                 dialog->layout()->menuBar() == bar && bar->width() == dialog->contentsRect().width() &&
+                                                 bar->findChild<QLabel*>("windowTitle")->text() == "提示";
+                                       bar->findChild<QToolButton*>("windowClose")->click();
+                                   });
+                open_dialog();
+                QVERIFY2(checked, qPrintable(theme.id));
+            }
+        }
+    }
+
     void step_buttons_change_layout_and_are_remembered()
     {
         const auto style = [] { return settings_manager().get_reading_style(); };
@@ -542,7 +790,7 @@ class test_reader : public QObject
         reader r;
         r.open_and_wait(write_file("keys.txt", "第1章 甲\njk one\n第2章 乙\njk two\n第3章 丙\njk three\n"));
         r.window->activateWindow();
-        const auto count = [&r] { return r.window->findChild<QLabel*>("searchCount")->text(); };
+        const auto count = [&r] { return r.window->findChild<QLabel*>("statusSearch")->text(); };
         QTest::keyClick(r.window, Qt::Key_Slash);
         QTRY_VERIFY(r.search_input->hasFocus());
         QTest::keyClicks(r.search_input, "jk");
@@ -643,7 +891,9 @@ class test_reader : public QObject
             QVERIFY2(found, qPrintable(theme.id));
             for (const QLabel* label : r.window->findChildren<QLabel*>())
             {
-                if (label->objectName() != "searchCount")
+                // 标题有自己的配色；状态栏是次要信息，用弱化的颜色
+                if (label->objectName() != "welcomeTitle" && label->objectName() != "windowTitle" &&
+                    qobject_cast<QStatusBar*>(label->parentWidget()) == nullptr)
                 {
                     QCOMPARE(label->palette().color(QPalette::WindowText), theme.text);
                 }
@@ -667,6 +917,7 @@ class test_reader : public QObject
         for (const auto& theme : reading_themes())
         {
             QVERIFY2(contrast(theme.text, theme.background) >= 7.0, qPrintable(theme.id));
+            QVERIFY2(contrast(theme.heading_text, theme.background) >= 7.0, qPrintable(theme.id));
             QVERIFY2(contrast(theme.muted_text, theme.background) >= 4.5, qPrintable(theme.id));
             QVERIFY2(contrast(theme.accent_text, theme.accent) >= 4.5, qPrintable(theme.id));
             QVERIFY2(contrast(theme.accent, theme.background) >= 4.5, qPrintable(theme.id));

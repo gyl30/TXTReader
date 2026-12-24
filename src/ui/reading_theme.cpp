@@ -18,6 +18,18 @@ const QList<reading_theme>& reading_themes()
         light_theme("gray", "浅灰", QColor("#E5E7E9")),
         {"night", "夜间", QColor("#1E1E1E"), QColor("#C8C4BC"), QColor("#A09A90"), QColor("#D9A86C"), QColor("#1E1E1E")},
         {"ink", "墨蓝", QColor("#1B2430"), QColor("#C3CBD6"), QColor("#98A3B3"), QColor("#8FB4DC"), QColor("#1B2430")},
+        {"xp",
+         "Windows XP",
+         QColor("#FAF8EF"),
+         QColor("#222222"),
+         QColor("#6B6858"),
+         QColor("#316AC5"),
+         QColor("#FFFFFF"),
+         QColor("#ECE9D8"),
+         ":/themes/xp.qss",
+         {QColor("#0A4FC4"), QColor("#7A96DF"), 3},
+         {34, {28, 26}, 2, 4, 2},
+         QColor("#1C4BA0")},
     };
     return themes;
 }
@@ -29,12 +41,23 @@ const reading_theme& find_reading_theme(const QString& id)
     return it == themes.end() ? themes.first() : *it;
 }
 
+QColor reading_theme::frame_color(bool active) const
+{
+    if (frame.active.isValid())
+    {
+        return active ? frame.active : frame.inactive;
+    }
+    QColor color = text;
+    color.setAlphaF(active ? 0.45F : 0.25F);
+    return color;
+}
+
 QPalette reading_theme::palette() const
 {
     const bool dark = background.lightnessF() < 0.5;
     const QColor raised = dark ? background.lighter(140) : background.lighter(103);
 
-    QPalette palette(raised, background);
+    QPalette palette(window == background ? raised : window, window);
     for (const auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText, QPalette::ToolTipText})
     {
         palette.setColor(role, text);

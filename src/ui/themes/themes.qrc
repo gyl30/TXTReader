@@ -1,0 +1,8 @@
+<RCC>
+    <qresource prefix="/themes">
+        <file>xp.qss</file>
+        <file>xp_arrow_down.xpm</file>
+        <file>xp_arrow_up.xpm</file>
+        <file>xp_check.xpm</file>
+    </qresource>
+</RCC>

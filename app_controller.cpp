@@ -1,12 +1,11 @@
 #include <QThread>
 #include <QFileDialog>
-#include <QMessageBox>
-#include <QInputDialog>
 #include <QTimer>
 #include <QApplication>
 #include "log.h"
 #include "app_controller.h"
 #include "src/parser/chapter_parser.h"
+#include "src/ui/dialogs.h"
 
 app_controller::app_controller(QObject* parent) : QObject(parent)
 {
@@ -75,7 +74,7 @@ void app_controller::on_open_recent_file_triggered(const QVariantMap& file_info)
 
     if (!QFile::exists(file_path))
     {
-        QMessageBox::warning(main_window_, "文件未找到", QString("无法找到文件：\n%1\n\n该记录将被移除。").arg(file_path));
+        show_warning(main_window_, "文件未找到", QString("无法找到文件：\n%1\n\n该记录将被移除。").arg(file_path));
         settings_manager_->remove_recent_file(file_path);
         return;
     }
@@ -110,7 +109,7 @@ void app_controller::load_new_file(const QString& file_path, const QString& rege
     pending_target_.reset();
     app_state_->clear();
     app_state_->set_file_path(file_path);
-    main_window_->set_status_message(" 正在解析章节...", "");
+    main_window_->set_status_message("正在解析章节...", "");
 
     settings_manager_->set_chapter_regex(usable_regex);
     settings_manager_->update_recent_files(file_path);
@@ -129,18 +128,18 @@ void app_controller::on_file_loaded(quint64 request_id, const novel_load_result&
     if (!result.error.isEmpty())
     {
         main_window_->show_welcome_page();
-        main_window_->set_status_message(" 打开失败: " + result.error, "");
+        main_window_->set_status_message("打开失败: " + result.error, "");
         return;
     }
     if (result.chapters.isEmpty())
     {
         main_window_->show_welcome_page();
-        main_window_->set_status_message(" 文件为空", "");
+        main_window_->set_status_message("文件为空", "");
         return;
     }
 
     app_state_->set_chapters(result.chapters, result.text_length);
-    main_window_->show_transient_status_message(QString("找到 %1 个章节。").arg(result.chapters.size()), 3000);
+    main_window_->show_transient_status_message(QString("找到 %1 个章节").arg(result.chapters.size()), 3000);
     settings_manager_->save_progress(app_state_->file_path(), result.start_offset);
     open_position({txtreader::parser::locate(result.chapters, result.start_offset), scroll_alignment::top});
 }
@@ -255,16 +254,15 @@ void app_controller::on_load_next_chapter()
 void app_controller::on_regex_dialog_triggered()
 {
     QString old_regex = settings_manager_->get_chapter_regex();
-    bool ok;
-    QString new_regex = QInputDialog::getText(main_window_, "设置章节正则表达式", "正则表达式:", QLineEdit::Normal, old_regex, &ok);
-    if (!ok || new_regex.isEmpty() || new_regex == old_regex)
+    const QString new_regex = prompt_text(main_window_, "设置章节正则表达式", "正则表达式:", old_regex).value_or(old_regex);
+    if (new_regex.isEmpty() || new_regex == old_regex)
     {
         return;
     }
     const QString regex_error = txtreader::parser::chapter_regex_error(new_regex);
     if (!regex_error.isEmpty())
     {
-        QMessageBox::warning(main_window_, "正则表达式无效", QString("%1\n\n原有设置未改变。").arg(regex_error));
+        show_warning(main_window_, "正则表达式无效", QString("%1\n\n原有设置未改变。").arg(regex_error));
         return;
     }
     LOG_INFO("chapter regex changed from {} to {}", old_regex.toStdString(), new_regex.toStdString());

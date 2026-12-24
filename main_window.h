@@ -15,7 +15,6 @@
 
 class QAction;
 class QElapsedTimer;
-class QLabel;
 class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
@@ -25,6 +24,7 @@ class QStackedWidget;
 class QTimer;
 class QToolBar;
 class novel_view;
+class reading_status_bar;
 class welcome_page;
 
 class main_window : public QMainWindow
@@ -147,7 +147,6 @@ class main_window : public QMainWindow
     QAction* recent_files_action_;
     QMenu* recent_files_menu_;
     QLineEdit* search_input_;
-    QLabel* search_count_label_;
     QAction* find_prev_action_;
     QAction* find_next_action_;
     QAction* scroll_action_;
@@ -156,8 +155,7 @@ class main_window : public QMainWindow
     QList<QAction*> motion_actions_;
 
     tray_icon* tray_icon_ = nullptr;
-    QLabel* status_chapter_label_ = nullptr;
-    QLabel* status_progress_label_ = nullptr;
+    reading_status_bar* status_bar_ = nullptr;
 };
 
 #endif    // TXTREADER_MAIN_WINDOW_H

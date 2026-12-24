@@ -1,0 +1,115 @@
+#include "application_theme.h"
+
+#include <QApplication>
+#include <QFile>
+
+#include "../../log.h"
+
+// 资源编译在静态库里，不主动初始化会被链接器丢弃。该宏不能放在命名空间内。
+static void init_theme_resources() { Q_INIT_RESOURCE(themes); }
+
+static QString translucent(const QColor& color, qreal opacity)
+{
+    return QString("rgba(%1, %2, %3, %4)").arg(color.red()).arg(color.green()).arg(color.blue()).arg(qRound(opacity * 255));
+}
+
+static QString load_extra_style_sheet(const QString& path)
+{
+    if (path.isEmpty())
+    {
+        return {};
+    }
+    init_theme_resources();
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        LOG_ERROR("open style sheet {} failed: {}", path.toStdString(), file.errorString().toStdString());
+        return {};
+    }
+    return QString::fromUtf8(file.readAll());
+}
+
+static QString build_style_sheet(const reading_theme& theme)
+{
+    QString sheet = R"(
+        #titleBar, QToolBar, QStatusBar, #chapterList { background: @chrome; border: none; }
+        QToolBar { border-bottom: 1px solid @line; padding: 0 6px; spacing: 0; }
+        QStatusBar { border-top: 1px solid @line; }
+        QStatusBar::item { border: none; }
+        QStatusBar QLabel { color: @muted; border: 1px solid transparent; padding: 3px 6px; }
+        #statusSearch, #statusProgress { border-left-color: @line; padding-left: 10px; }
+        #statusSearch { padding-right: 10px; }
+        QToolBar::separator { background: @line; width: 1px; margin: 6px 4px; }
+        QToolBar > QToolButton { color: @text; background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 3px 0; }
+        QToolBar > QToolButton:hover { background: @hover; }
+        QToolBar > QToolButton:focus { border-color: @accent; }
+        QToolBar > QToolButton:disabled { color: @muted; }
+        QToolBar > QToolButton::menu-indicator { image: none; }
+        #windowTitle { color: @text; }
+        #titleBar QToolButton { color: @text; background: transparent; border: none; border-radius: 0; }
+        #titleBar QToolButton:hover { background: @hover; }
+        #titleBar QToolButton:pressed { background: @selected; }
+        #titleBar QToolButton#windowClose:hover { background: #C42B1C; }
+        #titleBar QToolButton#windowClose:pressed { background: #A32318; }
+
+        #novelView, #welcomeRecentList { background: transparent; border: none; }
+        #chapterList::item, #welcomeRecentList::item { color: @text; padding: 6px; border-left: 3px solid transparent; }
+        #chapterList::item:hover, #welcomeRecentList::item:hover { background: @hover; }
+        #chapterList::item:selected, #welcomeRecentList::item:selected { background: @selected; border-left-color: @accent; }
+        #readingSplitter::handle { background: @line; }
+
+        QScrollBar { background: transparent; margin: 0; }
+        QScrollBar:vertical { width: 10px; }
+        QScrollBar:horizontal { height: 10px; }
+        QScrollBar::handle { background: @line; border-radius: 3px; margin: 2px; }
+        QScrollBar::handle:hover { background: @muted; }
+        QScrollBar::handle:vertical { min-height: 60px; }
+        QScrollBar::handle:horizontal { min-width: 60px; }
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+        QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+        QLineEdit { color: @text; background: @hover; border: 1px solid @line; border-radius: 4px; padding: 3px 6px; }
+        QLineEdit:focus { border-color: @accent; }
+        #searchInput { margin: 2px 4px; padding: 0 6px; }
+        QPushButton { color: @text; background: @hover; border: 1px solid @line; border-radius: 4px; padding: 5px 18px; }
+        QPushButton:hover { background: @selected; }
+        QPushButton:focus { border-color: @accent; }
+        QPushButton:disabled { color: @muted; background: transparent; }
+        QMenu { color: @text; background: palette(base); border: 1px solid @line; padding: 4px; }
+        QMenu::item { padding: 5px 24px; border-radius: 3px; }
+        QMenu::item:selected { background: @selected; }
+        QMenu::item:disabled { color: @muted; background: transparent; }
+        QMenu::separator { background: @line; height: 1px; margin: 4px; }
+        QToolTip { color: @text; background: palette(base); border: 1px solid @muted; padding: 3px; }
+
+        #welcomeTitle { font-size: 24pt; font-weight: bold; }
+        #welcomeRecentTitle { font-weight: bold; }
+        #welcomeOpenButton { color: @on_accent; background: @accent; border: 2px solid transparent; border-radius: 4px; padding: 8px 20px; }
+        #welcomeOpenButton:hover, #welcomeOpenButton:focus { border-color: @text; }
+    )";
+    sheet.replace("@text", theme.text.name());
+    sheet.replace("@muted", theme.muted_text.name());
+    sheet.replace("@accent", theme.accent.name());
+    sheet.replace("@on_accent", theme.accent_text.name());
+    sheet.replace("@hover", translucent(theme.text, 0.07));
+    sheet.replace("@selected", translucent(theme.accent, 0.20));
+    sheet.replace("@line", translucent(theme.text, 0.22));
+    sheet.replace("@chrome", translucent(theme.text, 0.05));    // 正文以外的区域略深一点
+    return sheet + load_extra_style_sheet(theme.extra_style_sheet);
+}
+
+static reading_theme& stored_theme()
+{
+    static reading_theme theme = reading_themes().first();
+    return theme;
+}
+
+void apply_application_theme(const reading_theme& theme)
+{
+    stored_theme() = theme;
+    QApplication::setPalette(theme.palette());
+    qApp->setStyleSheet(build_style_sheet(theme));
+}
+
+const reading_theme& application_theme() { return stored_theme(); }

@@ -12,6 +12,7 @@
 #include "log.h"
 #include "scoped_exit.h"
 #include "app_controller.h"
+#include "src/ui/qt_text_translator.h"
 
 static QIcon emoji_to_icon(const QString& emoji, int size)
 {
@@ -43,6 +44,8 @@ int main(int argc, char* argv[])
     std::locale::global(gen(""));
     QApplication a(argc, argv);
     QApplication::setStyle("Fusion");    // 系统原生样式不完全遵循调色板，夜间主题需要它
+    qt_text_translator translator;
+    QCoreApplication::installTranslator(&translator);
     QApplication::setQuitOnLastWindowClosed(false);
     QApplication::setWindowIcon(emoji_to_icon("📖", 64));
     app_controller controller;

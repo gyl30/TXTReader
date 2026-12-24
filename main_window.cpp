@@ -7,18 +7,14 @@
 #include <QDropEvent>
 #include <QElapsedTimer>
 #include <QFileInfo>
-#include <QFontDialog>
-#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
-#include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QStackedWidget>
-#include <QStatusBar>
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
@@ -26,6 +22,10 @@
 #include "log.h"
 #include "main_window.h"
 #include "novel_view.h"
+#include "src/ui/application_theme.h"
+#include "src/ui/dialogs.h"
+#include "src/ui/reading_status_bar.h"
+#include "src/ui/window_chrome.h"
 #include "src/ui/welcome_page.h"
 
 static constexpr int kMinimumSidebarWidth = 160;
@@ -36,52 +36,6 @@ static QColor interpolate_color(const QColor& c1, const QColor& c2, qreal progre
     qreal g = c1.greenF() + ((c2.greenF() - c1.greenF()) * progress);
     qreal b = c1.blueF() + ((c2.blueF() - c1.blueF()) * progress);
     return QColor::fromRgbF(static_cast<float>(r), static_cast<float>(g), static_cast<float>(b));
-}
-
-static QString translucent(const QColor& color, qreal opacity)
-{
-    return QString("rgba(%1, %2, %3, %4)").arg(color.red()).arg(color.green()).arg(color.blue()).arg(qRound(opacity * 255));
-}
-
-static QString build_style_sheet(const reading_theme& theme)
-{
-    QString sheet = R"(
-        QStatusBar { background: transparent; border: none; }
-        QToolBar { background: transparent; border: none; }
-        QStatusBar::item { border: none; }
-        QToolBar::separator { background: @line; width: 1px; margin: 6px 4px; }
-        QToolBar > QToolButton { color: @text; background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 3px 0; }
-        QToolBar > QToolButton:hover { background: @hover; }
-        QToolBar > QToolButton:focus { border-color: @accent; }
-        QToolBar > QToolButton:disabled { color: @muted; }
-        QToolBar > QToolButton::menu-indicator { image: none; }
-        #searchInput { color: @text; background: @hover; border: 1px solid transparent; border-radius: 4px; padding: 0 8px; }
-        #searchInput:focus { border-color: @accent; }
-        #searchCount { color: @muted; padding: 0 4px; }
-        #novelView, #chapterList, #welcomeRecentList { background: transparent; border: none; }
-        #chapterList::item, #welcomeRecentList::item { color: @text; padding: 6px 10px; border-left: 3px solid transparent; }
-        #chapterList::item:hover, #welcomeRecentList::item:hover { background: @hover; }
-        #chapterList::item:selected, #welcomeRecentList::item:selected { background: @selected; border-left-color: @accent; }
-        #chapterList QScrollBar:vertical, #welcomeRecentList QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
-        #chapterList QScrollBar::handle:vertical, #welcomeRecentList QScrollBar::handle:vertical { background: @line; border-radius: 5px; min-height: 60px; }
-        #chapterList QScrollBar::add-line, #chapterList QScrollBar::sub-line { height: 0; }
-        #welcomeRecentList QScrollBar::add-line, #welcomeRecentList QScrollBar::sub-line { height: 0; }
-        #chapterList QScrollBar::add-page, #chapterList QScrollBar::sub-page { background: transparent; }
-        #welcomeRecentList QScrollBar::add-page, #welcomeRecentList QScrollBar::sub-page { background: transparent; }
-        #readingSplitter::handle { background: @line; }
-        #welcomeTitle { font-size: 24pt; font-weight: bold; }
-        #welcomeRecentTitle { font-weight: bold; }
-        #welcomeOpenButton { color: @on_accent; background: @accent; border: 2px solid transparent; border-radius: 4px; padding: 8px 20px; }
-        #welcomeOpenButton:hover, #welcomeOpenButton:focus { border-color: @text; }
-    )";
-    sheet.replace("@text", theme.text.name());
-    sheet.replace("@muted", theme.muted_text.name());
-    sheet.replace("@accent", theme.accent.name());
-    sheet.replace("@on_accent", theme.accent_text.name());
-    sheet.replace("@hover", translucent(theme.text, 0.07));
-    sheet.replace("@selected", translucent(theme.accent, 0.20));
-    sheet.replace("@line", translucent(theme.text, 0.22));
-    return sheet;
 }
 
 main_window::main_window(app_state* app_state, settings_manager* settings_manager, QWidget* parent)
@@ -95,6 +49,7 @@ main_window::main_window(app_state* app_state, settings_manager* settings_manage
     apply_reading_style();
     apply_theme();
     setWindowTitle("TXT 小说阅读器");
+    window_chrome::install(this);
     setMinimumSize(1040, 480);
     resize(1100, 768);
     show_welcome_page();
@@ -117,7 +72,6 @@ void main_window::setup_ui()
 
     novel_view_ = new novel_view();
     novel_view_->setObjectName("novelView");
-    novel_view_->setFrameShape(QFrame::NoFrame);
     novel_view_->setMinimumWidth(kMinimumSidebarWidth);
 
     splitter_ = new QSplitter(Qt::Horizontal);
@@ -262,14 +216,8 @@ void main_window::change_letter_spacing(qreal delta)
 
 void main_window::setup_status_bar()
 {
-    status_chapter_label_ = new QLabel();
-    status_progress_label_ = new QLabel();
-    search_count_label_ = new QLabel();
-    search_count_label_->setObjectName("searchCount");
-    statusBar()->addWidget(status_chapter_label_, 1);
-    statusBar()->addPermanentWidget(search_count_label_);
-    statusBar()->addPermanentWidget(status_progress_label_);
-    statusBar()->setSizeGripEnabled(false);
+    status_bar_ = new reading_status_bar(this);
+    setStatusBar(status_bar_);
 }
 
 void main_window::setup_timers()
@@ -367,7 +315,7 @@ void main_window::changeEvent(QEvent* event)
     {
         const bool full_screen = isFullScreen();
         main_tool_bar_->setVisible(!full_screen);
-        statusBar()->setVisible(!full_screen);
+        status_bar_->setVisible(!full_screen);
     }
     QMainWindow::changeEvent(event);
 }
@@ -443,7 +391,7 @@ void main_window::dropEvent(QDropEvent* event)
                 }
                 else
                 {
-                    QMessageBox::warning(this, "文件类型不支持", "请拖拽 txt 格式的文本文件");
+                    show_warning(this, "文件类型不支持", "请拖拽 txt 格式的文本文件");
                 }
             }
         }
@@ -545,9 +493,7 @@ void main_window::apply_theme()
 {
     // 动态背景都是浅色，文字固定用浅色主题的配色
     const reading_theme theme = is_dynamic_background_ ? reading_themes().first() : find_reading_theme(settings_manager_->get_theme_id());
-    // 有样式表的窗口不会把自己的调色板传给子控件，主题只能设在应用上
-    QApplication::setPalette(theme.palette());
-    setStyleSheet(build_style_sheet(theme));
+    apply_application_theme(theme);
     update();
 }
 
@@ -575,11 +521,9 @@ void main_window::populate_recent_files_menu()
 
 void main_window::on_select_font_dialog()
 {
-    bool ok;
-    const QFont font = QFontDialog::getFont(&ok, settings_manager_->get_font(), this, "选择字体");
-    if (ok)
+    if (const auto font = choose_font(this, "选择字体", settings_manager_->get_font()))
     {
-        settings_manager_->set_font(font);
+        settings_manager_->set_font(*font);
     }
 }
 
@@ -612,11 +556,12 @@ void main_window::set_reading_actions_enabled(bool enabled)
 
 void main_window::set_status_message(const QString& chapter_text, const QString& progress_text)
 {
-    status_chapter_label_->setText(chapter_text);
-    status_progress_label_->setText(progress_text);
+    status_bar_->clear_notice();
+    status_bar_->set_chapter(chapter_text);
+    status_bar_->set_progress(progress_text);
 }
 
-void main_window::show_transient_status_message(const QString& message, int timeout) { statusBar()->showMessage(message, timeout); }
+void main_window::show_transient_status_message(const QString& message, int timeout) { status_bar_->show_notice(message, timeout); }
 
 void main_window::clear_novel_view() { novel_view_->clear_content(); }
 
@@ -684,9 +629,9 @@ void main_window::update_progress_status()
         return;
     }
 
-    status_chapter_label_->setText(" " + app_state_->chapters()[position.chapter_index].title);
+    status_bar_->set_chapter(app_state_->chapters()[position.chapter_index].title);
     const double progress = static_cast<double>(app_state_->to_text_offset(position)) * 100.0 / static_cast<double>(app_state_->text_length());
-    status_progress_label_->setText(QString("进度: %1% ").arg(progress, 0, 'f', 2));
+    status_bar_->set_progress(QString("进度: %1%").arg(progress, 0, 'f', 2));
     app_state_->set_current_chapter_index(position.chapter_index);
 }
 
@@ -694,8 +639,7 @@ void main_window::on_app_state_search_results_changed()
 {
     const int total = app_state_->total_search_results();
     const bool has_results = total > 0;
-    search_count_label_->setText(QString("%1 / %2").arg(app_state_->current_search_result_index() + 1).arg(total));
-    search_count_label_->setVisible(has_results);
+    status_bar_->set_search_position(app_state_->current_search_result_index() + 1, total);
     find_prev_action_->setEnabled(has_results);
     find_next_action_->setEnabled(has_results);
     if (!has_results)

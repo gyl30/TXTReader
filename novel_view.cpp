@@ -6,7 +6,7 @@
 #include <QtMath>
 #include "log.h"
 #include "novel_view.h"
-#include "context_menu.h"
+#include "src/ui/application_theme.h"
 
 using txtreader::parser::ChapterPosition;
 
@@ -17,6 +17,7 @@ static constexpr int kRetainedViewports = 5;
 
 static constexpr qreal kMinimumMargin = 32.0;
 static constexpr qreal kHeadingScale = 1.25;
+static constexpr float kMatchTintOpacity = 0.28F;
 // 自定义正则可能匹配到一整段正文，过长的首行不按标题排版。
 static constexpr qsizetype kMaxHeadingLength = 60;
 
@@ -259,7 +260,6 @@ void novel_view::paintEvent(QPaintEvent* event)
 {
     QPainter painter(viewport());
     painter.setRenderHint(QPainter::TextAntialiasing);
-    painter.setPen(palette().color(QPalette::Text));
 
     const QRect& visible_rect = event->rect();
     const int scroll_y = verticalScrollBar()->value();
@@ -292,6 +292,7 @@ void novel_view::paintEvent(QPaintEvent* event)
             }
 
             QPointF draw_position(column_left_, para_top_y);
+            painter.setPen(para.is_heading ? application_theme().heading_text : palette().color(QPalette::Text));
             QVector<QTextLayout::FormatRange> formatting;
 
             if (selection_visible)
@@ -421,24 +422,10 @@ void novel_view::mouseReleaseEvent(QMouseEvent* event)
 
 void novel_view::contextMenuEvent(QContextMenuEvent* event)
 {
-    auto* menu = new context_menu(this);
-
-    menu->addAction("复制");
-
-    connect(menu,
-            &context_menu::triggered,
-            this,
-            [this](const QString& actionText)
-            {
-                if (actionText == "复制")
-                {
-                    copy_selection();
-                }
-            });
-
-    QString selected = selected_text();
-    menu->setActionEnabled("复制", !selected.isEmpty());
-    menu->exec(event->globalPos());
+    QMenu menu(this);
+    QAction* copy = menu.addAction("复制", this, &novel_view::copy_selection);
+    copy->setEnabled(!selected_text().isEmpty());
+    menu.exec(event->globalPos());
 }
 
 void novel_view::copy_selection()
@@ -471,8 +458,17 @@ void novel_view::append_search_formats(int chapter_index, const paragraph_layout
         QTextLayout::FormatRange range;
         range.start = static_cast<int>(from);
         range.length = static_cast<int>(search_keyword_.size());
-        range.format.setBackground(match == current_match_ ? QColor(255, 165, 0, 180) : QColor(255, 255, 0, 150));
-        range.format.setForeground(QColor("#1E1E1E"));    // 高亮底色总是亮色，与主题无关
+        if (match == current_match_)
+        {
+            range.format.setBackground(palette().highlight());
+            range.format.setForeground(palette().highlightedText());
+        }
+        else
+        {
+            QColor tint = palette().color(QPalette::Highlight);
+            tint.setAlphaF(kMatchTintOpacity);
+            range.format.setBackground(tint);
+        }
         formatting.append(range);
         from += search_keyword_.size();
     }
@@ -541,7 +537,7 @@ void novel_view::layout_paragraphs(chapter_layout& chapter) const
         }
         para.text_layout->endLayout();
         para.y = chapter.height;
-        chapter.height += para.height + (para.is_heading ? 2 * paragraph_spacing : paragraph_spacing);
+        chapter.height += para.height + paragraph_spacing;
     }
 }
 
