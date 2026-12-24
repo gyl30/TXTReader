@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<defs>
+<linearGradient id="cover" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7DB0F8"/><stop offset="1" stop-color="#1C4FC9"/></linearGradient>
+<linearGradient id="left" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#FFFFFF"/><stop offset="0.75" stop-color="#FFFFFF"/><stop offset="1" stop-color="#BFD0EE"/></linearGradient>
+<linearGradient id="right" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#BFD0EE"/><stop offset="0.25" stop-color="#FFFFFF"/><stop offset="1" stop-color="#EAF0FB"/></linearGradient>
+</defs>
+<path d="M3 16 H61 V54 H37 L32 58 L27 54 H3 Z" fill="url(#cover)" stroke="#12327E" stroke-width="2.5" stroke-linejoin="round"/>
+<path d="M32 17 C26 10 16 9 8 11 V48 C16 46 26 47 32 53 Z" fill="url(#left)" stroke="#3A5FA8" stroke-width="2" stroke-linejoin="round"/>
+<path d="M32 17 C38 10 48 9 56 11 V48 C48 46 38 47 32 53 Z" fill="url(#right)" stroke="#3A5FA8" stroke-width="2" stroke-linejoin="round"/>
+<path d="M13 20 C18 19 23 20 27 22 M13 28 C18 27 23 28 27 30 M13 36 C18 35 23 36 27 38 M51 20 C46 19 41 20 37 22 M51 28 C46 27 41 28 37 30 M51 36 C46 35 41 36 37 38" fill="none" stroke="#7F9DD6" stroke-width="2.5"/>
+<path d="M43 10 H50 V28 L46.5 24 L43 28 Z" fill="#E8542B" stroke="#A33312" stroke-width="1.5" stroke-linejoin="round"/>
+</svg>

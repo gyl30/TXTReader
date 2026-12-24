@@ -30,6 +30,7 @@ struct title_bar_style
     int glyph_width = 1;
     int glyph_size = 10;
     window_button_style buttons = window_button_style::symbols;
+    bool show_icon = false;    // 主窗口标题左侧显示程序图标
 };
 
 // 整个程序的外观。阅读区域的底色见 reading_background。
@@ -47,6 +48,7 @@ struct app_theme
     QString extra_style_sheet = {};    // 资源路径，内容追加在通用样式之后
     window_frame_style frame = {};
     title_bar_style title_bar = {};
+    QString icon_set = "flat";    // 资源目录 themes/icons 下的子目录
 
     [[nodiscard]] QPalette palette() const;
     [[nodiscard]] QColor frame_color(bool active) const;

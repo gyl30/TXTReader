@@ -16,6 +16,7 @@ class tray_icon : public QObject
     ~tray_icon() override;
 
     void show();
+    void set_icon(const QIcon& icon);
     bool isVisible() const;
 
    signals:

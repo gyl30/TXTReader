@@ -1,6 +1,15 @@
 <RCC>
     <qresource prefix="/themes">
         <file>macos.qss</file>
+        <file>icons/flat/app.svg</file>
+        <file>icons/flat/warning.svg</file>
+        <file>icons/flat/clear.svg</file>
+        <file>icons/xp/app.svg</file>
+        <file>icons/xp/warning.svg</file>
+        <file>icons/xp/clear.svg</file>
+        <file>icons/macos/app.svg</file>
+        <file>icons/macos/warning.svg</file>
+        <file>icons/macos/clear.svg</file>
         <file>xp.qss</file>
         <file>xp_arrow_down.xpm</file>
         <file>xp_arrow_up.xpm</file>

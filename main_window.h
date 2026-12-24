@@ -147,6 +147,7 @@ class main_window : public QMainWindow
     QAction* recent_files_action_;
     QMenu* recent_files_menu_;
     QLineEdit* search_input_;
+    QAction* clear_search_action_;
     QAction* find_prev_action_;
     QAction* find_next_action_;
     QAction* scroll_action_;

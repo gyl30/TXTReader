@@ -2,6 +2,7 @@
 #include <array>
 #include <QAction>
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QPushButton>
 #include <QSplitter>
 #include <QToolBar>
@@ -26,6 +27,7 @@
 #include "src/ui/reading_background.h"
 #include "src/ui/reading_status_bar.h"
 #include "src/ui/app_theme.h"
+#include "src/ui/theme_icons.h"
 
 static const QString kSentence = "夜色渐深，山间的风吹过竹林，他握紧了手中的长剑，心中思绪万千。\n";
 
@@ -685,6 +687,39 @@ class test_reader : public QObject
 
         r.open(write_file("空.txt", ""));
         QTRY_COMPARE(r.window->windowTitle(), application_title);
+    }
+
+    void icons_follow_theme()
+    {
+        QStringList seen;
+        for (const auto& theme : app_themes())
+        {
+            QSettings("TXTReader", "TXTReader").setValue("theme", theme.id);
+            reader r;
+            for (const theme_icon icon : {theme_icon::app, theme_icon::warning, theme_icon::clear})
+            {
+                const QImage image = load_theme_icon(icon).pixmap(64).toImage().convertToFormat(QImage::Format_ARGB32);
+                QVERIFY2(!image.isNull(), qPrintable(theme.id));
+                const QByteArray bytes(reinterpret_cast<const char*>(image.constBits()), image.sizeInBytes());
+                const QString digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha1).toHex();
+                QVERIFY2(!seen.contains(digest), qPrintable(theme.id));
+                seen.append(digest);
+            }
+            QCOMPARE(QApplication::windowIcon().pixmap(64).toImage(), load_theme_icon(theme_icon::app).pixmap(64).toImage());
+            QCOMPARE(r.window->findChild<QLabel*>("windowIcon")->isVisible(), theme.title_bar.show_icon);
+        }
+    }
+
+    void clear_button_empties_search()
+    {
+        reader r;
+        r.open_and_wait(write_file("clear.txt", "第1章 甲\n竹林\n"));
+        QVERIFY(!r.search_input->actions().first()->isVisible());
+        r.search("竹林");
+        QVERIFY(r.search_input->actions().first()->isVisible());
+        r.search_input->actions().first()->trigger();
+        QVERIFY(r.search_input->text().isEmpty());
+        QVERIFY(!r.search_input->actions().first()->isVisible());
     }
 
     void every_theme_reaches_dialogs()

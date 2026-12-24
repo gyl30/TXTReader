@@ -24,6 +24,7 @@
 #include "src/ui/current_theme.h"
 #include "src/ui/dialogs.h"
 #include "src/ui/reading_status_bar.h"
+#include "src/ui/theme_icons.h"
 #include "src/ui/window_chrome.h"
 #include "src/ui/welcome_page.h"
 
@@ -49,6 +50,7 @@ main_window::main_window(app_state* app_state, settings_manager* settings_manage
     setup_connections();
     apply_reading_style();
     apply_theme();
+    tray_icon_->show();
     window_chrome::install(this);
     setMinimumSize(1100, 480);
     resize(1100, 768);
@@ -62,7 +64,6 @@ void main_window::setup_ui()
     tray_icon_ = new tray_icon(this);
     connect(tray_icon_, &tray_icon::show_hide_triggered, this, [this]() { isVisible() ? hide() : show(); });
     connect(tray_icon_, &tray_icon::quit_triggered, this, [this]() { emit application_quit_triggered(); });
-    tray_icon_->show();
 
     chapter_list_ = new QListWidget();
     chapter_list_->setObjectName("chapterList");
@@ -184,7 +185,10 @@ void main_window::setup_tool_bar()
     search_input_->setPlaceholderText("搜索...");
     search_input_->setAccessibleName("搜索全文");
     search_input_->setToolTip("搜索全文（/）");
-    search_input_->setClearButtonEnabled(true);
+    clear_search_action_ = search_input_->addAction(QIcon(), QLineEdit::TrailingPosition);
+    clear_search_action_->setToolTip("清除");
+    clear_search_action_->setVisible(false);
+    connect(clear_search_action_, &QAction::triggered, search_input_, &QLineEdit::clear);
     search_input_->setFixedWidth(150);
     search_input_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);    // 与按钮等高
     main_tool_bar_->addWidget(search_input_);
@@ -260,6 +264,7 @@ void main_window::setup_connections()
             this,
             [this](const QString& text)
             {
+                clear_search_action_->setVisible(!text.isEmpty());
                 if (text.isEmpty())
                 {
                     emit search_triggered("");
@@ -494,6 +499,10 @@ void main_window::switch_to_next_background()
 void main_window::apply_theme()
 {
     set_current_theme(find_app_theme(settings_manager_->get_theme_id()));
+    const QIcon icon = load_theme_icon(theme_icon::app);
+    QApplication::setWindowIcon(icon);
+    tray_icon_->set_icon(icon);
+    clear_search_action_->setIcon(load_theme_icon(theme_icon::clear));
     apply_background();
 }
 

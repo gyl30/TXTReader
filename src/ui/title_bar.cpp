@@ -16,6 +16,7 @@
 // 小于系统的拖放阈值，窗口几乎立即跟手；又能容忍双击时的轻微抖动。
 static constexpr int kDragDistance = 3;
 static constexpr int kMaximumTitleHint = 200;
+static constexpr int kIconSize = 16;
 
 enum class window_glyph
 {
@@ -159,6 +160,9 @@ title_bar::title_bar(QWidget* window, title_bar_buttons buttons) : QWidget(windo
     setObjectName("titleBar");
     setAttribute(Qt::WA_StyledBackground);
 
+    icon_ = new QLabel(this);
+    icon_->setObjectName("windowIcon");
+    icon_->hide();
     title_ = new title_label();
     title_->setObjectName("windowTitle");
     QFont title_font = title_->font();
@@ -200,6 +204,7 @@ void title_bar::arrange(QHBoxLayout& row)
     title_->setAlignment(lights ? Qt::AlignCenter : Qt::AlignLeft | Qt::AlignVCenter);
     if (!lights)
     {
+        row.addWidget(icon_);
         row.addWidget(title_, 1);
         for (window_button* button : std::as_const(buttons_))
         {
@@ -229,6 +234,9 @@ void title_bar::refresh()
         button->setFixedSize(style.button_size);
     }
 
+    icon_->setVisible(style.show_icon && maximize_ != nullptr);
+    icon_->setPixmap(window()->windowIcon().pixmap(kIconSize));
+    title_->setIndent(icon_->isHidden() ? 0 : 4);
     title_->setText(window()->windowTitle());
     if (maximize_ != nullptr)
     {

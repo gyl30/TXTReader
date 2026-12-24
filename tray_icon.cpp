@@ -1,6 +1,5 @@
 #include <QMenu>
 #include <QAction>
-#include <QApplication>
 #include "log.h"
 #include "tray_icon.h"
 
@@ -12,7 +11,6 @@ void tray_icon::setup_tray_icon()
 {
     tray_icon_ = new QSystemTrayIcon(this);
     tray_menu_ = new QMenu();
-    tray_icon_->setIcon(QApplication::windowIcon());
 
     show_hide_action_ = new QAction("显示/隐藏", this);
     connect(show_hide_action_, &QAction::triggered, this, [this]() { emit show_hide_triggered(); });
@@ -37,6 +35,8 @@ void tray_icon::setup_tray_icon()
 }
 
 void tray_icon::show() { tray_icon_->show(); }
+
+void tray_icon::set_icon(const QIcon& icon) { tray_icon_->setIcon(icon); }
 
 bool tray_icon::isVisible() const { return QSystemTrayIcon::isSystemTrayAvailable() && tray_icon_->isVisible(); }
 

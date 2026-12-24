@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<rect x="3" y="3" width="58" height="58" rx="13" fill="@accent"/>
+<path d="M30.5 21 C25.5 17 18.5 16 11.5 17 V45 C18.5 44 25.5 45 30.5 49 Z" fill="@on_accent"/>
+<path d="M33.5 21 C38.5 17 45.5 16 52.5 17 V45 C45.5 44 38.5 45 33.5 49 Z" fill="@on_accent"/>
+</svg>

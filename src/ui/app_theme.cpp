@@ -34,7 +34,8 @@ const QList<app_theme>& app_themes()
          "ivory",
          ":/themes/xp.qss",
          {QColor("#0A4FC4"), QColor("#7A96DF"), 3},
-         {34, {28, 26}, 2, 4, 2}},
+         {34, {28, 26}, 2, 4, 2, 10, window_button_style::symbols, true},
+         "xp"},
         {"macos",
          "Mac OS X",
          QColor("#EDEDED"),
@@ -46,7 +47,8 @@ const QList<app_theme>& app_themes()
          "cloud",
          ":/themes/macos.qss",
          {QColor("#7D7D7D"), QColor("#B0B0B0"), 1},
-         {30, {20, 22}, 1, 9, 1, 6, window_button_style::lights}},
+         {30, {20, 22}, 1, 9, 1, 6, window_button_style::lights},
+         "macos"},
     };
     return themes;
 }

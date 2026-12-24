@@ -19,7 +19,6 @@ static QString load_extra_style_sheet(const QString& path)
     {
         return {};
     }
-    init_theme_resources();
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
     {
@@ -107,6 +106,7 @@ static app_theme& stored_theme()
 
 void set_current_theme(const app_theme& theme)
 {
+    init_theme_resources();
     stored_theme() = theme;
     QApplication::setPalette(theme.palette());
     qApp->setStyleSheet(build_style_sheet(theme));

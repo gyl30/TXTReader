@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<defs><linearGradient id="face" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFF9B0"/><stop offset="0.5" stop-color="#FFE02E"/><stop offset="1" stop-color="#F0B400"/></linearGradient></defs>
+<path d="M35 9 L61 57 H11 Z" fill="#000000" fill-opacity="0.22" stroke="#000000" stroke-opacity="0.22" stroke-width="5" stroke-linejoin="round"/>
+<path d="M31 6 L57 53 H5 Z" fill="url(#face)" stroke="#8A6A00" stroke-width="4" stroke-linejoin="round"/>
+<path d="M27.5 20 H34.5 L33 38 H29 Z" fill="#1A1A1A"/>
+<circle cx="31" cy="45" r="3.6" fill="#1A1A1A"/>
+</svg>

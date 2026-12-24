@@ -10,7 +10,7 @@ set(CMAKE_VERBOSE_MAKEFILE ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
-find_package(Qt6 REQUIRED COMPONENTS Widgets Core)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Core Svg)
 
 set(Boost_USE_STATIC_LIBS ON)
 set(Boost_USE_DEBUG_LIBS ON)
@@ -75,6 +75,7 @@ add_library(txtreader_app STATIC
     src/ui/current_theme.cpp
     src/ui/dialogs.cpp
     src/ui/qt_text_translator.cpp
+    src/ui/theme_icons.cpp
     src/ui/themes/themes.qrc
     src/ui/reading_background.cpp
     src/ui/reading_status_bar.cpp
@@ -100,6 +101,7 @@ target_link_libraries(txtreader_app
     PUBLIC
     Qt6::Widgets
     Qt6::Core
+    Qt6::Svg
     encoding_detector
     chapter_parser
 )
@@ -133,9 +135,9 @@ set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}")
 set(CPACK_PACKAGE_DESCRIPTION_FILE "${CMAKE_CURRENT_SOURCE_DIR}/description.txt")
 
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "gyl30")
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6widgets6, libqt6gui6, libqt6core6")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6widgets6, libqt6gui6, libqt6core6, libqt6svg6")
 
 set(CPACK_RPM_PACKAGE_GROUP "gyl30")
-set(CPACK_RPM_PACKAGE_REQUIRES "qt6-qtbase, qt6-qtbase-gui")
+set(CPACK_RPM_PACKAGE_REQUIRES "qt6-qtbase, qt6-qtbase-gui, qt6-qtsvg")
 
 include(CPack)

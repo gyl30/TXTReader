@@ -5,11 +5,13 @@
 #include <QMessageBox>
 #include <QPushButton>
 
+#include "theme_icons.h"
 #include "window_chrome.h"
 
 void show_warning(QWidget* parent, const QString& title, const QString& text)
 {
     QMessageBox dialog(QMessageBox::Warning, title, text, QMessageBox::Ok, parent);
+    dialog.setIconPixmap(load_theme_icon(theme_icon::warning).pixmap(32));
     dialog.setTextFormat(Qt::PlainText);
     dialog.button(QMessageBox::Ok)->setText("确定");
     window_chrome::install(&dialog);
