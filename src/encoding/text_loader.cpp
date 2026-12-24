@@ -1,9 +1,14 @@
 #include "text_loader.h"
 
+#include <cerrno>
 #include <exception>
+#include <memory>
+#include <type_traits>
 
 #include <QFile>
+#include <QtEndian>
 #include <boost/locale.hpp>
+#include <iconv.h>
 
 #include "../../log.h"
 #include "encoding_detector.h"
@@ -13,12 +18,63 @@ namespace txtreader
 namespace encoding
 {
 
+static constexpr const char* kUtf16Native = Q_BYTE_ORDER == Q_LITTLE_ENDIAN ? "UTF-16LE" : "UTF-16BE";
+
+// 整块转换，跳过无法识别的字节。编码不受支持时返回 null。
+static QString convert_with_iconv(const QByteArray& data, const std::string& encoding)
+{
+    const iconv_t handle = iconv_open(kUtf16Native, encoding.c_str());
+    if (handle == reinterpret_cast<iconv_t>(-1))
+    {
+        return {};
+    }
+    const std::unique_ptr<std::remove_pointer_t<iconv_t>, decltype(&iconv_close)> converter(handle, &iconv_close);
+
+    QString text(data.size() + 1, Qt::Uninitialized);
+    qsizetype written = 0;
+    char* input = const_cast<char*>(data.constData());    // iconv 的接口不带 const，但不会改写输入
+    size_t input_left = static_cast<size_t>(data.size());
+    while (input_left > 0)
+    {
+        char* output = reinterpret_cast<char*>(text.data() + written);
+        size_t output_left = static_cast<size_t>(text.size() - written) * sizeof(QChar);
+        const size_t converted = iconv(converter.get(), &input, &input_left, &output, &output_left);
+        const int error = errno;
+        written = text.size() - static_cast<qsizetype>(output_left / sizeof(QChar));
+        if (converted != static_cast<size_t>(-1))
+        {
+            break;
+        }
+        if (error == E2BIG)
+        {
+            text.resize(text.size() * 2);
+        }
+        else if (error == EILSEQ && input_left > 0)    // glibc 对个别 UHC 字节会先消费完输入再报错
+        {
+            ++input;
+            --input_left;
+        }
+        else
+        {
+            break;    // 输入已用完，或末尾是不完整的字符
+        }
+    }
+    text.resize(written);
+    return text;
+}
+
 static QString convert_to_unicode(const QByteArray& data, const std::string& encoding)
 {
     if (encoding == "UTF-8")
     {
         return QString::fromUtf8(data);
     }
+    const QString text = convert_with_iconv(data, encoding);
+    if (!text.isNull())
+    {
+        return text;
+    }
+    // glibc 的 iconv 不支持 HZ-GB-2312 等少数编码，交给 Boost 的 ICU 后端。它慢两百倍，不能用作常规路径。
     try
     {
         return QString::fromStdString(boost::locale::conv::to_utf<char>(data.constData(), data.constData() + data.size(), encoding));

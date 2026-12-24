@@ -52,6 +52,23 @@ class test_text : public QObject
         QCOMPARE(titles(loaded.text), QStringList({"第一章 開始", "第二章 繼續"}));
     }
 
+    void skips_damaged_bytes_data()
+    {
+        QTest::addColumn<QByteArray>("encoding");
+        QTest::addColumn<QByteArray>("damage");
+        QTest::newRow("gb18030 invalid byte") << QByteArray("GB18030") << QByteArray("\xFF");
+        QTest::newRow("gb18030 truncated at end") << QByteArray("GB18030") << QByteArray("\xD2");
+        QTest::newRow("uhc consumed before error") << QByteArray("UHC") << QByteArray("\xA2\xE8");
+    }
+
+    void skips_damaged_bytes()
+    {
+        QFETCH(QByteArray, encoding);
+        QFETCH(QByteArray, damage);
+        const QString text = encoding == "UHC" ? QString("제1장 시작\n밤이 깊어지고 산바람이 대나무 숲을 스쳐 지나갔다. 똠방각하 펲시콜라\n").repeated(30) : kSentence.repeated(30);
+        QCOMPARE(encoding::decode_text(encode(text, encoding.constData()) + damage).text, text);
+    }
+
     void detects_encoding_after_long_ascii_header_data()
     {
         QTest::addColumn<QByteArray>("encoding");

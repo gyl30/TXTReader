@@ -21,6 +21,8 @@ find_package(Boost 1.83.0 REQUIRED COMPONENTS locale)
 include_directories(${Boost_INCLUDE_DIRS})
 message(STATUS "Found Boost:    V${Boost_VERSION} (in ${Boost_DIR})")
 
+find_package(Iconv REQUIRED)
+
 find_package(uchardet REQUIRED)
 message(STATUS "Found uchardet: V${uchardet_VERSION} (in ${uchardet_DIR})")
 get_filename_component(UCHARDET_CONFIG_PATH "${uchardet_DIR}" REALPATH)
@@ -45,6 +47,7 @@ target_include_directories(encoding_detector
 target_link_libraries(encoding_detector
     PRIVATE
     Qt6::Core
+    Iconv::Iconv
     uchardet::libuchardet
     ${Boost_LIBRARIES}
 )
