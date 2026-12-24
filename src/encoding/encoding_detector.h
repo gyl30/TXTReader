@@ -1,40 +1,17 @@
 #ifndef TXTREADER_ENCODING_DETECTOR_H
 #define TXTREADER_ENCODING_DETECTOR_H
 
-#include <cstddef>
 #include <string>
 
-#include <QString>
+#include <QByteArray>
 
 namespace txtreader
 {
 namespace encoding
 {
 
-struct EncodingResult
-{
-    std::string encoding;
-    bool success;
-    std::string error_msg;
-};
-
-class EncodingDetector
-{
-   public:
-    EncodingDetector();
-    ~EncodingDetector();
-
-    EncodingResult detect(const QString& file_path);
-    EncodingResult detect(const char* data, size_t size);
-    EncodingResult detect(const std::string& content);
-
-    static std::string default_encoding();
-
-    void reset();
-
-   private:
-    void* ud_;
-};
+// 返回可直接交给解码器的编码名，无法判断时返回 UTF-8。
+std::string detect_encoding(const QByteArray& data);
 
 }    // namespace encoding
 }    // namespace txtreader

@@ -17,7 +17,7 @@ set(Boost_USE_DEBUG_LIBS ON)
 set(Boost_USE_RELEASE_LIBS ON)
 set(Boost_USE_MULTITHREADED ON)
 set(Boost_USE_STATIC_RUNTIME OFF)
-find_package(Boost 1.83.0 REQUIRED COMPONENTS regex locale)
+find_package(Boost 1.83.0 REQUIRED COMPONENTS locale)
 include_directories(${Boost_INCLUDE_DIRS})
 message(STATUS "Found Boost:    V${Boost_VERSION} (in ${Boost_DIR})")
 
@@ -32,6 +32,7 @@ message(STATUS "Uchardet include path: ${UCHARDET_INCLUDE_DIR}")
 
 add_library(encoding_detector STATIC
     src/encoding/encoding_detector.cpp
+    src/encoding/text_loader.cpp
 )
 
 target_include_directories(encoding_detector
@@ -45,10 +46,12 @@ target_link_libraries(encoding_detector
     PRIVATE
     Qt6::Core
     uchardet::libuchardet
+    ${Boost_LIBRARIES}
 )
 
 add_library(chapter_parser STATIC
     src/parser/chapter_parser.cpp
+    src/parser/legacy_progress.cpp
 )
 
 target_include_directories(chapter_parser
@@ -61,12 +64,10 @@ target_include_directories(chapter_parser
 target_link_libraries(chapter_parser
     PRIVATE
     Qt6::Core
-    ${Boost_LIBRARIES}
 )
 
-add_executable(TXTReader
+add_library(txtreader_app STATIC
     log.cpp
-    main.cpp
     splitter.cpp
     tray_icon.cpp
     app_state.cpp
@@ -78,23 +79,33 @@ add_executable(TXTReader
     settings_manager.cpp
 )
 
-target_include_directories(TXTReader
-    PRIVATE
-    ${Boost_INCLUDE_DIRS}
+target_include_directories(txtreader_app
+    PUBLIC
+    ${CMAKE_SOURCE_DIR}
     third/spdlog/include
-    ${UCHARDET_INCLUDE_DIR}
-    ${CMAKE_SOURCE_DIR}/src
 )
 
-target_link_libraries(TXTReader
-    PRIVATE
+target_link_libraries(txtreader_app
+    PUBLIC
     Qt6::Widgets
     Qt6::Core
-    ${Boost_LIBRARIES}
-    uchardet::libuchardet
     encoding_detector
     chapter_parser
 )
+
+add_executable(TXTReader main.cpp)
+
+target_link_libraries(TXTReader
+    PRIVATE
+    txtreader_app
+    ${Boost_LIBRARIES}
+)
+
+option(TXTREADER_BUILD_TESTS "Build unit tests" OFF)
+if(TXTREADER_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
 
 if(WIN32)
     set_target_properties(TXTReader PROPERTIES WIN32_EXECUTABLE ON)

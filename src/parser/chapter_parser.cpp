@@ -1,224 +1,106 @@
 #include "chapter_parser.h"
 
-#include <cstddef>
+#include <algorithm>
 
-#include <QFile>
-#include <QFileInfo>
 #include <QRegularExpression>
 
-#include <boost/locale.hpp>
-#include <boost/regex.hpp>
-
 #include "../../log.h"
-#include "../../scoped_exit.h"
 
 namespace txtreader
 {
 namespace parser
 {
 
-ChapterParser::ChapterParser() : regex_(nullptr), compiled_(false) {}
+// 目录和正文里常把同一个标题连写两遍，间隔小于该字符数时只保留第一个。
+static constexpr qsizetype kDuplicateTitleDistance = 50;
 
-ChapterParser::~ChapterParser()
+static QString chapter_number_pattern() { return QStringLiteral("第[0-9０-９零〇一二两三四五六七八九十百千万]+章"); }
+
+QString default_chapter_regex()
 {
-    if (regex_ != nullptr)
-    {
-        delete static_cast<boost::regex*>(regex_);
-    }
+    // 章节号要在行首，或跟在"第一卷 "、"【书名】"这类前缀之后，避免把正文里提到的章节当成标题。
+    return QStringLiteral("^(?:[^\\r\\n]{0,30}[ \\t　卷部集篇】》\\])）:：·.、])?") + chapter_number_pattern() + QStringLiteral("[^\\r\\n]*");
 }
 
-void ChapterParser::configure(const ParserConfig& config)
+static QRegularExpression compile(const QString& regex) { return QRegularExpression(regex, QRegularExpression::MultilineOption); }
+
+QString chapter_regex_error(const QString& regex)
 {
-    config_ = config;
-    compiled_ = false;
+    if (regex.isEmpty())
+    {
+        return QStringLiteral("正则表达式为空");
+    }
+    const QRegularExpression compiled = compile(regex);
+    return compiled.isValid() ? QString() : compiled.errorString();
 }
 
-QString ChapterParser::default_chapter_regex() { return QStringLiteral("第[0-9一二三四五六七八九十百千万两]+章"); }
-
-QString ChapterParser::extract_chapter_head(const QString& title)
+static QString title_head(const QString& title)
 {
-    static const QRegularExpression re(QStringLiteral("^第[0-9一二三四五六七八九十百千万两]+章"));
-
-    auto match = re.match(title);
-    if (match.hasMatch())
-    {
-        return match.captured(0);
-    }
-
-    QString clean_title = title;
-    static const QRegularExpression space_re(QStringLiteral("\\s"));
-    clean_title.remove(space_re);
-    return clean_title;
+    static const QRegularExpression number(chapter_number_pattern());
+    const auto match = number.match(title);
+    return match.hasMatch() ? match.captured(0) : title.simplified();
 }
 
-bool ChapterParser::compile_regex()
+static bool repeats_previous(const QList<ChapterInfo>& chapters, const ChapterInfo& chapter)
 {
-    if (regex_ != nullptr)
+    return !chapters.isEmpty() && chapter.offset - chapters.last().offset < kDuplicateTitleDistance &&
+           title_head(chapter.title) == title_head(chapters.last().title);
+}
+
+QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex)
+{
+    QList<ChapterInfo> chapters;
+    if (text.isEmpty())
     {
-        delete static_cast<boost::regex*>(regex_);
-        regex_ = nullptr;
+        return chapters;
     }
 
-    if (config_.chapter_regex.empty())
+    const QRegularExpression pattern = compile(regex);
+    if (pattern.isValid())
     {
-        LOG_ERROR("chapter parser empty regex");
-        return false;
-    }
-
-    std::string effective_encoding = config_.source_encoding;
-    if (effective_encoding == "ASCII" || effective_encoding.empty())
-    {
-        effective_encoding = "UTF-8";
-    }
-
-    try
-    {
-        std::string encoding_str;
-        try
+        auto it = pattern.globalMatch(text);
+        while (it.hasNext())
         {
-            encoding_str = boost::locale::conv::from_utf(config_.chapter_regex, effective_encoding, boost::locale::conv::method_type::stop);
-        }
-        catch (const boost::locale::conv::conversion_error& e)
-        {
-            LOG_ERROR("chapter parser regex encoding conversion failed", e.what());
-            return false;
-        }
-
-        regex_ = new boost::regex();
-        static_cast<boost::regex*>(regex_)->assign(encoding_str);
-        compiled_ = true;
-        return true;
-    }
-    catch (const boost::regex_error& e)
-    {
-        LOG_ERROR("chapter parser regex creation failed", e.what());
-        compiled_ = false;
-        return false;
-    }
-}
-
-std::string ChapterParser::effective_encoding() const
-{
-    std::string enc = config_.source_encoding;
-    if (enc == "ASCII" || enc.empty())
-    {
-        return "UTF-8";
-    }
-    return enc;
-}
-
-ParseResult ChapterParser::parse(const QString& file_path)
-{
-    QFile file(file_path);
-    if (!file.open(QIODevice::ReadOnly))
-    {
-        LOG_ERROR("chapter parser open file failed", file.errorString().toStdString());
-        return {};
-    }
-
-    qint64 file_size = file.size();
-    if (file_size == 0)
-    {
-        return {};
-    }
-
-    uchar* mapped_data = file.map(0, file_size);
-    if (mapped_data == nullptr)
-    {
-        LOG_ERROR("chapter parser file map failed");
-        return {};
-    }
-
-    DEFER(file.unmap(mapped_data));
-
-    return parse_internal(reinterpret_cast<const char*>(mapped_data), static_cast<size_t>(file_size));
-}
-
-ParseResult ChapterParser::parse(const char* data, size_t size)
-{
-    if (data == nullptr || size == 0)
-    {
-        return {};
-    }
-    return parse_internal(data, size);
-}
-
-ParseResult ChapterParser::parse(const std::string& content) { return parse(content.data(), content.size()); }
-
-ParseResult ChapterParser::parse_internal(const char* data, size_t size)
-{
-    ParseResult result;
-
-    if (!compiled_ && !compile_regex())
-    {
-        result.success = false;
-        result.error_msg = "regex compilation failed";
-        return result;
-    }
-
-    const std::string_view content(data, size);
-    const boost::regex& pattern = *static_cast<boost::regex*>(regex_);
-
-    const boost::cregex_iterator begin(content.data(), content.data() + content.size(), pattern);
-    const boost::cregex_iterator end;
-
-    std::vector<ChapterInfo> chapters;
-
-    for (auto it = begin; it != end; ++it)
-    {
-        result.total_matches++;
-        const boost::cmatch& match = *it;
-        auto current_offset = static_cast<qint64>(match.position());
-
-        std::string utf8_title;
-        bool title_converted = false;
-
-        try
-        {
-            utf8_title = boost::locale::conv::to_utf<char>(match.str(), effective_encoding());
-            title_converted = true;
-        }
-        catch (const boost::locale::conv::conversion_error&)
-        {
-            result.parse_failed++;
-            utf8_title = "[标题转换失败]";
-        }
-
-        if (title_converted && !chapters.empty())
-        {
-            const auto& last_chapter = chapters.back();
-            qint64 distance = current_offset - last_chapter.offset;
-
-            if (distance < config_.min_chapter_distance)
+            const auto match = it.next();
+            const ChapterInfo chapter{match.captured(0).trimmed(), match.capturedStart(0)};
+            if (!chapter.title.isEmpty() && !repeats_previous(chapters, chapter))
             {
-                const QString q_curr_title = QString::fromStdString(utf8_title);
-                const QString q_last_title = QString::fromStdString(last_chapter.title);
-                const QString head_curr = extract_chapter_head(q_curr_title);
-                const QString head_last = extract_chapter_head(q_last_title);
-
-                if (head_curr == head_last)
-                {
-                    result.duplicate_removed++;
-                    continue;
-                }
+                chapters.append(chapter);
             }
         }
-
-        if (title_converted)
-        {
-            result.parse_success++;
-        }
-
-        chapters.emplace_back(utf8_title, current_offset);
     }
-
-    if (chapters.empty() && size > 0 && config_.treat_as_single_chapter)
+    else
     {
-        chapters.emplace_back("[全文]", 0);
+        LOG_ERROR("invalid chapter regex {}: {}", regex.toStdString(), pattern.errorString().toStdString());
     }
 
-    result.chapters = std::move(chapters);
-    return result;
+    if (chapters.isEmpty())
+    {
+        return {{QStringLiteral("[全文]"), 0}};
+    }
+
+    const qsizetype first_offset = chapters.first().offset;
+    if (QStringView(text).left(first_offset).trimmed().isEmpty())
+    {
+        chapters.first().offset = 0;
+    }
+    else
+    {
+        chapters.prepend({QStringLiteral("[前言]"), 0});
+    }
+    return chapters;
+}
+
+ChapterPosition locate(const QList<ChapterInfo>& chapters, qsizetype text_offset)
+{
+    if (chapters.isEmpty())
+    {
+        return {};
+    }
+    const auto next = std::upper_bound(
+        chapters.begin(), chapters.end(), text_offset, [](qsizetype offset, const ChapterInfo& chapter) { return offset < chapter.offset; });
+    const auto index = std::max<qsizetype>(0, std::distance(chapters.begin(), next) - 1);
+    return {static_cast<int>(index), std::max<qsizetype>(0, text_offset - chapters[index].offset)};
 }
 
 }    // namespace parser

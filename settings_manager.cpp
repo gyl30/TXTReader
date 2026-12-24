@@ -4,13 +4,15 @@
 #include <QFileInfo>
 #include <QtMath>
 #include "log.h"
+#include "src/parser/chapter_parser.h"
 
 static const char* kSelfName = "TXTReader";
 static const char* kRecentFiles = "recent_files";
+static const char* kLastTextOffset = "last_text_offset";
+// 旧版本的进度字段，只读，用于迁移
 static const char* kLastChapterIndex = "last_chapter_index";
 static const char* kLastScrollRatio = "last_scroll_ratio";
 static const char* kChapterRegex = "chapter_regex";
-static const char* kDefaultChapterRegex = "第[一二三四五六七八九十百千万两0-9]+章[^\\r\\n]*";
 static const char* kViewFont = "view_font";
 static const char* kLineSpacing = "line_spacing";
 static const char* kLetterSpacing = "letter_spacing";
@@ -46,49 +48,65 @@ void settings_manager::load_defaults()
     auto_scroll_speed_ = settings.value(kAutoScrollSpeed, 60).toInt();
 }
 
-void settings_manager::save_progress(const QString& file_path, int chapter_index, double scroll_ratio)
+static QString progress_group(const QString& file_path)
 {
-    if (file_path.isEmpty() || chapter_index < 0)
-    {
-        return;
-    }
+    const QString absolute_path = QFileInfo(file_path).absoluteFilePath();
+    return QString::fromLatin1(absolute_path.toUtf8().toBase64(QByteArray::Base64UrlEncoding));
+}
 
-    if (file_path == last_saved_file_path_ && chapter_index == last_saved_chapter_index_ && qAbs(scroll_ratio - last_saved_scroll_ratio_) < 0.001)
+void settings_manager::save_progress(const QString& file_path, qsizetype text_offset)
+{
+    if (file_path.isEmpty() || text_offset < 0 || (file_path == last_saved_file_path_ && text_offset == last_saved_text_offset_))
     {
         return;
     }
 
     QSettings settings(kSelfName, kSelfName);
-    QString absolute_path = QFileInfo(file_path).absoluteFilePath();
-    QByteArray key = absolute_path.toUtf8().toBase64(QByteArray::Base64UrlEncoding);
-    settings.beginGroup(QString(key));
-    settings.setValue(kLastChapterIndex, chapter_index);
-    settings.setValue(kLastScrollRatio, scroll_ratio);
+    settings.beginGroup(progress_group(file_path));
+    settings.setValue(kLastTextOffset, static_cast<qlonglong>(text_offset));
     settings.endGroup();
 
     last_saved_file_path_ = file_path;
-    last_saved_chapter_index_ = chapter_index;
-    last_saved_scroll_ratio_ = scroll_ratio;
+    last_saved_text_offset_ = text_offset;
 
-    LOG_INFO("progress saved {} chapter {} ratio {}", key.toStdString(), chapter_index, scroll_ratio);
+    LOG_INFO("progress saved {} offset {}", file_path.toStdString(), text_offset);
 }
 
-QPair<int, double> settings_manager::load_progress(const QString& file_path)
+saved_progress settings_manager::load_progress(const QString& file_path) const
 {
     QSettings settings(kSelfName, kSelfName);
-    QString absolute_path = QFileInfo(file_path).absoluteFilePath();
-    QByteArray key = absolute_path.toUtf8().toBase64(QByteArray::Base64UrlEncoding);
+    const QString global_regex = settings.value(kChapterRegex, txtreader::parser::legacy_default_chapter_regex()).toString();
+    const QVariantList recent_files = settings.value(kRecentFiles).toList();
 
-    if (settings.childGroups().contains(QString(key)))
+    saved_progress progress;
+    settings.beginGroup(progress_group(file_path));
+    if (settings.contains(kLastTextOffset))
     {
-        settings.beginGroup(QString(key));
-        int chapter_index = settings.value(kLastChapterIndex, 0).toInt();
-        double scroll_ratio = settings.value(kLastScrollRatio, 0.0).toDouble();
-        settings.endGroup();
-        LOG_INFO("loading progress {} chapter {} ratio {}", absolute_path.toStdString(), chapter_index, scroll_ratio);
-        return qMakePair(chapter_index, scroll_ratio);
+        progress.text_offset = static_cast<qsizetype>(settings.value(kLastTextOffset).toLongLong());
     }
-    return qMakePair(0, 0.0);
+    else if (settings.contains(kLastChapterIndex))
+    {
+        txtreader::parser::LegacyProgress legacy;
+        legacy.regex = global_regex;
+        legacy.chapter_index = settings.value(kLastChapterIndex).toInt();
+        legacy.ratio = settings.value(kLastScrollRatio, 0.0).toDouble();
+        for (const QVariant& recent : recent_files)
+        {
+            const QVariantMap file_info = recent.toMap();
+            if (file_info.value("filePath").toString() == file_path)
+            {
+                legacy.regex = file_info.value("regex").toString();
+                break;
+            }
+        }
+        // 新版本可能已经把全局正则改写成新的默认值，旧进度一定不是按它算的。
+        if (legacy.regex == txtreader::parser::default_chapter_regex())
+        {
+            legacy.regex = txtreader::parser::legacy_default_chapter_regex();
+        }
+        progress.legacy = legacy;
+    }
+    return progress;
 }
 
 void settings_manager::update_recent_files(const QString& file_path)
@@ -127,7 +145,14 @@ void settings_manager::update_recent_files(const QString& file_path)
 QVariantList settings_manager::get_recent_files() const
 {
     QSettings settings(kSelfName, kSelfName);
-    return settings.value(kRecentFiles).toList();
+    QVariantList recent_files = settings.value(kRecentFiles).toList();
+    for (QVariant& recent : recent_files)
+    {
+        QVariantMap file_info = recent.toMap();
+        file_info["regex"] = upgrade_regex(file_info.value("regex").toString());
+        recent = file_info;
+    }
+    return recent_files;
 }
 
 void settings_manager::remove_recent_file(const QString& file_path)
@@ -155,13 +180,21 @@ void settings_manager::set_chapter_regex(const QString& regex)
 {
     QSettings settings(kSelfName, kSelfName);
     settings.setValue(kChapterRegex, regex);
-    emit settings_changed();
+}
+
+QString settings_manager::upgrade_regex(const QString& regex)
+{
+    if (regex.isEmpty() || regex == txtreader::parser::legacy_default_chapter_regex())
+    {
+        return txtreader::parser::default_chapter_regex();
+    }
+    return regex;
 }
 
 QString settings_manager::get_chapter_regex() const
 {
     QSettings settings(kSelfName, kSelfName);
-    return settings.value(kChapterRegex, kDefaultChapterRegex).toString();
+    return upgrade_regex(settings.value(kChapterRegex).toString());
 }
 
 QFont settings_manager::get_font() const { return view_font_; }
@@ -215,6 +248,6 @@ void settings_manager::set_auto_scroll_speed(int speed)
         auto_scroll_speed_ = speed;
         QSettings settings(kSelfName, kSelfName);
         settings.setValue(kAutoScrollSpeed, auto_scroll_speed_);
-        emit settings_changed();
+        emit auto_scroll_speed_changed(auto_scroll_speed_);
     }
 }

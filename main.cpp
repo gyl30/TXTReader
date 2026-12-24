@@ -4,13 +4,16 @@
 #include <QFont>
 #include <QIcon>
 #include <QString>
+#include <QDir>
+#include <QFile>
+#include <QStandardPaths>
 #include <string>
 #include <boost/locale.hpp>
 #include "log.h"
 #include "scoped_exit.h"
 #include "app_controller.h"
 
-static QIcon emoji_to_icon(const QString &emoji, int size)
+static QIcon emoji_to_icon(const QString& emoji, int size)
 {
     QPixmap pixmap(size, size);
     pixmap.fill(Qt::transparent);
@@ -24,10 +27,17 @@ static QIcon emoji_to_icon(const QString &emoji, int size)
     return pixmap;
 }
 
-int main(int argc, char *argv[])
+static std::string log_file_path()
 {
-    std::string app_name(argv[0]);
-    init_log(app_name + ".log");
+    const QDir dir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+    dir.mkpath(".");
+    return QFile::encodeName(dir.filePath("TXTReader.log")).toStdString();
+}
+
+int main(int argc, char* argv[])
+{
+    QCoreApplication::setApplicationName("TXTReader");
+    init_log(log_file_path());
     DEFER(shutdown_log());
     boost::locale::generator gen;
     std::locale::global(gen(""));

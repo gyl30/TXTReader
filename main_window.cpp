@@ -191,16 +191,16 @@ void main_window::setup_connections()
     connect(color_change_timer_, &QTimer::timeout, this, &main_window::change_to_next_color_scheme);
     connect(switch_background_action_, &QAction::triggered, this, &main_window::switch_to_next_background);
 
-    connect(search_input_, &QLineEdit::returnPressed, this, &main_window::on_search_return_pressed);
     connect(find_prev_action_, &QAction::triggered, this, [this]() { emit find_previous_result_triggered(); });
     connect(find_next_action_, &QAction::triggered, this, [this]() { emit find_next_result_triggered(); });
 
-    connect(app_state_, &app_state::chapter_list_cleared, this, &main_window::on_app_state_chapter_list_cleared);
-    connect(app_state_, &app_state::chapter_found, this, &main_window::on_app_state_chapter_found);
+    connect(app_state_, &app_state::cleared, this, &main_window::on_app_state_cleared);
+    connect(app_state_, &app_state::chapters_loaded, this, &main_window::on_app_state_chapters_loaded);
     connect(app_state_, &app_state::current_chapter_index_changed, this, &main_window::on_app_state_current_chapter_index_changed);
     connect(app_state_, &app_state::search_results_changed, this, &main_window::on_app_state_search_results_changed);
 
     connect(settings_manager_, &settings_manager::font_changed, this, &main_window::on_settings_font_changed);
+    connect(settings_manager_, &settings_manager::auto_scroll_speed_changed, auto_scroll_timer_, qOverload<int>(&QTimer::setInterval));
     connect(settings_manager_, &settings_manager::spacing_changed, this, &main_window::on_settings_spacing_changed);
 }
 
@@ -215,6 +215,7 @@ void main_window::closeEvent(QCloseEvent* event)
     else
     {
         event->accept();
+        emit application_quit_triggered();
     }
 }
 
@@ -468,25 +469,22 @@ void main_window::show_transient_status_message(const QString& message, int time
 
 void main_window::clear_novel_view() { novel_view_->clear_content(); }
 
-void main_window::append_chapter_to_view(int chapter_index, const QString& content) { novel_view_->append_chapter_content(chapter_index, content); }
+void main_window::append_chapter_to_view(int chapter_index, const QString& content)
+{
+    novel_view_->append_chapter_content(chapter_index, content);
+    update_progress_status();
+}
 
 void main_window::prepend_chapter_to_view(int chapter_index, const QString& content) { novel_view_->prepend_chapter_content(chapter_index, content); }
 
-void main_window::restore_scroll_position(double ratio)
-{
-    QTimer::singleShot(0,
-                       this,
-                       [this, ratio]()
-                       {
-                           QScrollBar* scroll_bar = novel_view_->verticalScrollBar();
-                           int new_value = static_cast<int>(scroll_bar->maximum() * ratio);
-                           scroll_bar->setValue(new_value);
-                       });
-}
+bool main_window::scroll_to_top(const txtreader::parser::ChapterPosition& position) { return novel_view_->scroll_to_top(position); }
 
-void main_window::perform_local_search(const QString& keyword) { novel_view_->search(keyword); }
-void main_window::jump_to_match(int match_index) { novel_view_->jump_to_match(match_index); }
-void main_window::clear_local_search() { novel_view_->clear_search(); }
+bool main_window::scroll_to_center(const txtreader::parser::ChapterPosition& position) { return novel_view_->scroll_to_center(position); }
+
+void main_window::set_search_highlight(const QString& keyword, const txtreader::parser::ChapterPosition& current_match)
+{
+    novel_view_->set_search_highlight(keyword, current_match);
+}
 
 int main_window::first_displayed_chapter_index() const { return novel_view_->first_displayed_chapter_index(); }
 
@@ -494,9 +492,11 @@ int main_window::last_displayed_chapter_index() const { return novel_view_->last
 
 bool main_window::is_chapter_displayed(int chapter_index) const { return novel_view_->is_chapter_displayed(chapter_index); }
 
-QPair<int, double> main_window::get_current_progress() const { return novel_view_->current_progress(); }
+bool main_window::needs_next_chapter() const { return novel_view_->needs_next_chapter(); }
 
-void main_window::on_app_state_chapter_list_cleared()
+txtreader::parser::ChapterPosition main_window::reading_position() const { return novel_view_->reading_position(); }
+
+void main_window::on_app_state_cleared()
 {
     chapter_list_->clear();
     novel_view_->clear_content();
@@ -506,7 +506,15 @@ void main_window::on_app_state_chapter_list_cleared()
     status_search_label_->setText("");
 }
 
-void main_window::on_app_state_chapter_found(const QString& title) { chapter_list_->addItem(title); }
+void main_window::on_app_state_chapters_loaded()
+{
+    QStringList titles;
+    for (const auto& chapter : app_state_->chapters())
+    {
+        titles.append(chapter.title);
+    }
+    chapter_list_->addItems(titles);
+}
 
 void main_window::on_app_state_current_chapter_index_changed(int index)
 {
@@ -532,47 +540,16 @@ void main_window::on_view_scrolled() { update_progress_status(); }
 
 void main_window::update_progress_status()
 {
-    QPair<int, double> progress_pair = novel_view_->current_progress();
-    int current_chapter_idx = progress_pair.first;
-    double ratio_in_chapter = progress_pair.second;
-
-    const auto& chapters = app_state_->chapters();
-    if (current_chapter_idx < 0 || current_chapter_idx >= chapters.size())
+    const auto position = novel_view_->reading_position();
+    if (!position.is_valid() || position.chapter_index >= app_state_->total_chapters())
     {
         return;
     }
 
-    QString chapter_title = " " + QString::fromStdString(chapters[current_chapter_idx].title);
-    status_chapter_label_->setText(chapter_title);
-
-    const QString current_file_path = app_state_->file_path();
-    if (current_file_path.isEmpty() || app_state_->total_chapters() == 0)
-    {
-        status_progress_label_->setText("");
-        return;
-    }
-
-    qint64 file_size = QFileInfo(current_file_path).size();
-    if (file_size > 0)
-    {
-        qint64 current_offset = chapters[current_chapter_idx].offset;
-        qint64 next_offset = (current_chapter_idx + 1 < chapters.size()) ? chapters[current_chapter_idx + 1].offset : file_size;
-        qint64 chapter_size = next_offset - current_offset;
-
-        qint64 read_bytes = current_offset + static_cast<qint64>(static_cast<double>(chapter_size) * ratio_in_chapter);
-        double overall_progress = static_cast<double>(read_bytes) * 100.0 / static_cast<double>(file_size);
-
-        status_progress_label_->setText(QString("进度: %1% ").arg(overall_progress, 0, 'f', 2));
-    }
-    else
-    {
-        status_progress_label_->setText("进度: --% ");
-    }
-
-    if (current_chapter_idx != app_state_->current_chapter_index())
-    {
-        app_state_->set_current_chapter_index(current_chapter_idx);
-    }
+    status_chapter_label_->setText(" " + app_state_->chapters()[position.chapter_index].title);
+    const double progress = static_cast<double>(app_state_->to_text_offset(position)) * 100.0 / static_cast<double>(app_state_->text_length());
+    status_progress_label_->setText(QString("进度: %1% ").arg(progress, 0, 'f', 2));
+    app_state_->set_current_chapter_index(position.chapter_index);
 }
 
 void main_window::update_search_status()
@@ -619,7 +596,7 @@ void main_window::ensure_chapter_is_visible(int chapter_index)
 void main_window::on_load_next_chapter_action()
 {
     int current_index = app_state_->current_chapter_index();
-    if (app_state_->total_chapters() > 0 && current_index + 1 < static_cast<int>(app_state_->total_chapters()))
+    if (current_index + 1 < app_state_->total_chapters())
     {
         emit chapter_selected(current_index + 1);
     }

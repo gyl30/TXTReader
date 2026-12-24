@@ -1,22 +1,31 @@
 #include <QPainter>
 #include <QScrollBar>
 #include <QTextOption>
+#include <algorithm>
 #include <utility>
+#include <QtMath>
 #include "log.h"
 #include "novel_view.h"
 #include "context_menu.h"
 
-static inline bool selection_is_valid(const text_position& pos) { return pos.chapter_layout_index != -1; }
+using txtreader::parser::ChapterPosition;
+
+static const QString kIndent = QStringLiteral("　　");
+
+// 离视口超过这么多屏的章节会被释放，滚动回来时重新加载。
+static constexpr int kRetainedViewports = 5;
+
+static inline bool selection_is_valid(const text_position& pos) { return pos.chapter_index != -1; }
 static inline bool operator==(const text_position& lhs, const text_position& rhs)
 {
-    return lhs.chapter_layout_index == rhs.chapter_layout_index && lhs.paragraph_index == rhs.paragraph_index && lhs.char_index == rhs.char_index;
+    return lhs.chapter_index == rhs.chapter_index && lhs.paragraph_index == rhs.paragraph_index && lhs.char_index == rhs.char_index;
 }
 static inline bool operator!=(const text_position& lhs, const text_position& rhs) { return !(lhs == rhs); }
 static inline bool operator<(const text_position& lhs, const text_position& rhs)
 {
-    if (lhs.chapter_layout_index != rhs.chapter_layout_index)
+    if (lhs.chapter_index != rhs.chapter_index)
     {
-        return lhs.chapter_layout_index < rhs.chapter_layout_index;
+        return lhs.chapter_index < rhs.chapter_index;
     }
     if (lhs.paragraph_index != rhs.paragraph_index)
     {
@@ -52,7 +61,6 @@ void novel_view::clear_content()
     chapter_layouts_.clear();
     total_height_ = 0;
     clear_selection();
-    clear_search();
     update_scrollbar();
     viewport()->update();
 }
@@ -63,27 +71,20 @@ void novel_view::prepend_chapter_content(int chapter_index, const QString& conte
     new_layout.chapter_index = chapter_index;
     layout_chapter(new_layout, content);
 
-    qreal new_height = new_layout.height;
-    if (new_height <= 0)
-    {
-        return;
-    }
-
-    viewport()->setUpdatesEnabled(false);
-    int old_scroll_value = verticalScrollBar()->value();
+    const qreal new_height = new_layout.height;
+    const int old_scroll_value = verticalScrollBar()->value();
 
     for (auto& chapter_layout : chapter_layouts_)
     {
         chapter_layout.y += new_height;
     }
     total_height_ += new_height;
-
-    new_layout.y = 0;
     chapter_layouts_.prepend(std::move(new_layout));
 
+    viewport()->setUpdatesEnabled(false);
     update_scrollbar();
-    verticalScrollBar()->setValue(old_scroll_value + static_cast<int>(new_height));
-
+    verticalScrollBar()->setValue(old_scroll_value + qRound(new_height));
+    trim_trailing_chapters();
     viewport()->setUpdatesEnabled(true);
     viewport()->update();
 }
@@ -94,17 +95,58 @@ void novel_view::append_chapter_content(int chapter_index, const QString& conten
     new_layout.chapter_index = chapter_index;
     layout_chapter(new_layout, content);
 
-    if (new_layout.height <= 0)
-    {
-        return;
-    }
-
     new_layout.y = total_height_;
     total_height_ += new_layout.height;
     chapter_layouts_.append(std::move(new_layout));
 
+    trim_leading_chapters();
     update_scrollbar();
     viewport()->update();
+}
+
+void novel_view::trim_leading_chapters()
+{
+    if (has_selection())
+    {
+        return;
+    }
+    const int scroll_value = verticalScrollBar()->value();
+    const qreal keep_from = scroll_value - (kRetainedViewports * viewport()->height());
+    qreal removed_height = 0;
+    while (chapter_layouts_.size() > 1 && removed_height + chapter_layouts_.first().height < keep_from)
+    {
+        removed_height += chapter_layouts_.first().height;
+        chapter_layouts_.removeFirst();
+    }
+    if (removed_height <= 0)
+    {
+        return;
+    }
+    for (auto& chapter_layout : chapter_layouts_)
+    {
+        chapter_layout.y -= removed_height;
+    }
+    total_height_ -= removed_height;
+    verticalScrollBar()->setValue(scroll_value - qRound(removed_height));
+}
+
+void novel_view::trim_trailing_chapters()
+{
+    if (has_selection())
+    {
+        return;
+    }
+    const qreal keep_until = verticalScrollBar()->value() + ((kRetainedViewports + 1) * viewport()->height());
+    const auto old_size = chapter_layouts_.size();
+    while (chapter_layouts_.size() > 1 && chapter_layouts_.last().y > keep_until)
+    {
+        total_height_ -= chapter_layouts_.last().height;
+        chapter_layouts_.removeLast();
+    }
+    if (chapter_layouts_.size() != old_size)
+    {
+        update_scrollbar();
+    }
 }
 
 void novel_view::relayout_and_redraw()
@@ -114,48 +156,87 @@ void novel_view::relayout_and_redraw()
     viewport()->update();
 }
 
-bool novel_view::is_chapter_displayed(int chapter_index) const
+const chapter_layout* novel_view::find_chapter(int chapter_index) const
 {
-    return std::find_if(chapter_layouts_.begin(),
-                        chapter_layouts_.end(),
-                        [chapter_index](const chapter_layout& layout) { return layout.chapter_index == chapter_index; }) != chapter_layouts_.end();
+    const auto it = std::find_if(chapter_layouts_.begin(),
+                                 chapter_layouts_.end(),
+                                 [chapter_index](const chapter_layout& layout) { return layout.chapter_index == chapter_index; });
+    return it == chapter_layouts_.end() ? nullptr : &*it;
 }
+
+bool novel_view::is_chapter_displayed(int chapter_index) const { return find_chapter(chapter_index) != nullptr; }
 
 int novel_view::first_displayed_chapter_index() const { return chapter_layouts_.isEmpty() ? -1 : chapter_layouts_.first().chapter_index; }
 
 int novel_view::last_displayed_chapter_index() const { return chapter_layouts_.isEmpty() ? -1 : chapter_layouts_.last().chapter_index; }
 
-QPair<int, double> novel_view::current_progress() const
+ChapterPosition novel_view::reading_position() const
 {
     if (chapter_layouts_.isEmpty())
     {
-        return qMakePair(-1, 0.0);
+        return {};
     }
 
-    QPoint top_of_viewport(viewport()->width() / 2, 0);
-    text_position pos = map_point_to_text_position(top_of_viewport);
-
-    if (!selection_is_valid(pos))
+    const qreal top = verticalScrollBar()->value();
+    const auto chapter = std::find_if(chapter_layouts_.rbegin(),
+                                      chapter_layouts_.rend(),
+                                      [top](const chapter_layout& layout) { return layout.y <= top && !layout.paragraphs.isEmpty(); });
+    if (chapter == chapter_layouts_.rend())
     {
-        return qMakePair(chapter_layouts_.first().chapter_index, 0.0);
+        return {chapter_layouts_.first().chapter_index, 0};
     }
 
-    const auto& chapter = chapter_layouts_[pos.chapter_layout_index];
-    int chapter_index = chapter.chapter_index;
-    qreal chapter_height = chapter.height;
-
-    qreal global_scroll_y = verticalScrollBar()->value();
-    qreal chapter_top_y = chapter.y;
-    qreal offset_in_chapter = global_scroll_y - chapter_top_y;
-
-    double ratio = 0.0;
-    if (chapter_height > 1)
+    const auto para = std::find_if(
+        chapter->paragraphs.rbegin(), chapter->paragraphs.rend(), [&](const paragraph_layout& layout) { return chapter->y + layout.y <= top; });
+    if (para == chapter->paragraphs.rend())
     {
-        ratio = qBound(0.0, offset_in_chapter / chapter_height, 1.0);
+        return {chapter->chapter_index, 0};
     }
 
-    return qMakePair(chapter_index, ratio);
+    int char_index = 0;
+    for (int i = 0; i < para->text_layout->lineCount(); ++i)
+    {
+        const QTextLine line = para->text_layout->lineAt(i);
+        if (chapter->y + para->y + line.y() > top)
+        {
+            break;
+        }
+        char_index = line.textStart();
+    }
+    return {chapter->chapter_index, para->source_offset + std::max<qsizetype>(0, char_index - kIndent.size())};
 }
+
+qreal novel_view::line_top(const ChapterPosition& position) const
+{
+    const chapter_layout* chapter = find_chapter(position.chapter_index);
+    if (chapter == nullptr)
+    {
+        return 0;
+    }
+    const auto para = std::find_if(chapter->paragraphs.rbegin(),
+                                   chapter->paragraphs.rend(),
+                                   [&position](const paragraph_layout& layout) { return layout.source_offset <= position.offset; });
+    if (para == chapter->paragraphs.rend())
+    {
+        return chapter->y;
+    }
+    // 段首包含缩进，按段落顶部处理
+    const qsizetype offset_in_paragraph = position.offset - para->source_offset;
+    const qsizetype char_index = offset_in_paragraph == 0 ? 0 : std::min(offset_in_paragraph + kIndent.size(), para->text_layout->text().size());
+    const QTextLine line = para->text_layout->lineForTextPosition(static_cast<int>(char_index));
+    return chapter->y + para->y + (line.isValid() ? line.y() : 0);
+}
+
+bool novel_view::scroll_to(qreal y)
+{
+    const int target = qCeil(y);
+    verticalScrollBar()->setValue(target);
+    return target <= verticalScrollBar()->maximum();
+}
+
+bool novel_view::scroll_to_top(const ChapterPosition& position) { return scroll_to(line_top(position)); }
+
+bool novel_view::scroll_to_center(const ChapterPosition& position) { return scroll_to(line_top(position) - (viewport()->height() / 2.0)); }
 
 void novel_view::paintEvent(QPaintEvent* event)
 {
@@ -167,13 +248,12 @@ void novel_view::paintEvent(QPaintEvent* event)
 
     painter.setClipRect(visible_rect.adjusted(0, -20, 0, 20));
 
-    text_position selection_start_pos = std::min(selection_start_, selection_end_);
-    text_position selection_end_pos = std::max(selection_start_, selection_end_);
-    bool has_selection = selection_is_valid(selection_start_pos) && selection_is_valid(selection_end_pos) && selection_start_pos < selection_end_pos;
+    const text_position selection_start_pos = std::min(selection_start_, selection_end_);
+    const text_position selection_end_pos = std::max(selection_start_, selection_end_);
+    const bool selection_visible = has_selection();
 
-    for (int chap_idx = 0; chap_idx < chapter_layouts_.size(); ++chap_idx)
+    for (const auto& chapter : chapter_layouts_)
     {
-        const auto& chapter = chapter_layouts_[chap_idx];
         qreal chapter_top_y = chapter.y - scroll_y;
         QRectF chapter_rect(0, chapter_top_y, viewport()->width(), chapter.height);
 
@@ -196,10 +276,10 @@ void novel_view::paintEvent(QPaintEvent* event)
             QPointF draw_position(0, para_top_y);
             QVector<QTextLayout::FormatRange> formatting;
 
-            if (has_selection)
+            if (selection_visible)
             {
-                text_position para_start_pos = {chap_idx, para_idx, 0};
-                text_position para_end_pos = {chap_idx, para_idx, static_cast<int>(para.text_layout->text().length())};
+                text_position para_start_pos = {chapter.chapter_index, para_idx, 0};
+                text_position para_end_pos = {chapter.chapter_index, para_idx, static_cast<int>(para.text_layout->text().length())};
                 if (!(selection_end_pos < para_start_pos || selection_start_pos > para_end_pos))
                 {
                     int start = (selection_start_pos > para_start_pos) ? selection_start_pos.char_index : 0;
@@ -216,22 +296,7 @@ void novel_view::paintEvent(QPaintEvent* event)
                 }
             }
 
-            if (!search_keyword_.isEmpty())
-            {
-                for (int i = 0; i < search_results_.size(); ++i)
-                {
-                    const auto& result = search_results_[i];
-                    if (result.chapter_layout_index == chap_idx && result.paragraph_index == para_idx)
-                    {
-                        QTextLayout::FormatRange search_range;
-                        search_range.start = result.char_index;
-                        search_range.length = result.length;
-                        QColor highlight_color = (i == current_search_index_) ? QColor(255, 165, 0, 180) : QColor(255, 255, 0, 150);
-                        search_range.format.setBackground(highlight_color);
-                        formatting.append(search_range);
-                    }
-                }
-            }
+            append_search_formats(chapter.chapter_index, para, formatting);
 
             if (!formatting.isEmpty())
             {
@@ -367,174 +432,110 @@ void novel_view::copy_selection()
     }
 }
 
-void novel_view::search(const QString& keyword)
+void novel_view::set_search_highlight(const QString& keyword, const ChapterPosition& current_match)
 {
-    clear_search();
-    if (keyword.isEmpty())
-    {
-        return;
-    }
-
     search_keyword_ = keyword;
-
-    for (int chap_idx = 0; chap_idx < chapter_layouts_.size(); ++chap_idx)
-    {
-        const auto& chapter = chapter_layouts_[chap_idx];
-        for (int para_idx = 0; para_idx < chapter.paragraphs.size(); ++para_idx)
-        {
-            const auto& para = chapter.paragraphs[para_idx];
-            const QString& text = para.text_layout->text();
-            int from = 0;
-            while ((from = text.indexOf(search_keyword_, from, Qt::CaseSensitive)) != -1)
-            {
-                text_position result;
-                result.chapter_layout_index = chap_idx;
-                result.paragraph_index = para_idx;
-                result.char_index = from;
-                result.length = search_keyword_.length();
-                search_results_.append(result);
-                from += search_keyword_.length();
-            }
-        }
-    }
+    current_match_ = current_match;
     viewport()->update();
 }
 
-void novel_view::jump_to_match(int match_index)
+void novel_view::append_search_formats(int chapter_index, const paragraph_layout& para, QVector<QTextLayout::FormatRange>& formatting) const
 {
-    if (match_index < 0 || match_index >= search_results_.size())
+    if (search_keyword_.isEmpty())
     {
         return;
     }
-    current_search_index_ = match_index;
-
-    const auto& result = search_results_[match_index];
-    const auto& chapter = chapter_layouts_[result.chapter_layout_index];
-    const auto& para = chapter.paragraphs[result.paragraph_index];
-    const auto& layout = para.text_layout;
-
-    QTextLine line = layout->lineForTextPosition(result.char_index);
-    if (line.isValid())
+    const QString text = para.text_layout->text();
+    qsizetype from = kIndent.size();
+    while ((from = text.indexOf(search_keyword_, from, Qt::CaseSensitive)) != -1)
     {
-        qreal y_pos = chapter.y + para.y + line.y() + line.height() / 2;
-        verticalScrollBar()->setValue(static_cast<int>(y_pos - viewport()->height() / 2.0));
+        const ChapterPosition match{chapter_index, para.source_offset + from - kIndent.size()};
+        QTextLayout::FormatRange range;
+        range.start = static_cast<int>(from);
+        range.length = static_cast<int>(search_keyword_.size());
+        range.format.setBackground(match == current_match_ ? QColor(255, 165, 0, 180) : QColor(255, 255, 0, 150));
+        formatting.append(range);
+        from += search_keyword_.size();
     }
-    viewport()->update();
 }
 
 void novel_view::clear_search()
 {
     search_keyword_.clear();
-    search_results_.clear();
-    current_search_index_ = -1;
+    current_match_ = {};
     viewport()->update();
 }
 
 void novel_view::layout_chapter(chapter_layout& chapter, const QString& content)
 {
     chapter.paragraphs.clear();
-    chapter.height = 0;
 
-    QString clean_content = content.trimmed();
-    QStringList paragraphs_text = clean_content.split('\n', Qt::SkipEmptyParts);
-
-    const QString indent = "　　";
-    qreal chapter_current_height = 0;
-
-    for (const QString& para_text : paragraphs_text)
+    qsizetype line_start = 0;
+    while (line_start < content.size())
     {
-        QString trimmed_para = para_text.trimmed();
-        if (trimmed_para.isEmpty())
+        const qsizetype newline = content.indexOf('\n', line_start);
+        const qsizetype line_end = newline == -1 ? content.size() : newline;
+        const QStringView line = QStringView(content).mid(line_start, line_end - line_start);
+        const auto text_start = std::find_if(line.begin(), line.end(), [](QChar c) { return !c.isSpace(); });
+        if (text_start != line.end())
         {
-            continue;
+            paragraph_layout para;
+            para.text_layout = std::make_shared<QTextLayout>(kIndent + line.trimmed().toString());
+            para.source_offset = line_start + std::distance(line.begin(), text_start);
+            QTextOption option;
+            option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+            para.text_layout->setTextOption(option);
+            chapter.paragraphs.append(std::move(para));
         }
+        line_start = line_end + 1;
+    }
+    layout_paragraphs(chapter);
+}
 
-        paragraph_layout para_layout;
-        para_layout.text_layout = std::make_shared<QTextLayout>(indent + trimmed_para);
-        para_layout.text_layout->setFont(font_);
-        QTextOption option;
-        option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-        para_layout.text_layout->setTextOption(option);
-
-        para_layout.text_layout->beginLayout();
-        qreal para_height = 0;
+void novel_view::layout_paragraphs(chapter_layout& chapter) const
+{
+    chapter.height = 0;
+    for (auto& para : chapter.paragraphs)
+    {
+        para.text_layout->setFont(font_);
+        para.text_layout->beginLayout();
+        para.height = 0;
         while (true)
         {
-            QTextLine line = para_layout.text_layout->createLine();
+            QTextLine line = para.text_layout->createLine();
             if (!line.isValid())
             {
                 break;
             }
             line.setLineWidth(viewport()->width());
-            line.setPosition(QPointF(0, para_height));
-            para_height += line.height() * line_spacing_;
+            line.setPosition(QPointF(0, para.height));
+            para.height += line.height() * line_spacing_;
         }
-        para_layout.text_layout->endLayout();
-        para_layout.height = para_height;
-        para_layout.y = chapter_current_height;
-        chapter.paragraphs.append(std::move(para_layout));
-
-        chapter_current_height += para_height + paragraph_spacing_;
-    }
-
-    if (!paragraphs_text.isEmpty())
-    {
-        chapter.height = chapter_current_height;
-    }
-    else
-    {
-        chapter.height = 0;
+        para.text_layout->endLayout();
+        para.y = chapter.height;
+        chapter.height += para.height + paragraph_spacing_;
     }
 }
 
 void novel_view::relayout_all_chapters()
 {
-    double scroll_ratio = 0.0;
-    if (verticalScrollBar()->maximum() > 0)
-    {
-        scroll_ratio = static_cast<double>(verticalScrollBar()->value()) / verticalScrollBar()->maximum();
-    }
+    // 换行会随字体和宽度变化，以视口顶部那一行的文字为锚点保持阅读位置。
+    const ChapterPosition anchor = reading_position();
+    const int offset_in_line = verticalScrollBar()->value() - qCeil(line_top(anchor));
 
     total_height_ = 0;
     for (auto& chapter_layout : chapter_layouts_)
     {
-        qreal chapter_current_height = 0;
-        for (auto& para : chapter_layout.paragraphs)
-        {
-            para.text_layout->setFont(font_);
-            para.text_layout->beginLayout();
-            qreal para_height = 0;
-            while (true)
-            {
-                QTextLine line = para.text_layout->createLine();
-                if (!line.isValid())
-                {
-                    break;
-                }
-                line.setLineWidth(viewport()->width());
-                line.setPosition(QPointF(0, para_height));
-                para_height += line.height() * line_spacing_;
-            }
-            para.text_layout->endLayout();
-            para.height = para_height;
-            para.y = chapter_current_height;
-            chapter_current_height += para_height + paragraph_spacing_;
-        }
-        if (!chapter_layout.paragraphs.isEmpty())
-        {
-            chapter_layout.height = chapter_current_height;
-        }
-        else
-        {
-            chapter_layout.height = 0;
-        }
-
+        layout_paragraphs(chapter_layout);
         chapter_layout.y = total_height_;
         total_height_ += chapter_layout.height;
     }
 
     update_scrollbar();
-    verticalScrollBar()->setValue(static_cast<int>(scroll_ratio * verticalScrollBar()->maximum()));
+    if (anchor.is_valid())
+    {
+        verticalScrollBar()->setValue(qCeil(line_top(anchor)) + offset_in_line);
+    }
 }
 
 void novel_view::update_scrollbar()
@@ -544,34 +545,22 @@ void novel_view::update_scrollbar()
     verticalScrollBar()->setRange(0, max_scroll);
 }
 
+bool novel_view::needs_next_chapter() const
+{
+    return !chapter_layouts_.isEmpty() && verticalScrollBar()->value() > verticalScrollBar()->maximum() - (viewport()->height() / 2);
+}
+
 void novel_view::on_scroll_value_changed(int value)
 {
     viewport()->update();
 
-    int threshold = viewport()->height() / 2;
-    if (value < threshold)
+    if (!chapter_layouts_.isEmpty() && value < viewport()->height() / 2)
     {
-        if (!chapter_layouts_.isEmpty())
-        {
-            emit need_previous_chapter(chapter_layouts_.first().chapter_index);
-        }
+        emit need_previous_chapter();
     }
-    auto scroll_max = verticalScrollBar()->maximum();
-    auto diff = scroll_max - threshold;
-
-    if (value > diff)
+    if (needs_next_chapter())
     {
-        if (!chapter_layouts_.isEmpty())
-        {
-            LOG_INFO("scroll value {} max {} threshold {} diff {} current index {}",
-                     value,
-                     scroll_max,
-                     threshold,
-                     diff,
-                     chapter_layouts_.last().chapter_index);
-
-            emit need_next_chapter(chapter_layouts_.last().chapter_index);
-        }
+        emit need_next_chapter();
     }
 }
 
@@ -587,19 +576,18 @@ text_position novel_view::map_point_to_text_position(const QPoint& point) const 
 
     if (doc_point.y() < chapter_layouts_.first().y)
     {
-        return {0, 0, 0};
+        return {chapter_layouts_.first().chapter_index, 0, 0};
     }
     if (doc_point.y() >= total_height_)
     {
-        int last_chap_idx = static_cast<int>(chapter_layouts_.size()) - 1;
         const auto& last_chap = chapter_layouts_.last();
         if (last_chap.paragraphs.isEmpty())
         {
-            return {last_chap_idx, 0, 0};
+            return {last_chap.chapter_index, 0, 0};
         }
         int last_para_idx = static_cast<int>(last_chap.paragraphs.size()) - 1;
         const auto& last_para = last_chap.paragraphs.last();
-        return {last_chap_idx, last_para_idx, static_cast<int>(last_para.text_layout->text().length())};
+        return {last_chap.chapter_index, last_para_idx, static_cast<int>(last_para.text_layout->text().length())};
     }
 
     int target_chap_idx = -1;
@@ -621,7 +609,7 @@ text_position novel_view::map_point_to_text_position(const QPoint& point) const 
     const auto& chapter = chapter_layouts_[target_chap_idx];
     if (chapter.paragraphs.isEmpty())
     {
-        return {target_chap_idx, 0, 0};
+        return {chapter.chapter_index, 0, 0};
     }
 
     int target_para_idx = -1;
@@ -647,7 +635,7 @@ text_position novel_view::map_point_to_text_position(const QPoint& point) const 
 
     if (doc_point.y() >= para_top_y + para.height)
     {
-        return {target_chap_idx, target_para_idx, static_cast<int>(para.text_layout->text().length())};
+        return {chapter.chapter_index, target_para_idx, static_cast<int>(para.text_layout->text().length())};
     }
 
     QPointF para_point = doc_point - QPointF(0, para_top_y);
@@ -679,12 +667,17 @@ text_position novel_view::map_point_to_text_position(const QPoint& point) const 
 
     QTextLine line = para.text_layout->lineAt(line_index);
     int char_index = line.xToCursor(para_point.x());
-    return {target_chap_idx, target_para_idx, char_index};
+    return {chapter.chapter_index, target_para_idx, char_index};
+}
+
+bool novel_view::has_selection() const
+{
+    return selection_is_valid(selection_start_) && selection_is_valid(selection_end_) && selection_start_ != selection_end_;
 }
 
 QString novel_view::selected_text() const
 {
-    if (!selection_is_valid(selection_start_) || !selection_is_valid(selection_end_) || selection_start_ == selection_end_)
+    if (!has_selection())
     {
         return {};
     }
@@ -694,16 +687,16 @@ QString novel_view::selected_text() const
 
     QStringList result_parts;
 
-    for (int chap_idx = start_pos.chapter_layout_index; chap_idx <= end_pos.chapter_layout_index; ++chap_idx)
+    for (const auto& chapter : chapter_layouts_)
     {
-        const auto& chapter = chapter_layouts_[chap_idx];
-        if (chapter.paragraphs.isEmpty())
+        const int chap_idx = chapter.chapter_index;
+        if (chap_idx < start_pos.chapter_index || chap_idx > end_pos.chapter_index || chapter.paragraphs.isEmpty())
         {
             continue;
         }
 
-        int para_start = (chap_idx == start_pos.chapter_layout_index) ? start_pos.paragraph_index : 0;
-        int para_end = (chap_idx == end_pos.chapter_layout_index) ? end_pos.paragraph_index : static_cast<int>(chapter.paragraphs.size()) - 1;
+        int para_start = (chap_idx == start_pos.chapter_index) ? start_pos.paragraph_index : 0;
+        int para_end = (chap_idx == end_pos.chapter_index) ? end_pos.paragraph_index : static_cast<int>(chapter.paragraphs.size()) - 1;
 
         for (int para_idx = para_start; para_idx <= para_end; ++para_idx)
         {
@@ -711,13 +704,13 @@ QString novel_view::selected_text() const
             const QString& para_text = para.text_layout->text();
 
             int selection_start_index = 0;
-            if (chap_idx == start_pos.chapter_layout_index && para_idx == start_pos.paragraph_index)
+            if (chap_idx == start_pos.chapter_index && para_idx == start_pos.paragraph_index)
             {
                 selection_start_index = start_pos.char_index;
             }
 
             int selection_end_index = static_cast<int>(para_text.length());
-            if (chap_idx == end_pos.chapter_layout_index && para_idx == end_pos.paragraph_index)
+            if (chap_idx == end_pos.chapter_index && para_idx == end_pos.paragraph_index)
             {
                 selection_end_index = end_pos.char_index;
             }

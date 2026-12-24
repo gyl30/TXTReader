@@ -1,8 +1,10 @@
 #include "encoding_detector.h"
 
-#include <cstddef>
+#include <algorithm>
+#include <memory>
+#include <type_traits>
 
-#include <QFile>
+#include <QStringDecoder>
 #include <uchardet/uchardet.h>
 
 #include "../../log.h"
@@ -12,76 +14,73 @@ namespace txtreader
 namespace encoding
 {
 
-EncodingDetector::EncodingDetector() { ud_ = reinterpret_cast<void*>(uchardet_new()); }
+static const char* const kDefaultEncoding = "UTF-8";
+static constexpr qsizetype kSampleSize = 1024 * 1024;
 
-EncodingDetector::~EncodingDetector()
+static std::string encoding_from_bom(const QByteArray& data)
 {
-    if (ud_ != nullptr)
+    if (data.startsWith("\xEF\xBB\xBF"))
     {
-        uchardet_delete(reinterpret_cast<uchardet_t>(ud_));
+        return "UTF-8";
     }
+    if (data.startsWith(QByteArray("\xFF\xFE\x00\x00", 4)))
+    {
+        return "UTF-32LE";
+    }
+    if (data.startsWith("\xFF\xFE"))
+    {
+        return "UTF-16LE";
+    }
+    if (data.startsWith("\xFE\xFF"))
+    {
+        return "UTF-16BE";
+    }
+    return {};
 }
 
-EncodingResult EncodingDetector::detect(const QString& file_path)
+static bool is_valid_utf8(const QByteArray& data)
 {
-    QFile file(file_path);
-    if (file.open(QIODevice::ReadOnly) == false)
-    {
-        LOG_ERROR("encoding detector open file failed", file_path.toStdString(), file.errorString().toStdString());
-        return {"", false, file.errorString().toStdString()};
-    }
-
-    char buf[4096];
-    const qint64 len = file.read(buf, sizeof(buf));
-    file.close();
-
-    return detect(buf, static_cast<size_t>(len));
+    QStringDecoder decoder(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
+    const QString decoded = decoder(data);
+    return !decoder.hasError();
 }
 
-EncodingResult EncodingDetector::detect(const char* data, size_t size)
+static std::string detect_with_uchardet(const char* data, qsizetype size)
 {
-    if (ud_ == nullptr)
+    const std::unique_ptr<std::remove_pointer_t<uchardet_t>, decltype(&uchardet_delete)> detector(uchardet_new(), &uchardet_delete);
+    if (uchardet_handle_data(detector.get(), data, static_cast<size_t>(size)) != 0)
     {
-        return {"", false, "uchardet handle is null"};
+        LOG_ERROR("uchardet handle data failed");
+        return {};
     }
-
-    if (data == nullptr || size == 0)
-    {
-        return {"", false, "invalid data"};
-    }
-
-    uchardet_t handle = reinterpret_cast<uchardet_t>(ud_);
-    if (uchardet_handle_data(handle, data, size) != 0)
-    {
-        LOG_ERROR("encoding detector uchardet handle data failed");
-        return {"", false, "uchardet handle data failed"};
-    }
-
-    uchardet_data_end(handle);
-
-    const char* charset = uchardet_get_charset(handle);
-    if (charset != nullptr && (*charset != 0))
-    {
-        std::string encoding = QString::fromLatin1(charset).trimmed().toStdString();
-        reset();
-        return {encoding, true, ""};
-    }
-
-    LOG_WARN("encoding detector detect failed fallback to utf-8");
-    reset();
-    return {default_encoding(), true, "fallback to default"};
+    uchardet_data_end(detector.get());
+    return uchardet_get_charset(detector.get());
 }
 
-EncodingResult EncodingDetector::detect(const std::string& content) { return detect(content.data(), content.size()); }
-
-std::string EncodingDetector::default_encoding() { return "UTF-8"; }
-
-void EncodingDetector::reset()
+std::string detect_encoding(const QByteArray& data)
 {
-    if (ud_ != nullptr)
+    const std::string bom_encoding = encoding_from_bom(data);
+    if (!bom_encoding.empty())
     {
-        uchardet_reset(reinterpret_cast<uchardet_t>(ud_));
+        return bom_encoding;
     }
+
+    // 文件开头可能是很长的英文或分隔线，从第一个非 ASCII 字节开始取样才有判断依据。
+    const auto first_non_ascii = std::find_if(data.begin(), data.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80; });
+    const bool ascii_only = first_non_ascii == data.end();
+    if (!ascii_only && is_valid_utf8(data))
+    {
+        return kDefaultEncoding;
+    }
+
+    const qsizetype sample_start = ascii_only ? 0 : std::distance(data.begin(), first_non_ascii);
+    const qsizetype sample_size = std::min(kSampleSize, data.size() - sample_start);
+    const std::string encoding = detect_with_uchardet(data.constData() + sample_start, sample_size);
+    if (encoding.empty() || encoding == "ASCII")
+    {
+        return kDefaultEncoding;
+    }
+    return encoding;
 }
 
 }    // namespace encoding

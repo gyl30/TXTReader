@@ -32,13 +32,13 @@ void tray_icon::setup_tray_icon()
     tray_menu_->addAction(quit_action_);
 
     tray_icon_->setContextMenu(tray_menu_);
-    tray_icon_->setToolTip("Music Player");
+    tray_icon_->setToolTip("TXT 小说阅读器");
     connect(tray_icon_, &QSystemTrayIcon::activated, this, &tray_icon::on_tray_icon_activated);
 }
 
 void tray_icon::show() { tray_icon_->show(); }
 
-bool tray_icon::isVisible() const { return tray_icon_->isVisible(); }
+bool tray_icon::isVisible() const { return QSystemTrayIcon::isSystemTrayAvailable() && tray_icon_->isVisible(); }
 
 void tray_icon::on_tray_icon_activated(QSystemTrayIcon::ActivationReason reason)
 {

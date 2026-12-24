@@ -1,31 +1,30 @@
 #ifndef TXTREADER_NOVEL_MANAGER_H
 #define TXTREADER_NOVEL_MANAGER_H
 
+#include <optional>
+
+#include <QList>
 #include <QObject>
 #include <QString>
-#include <QList>
-#include <vector>
-#include <string>
 
-namespace txtreader
-{
-namespace encoding
-{
-class EncodingDetector;
-}
+#include "src/parser/chapter_info.h"
+#include "src/parser/legacy_progress.h"
 
-namespace parser
+struct saved_progress
 {
-class ChapterParser;
-}
-}    // namespace txtreader
-
-struct chapter_info
-{
-    std::string title;
-    qint64 offset;
+    qsizetype text_offset = 0;
+    std::optional<txtreader::parser::LegacyProgress> legacy;    // 有值时需要换算成 text_offset
 };
 
+struct novel_load_result
+{
+    QString error;    // 非空表示打开失败
+    QList<txtreader::parser::ChapterInfo> chapters;
+    qsizetype text_length = 0;
+    qsizetype start_offset = 0;
+};
+
+// 运行在工作线程。请求编号原样带回，调用方据此丢弃过期的回复。
 class novel_manager : public QObject
 {
     Q_OBJECT
@@ -34,26 +33,18 @@ class novel_manager : public QObject
     explicit novel_manager(QObject* parent = nullptr);
     ~novel_manager() override;
 
+    void load_file(quint64 request_id, const QString& file_path, const QString& chapter_regex, const saved_progress& progress);
+    void fetch_chapter(quint64 request_id, int chapter_index);
+    void search(quint64 request_id, const QString& keyword);
+
    signals:
-    void chapter_found(const QString& title, qint64 offset);
-    void parsing_finished(size_t total_chapters);
-    void chapter_content_ready(int chapter_index, const QString& content);
-    void search_finished(const QList<int>& result_chapter_indices);
-
-   public slots:
-    void load_file(const QString& file_path, const QString& chapter_regex);
-    void fetch_chapter_content(int chapter_index);
-    void search_file(const QString& keyword);
+    void file_loaded(quint64 request_id, const novel_load_result& result);
+    void chapter_ready(quint64 request_id, int chapter_index, const QString& content);
+    void search_finished(quint64 request_id, const QString& keyword, const QList<txtreader::parser::ChapterPosition>& matches);
 
    private:
-    void parse_chapters_async(const QString& chapter_regex);
-
-   private:
-    QString file_path_;
-    std::vector<chapter_info> chapters_;
-    std::string detected_encoding_;
-    txtreader::encoding::EncodingDetector* encoding_detector_ = nullptr;
-    txtreader::parser::ChapterParser* chapter_parser_ = nullptr;
+    QString text_;
+    QList<txtreader::parser::ChapterInfo> chapters_;
 };
 
-#endif    // NOVEL_MANAGER_H
+#endif    // TXTREADER_NOVEL_MANAGER_H

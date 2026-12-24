@@ -6,6 +6,7 @@
 #include <QApplication>
 #include "log.h"
 #include "app_controller.h"
+#include "src/parser/chapter_parser.h"
 
 app_controller::app_controller(QObject* parent) : QObject(parent)
 {
@@ -26,6 +27,7 @@ app_controller::~app_controller()
 {
     worker_thread_->quit();
     worker_thread_->wait();
+    delete main_window_;
 }
 
 void app_controller::run() { main_window_->show(); }
@@ -59,9 +61,8 @@ void app_controller::setup_connections()
     connect(main_window_, &main_window::find_next_result_triggered, this, &app_controller::on_find_next_result_triggered);
     connect(main_window_, &main_window::find_previous_result_triggered, this, &app_controller::on_find_previous_result_triggered);
 
-    connect(novel_manager_, &novel_manager::chapter_found, app_state_, &app_state::add_chapter);
-    connect(novel_manager_, &novel_manager::parsing_finished, this, &app_controller::on_parsing_finished);
-    connect(novel_manager_, &novel_manager::chapter_content_ready, this, &app_controller::on_chapter_content_ready);
+    connect(novel_manager_, &novel_manager::file_loaded, this, &app_controller::on_file_loaded);
+    connect(novel_manager_, &novel_manager::chapter_ready, this, &app_controller::on_chapter_ready);
     connect(novel_manager_, &novel_manager::search_finished, this, &app_controller::on_search_finished);
 
     connect(worker_thread_, &QThread::finished, novel_manager_, &QObject::deleteLater);
@@ -103,87 +104,120 @@ void app_controller::load_new_file(const QString& file_path, const QString& rege
     {
         return;
     }
+
+    // 旧版本可能在配置里留下无效的正则
+    const QString regex_error = txtreader::parser::chapter_regex_error(regex);
+    const QString usable_regex = regex_error.isEmpty() ? regex : txtreader::parser::default_chapter_regex();
+    if (!regex_error.isEmpty())
+    {
+        LOG_WARN("ignore invalid chapter regex {}: {}", regex.toStdString(), regex_error.toStdString());
+    }
+
     on_save_progress_requested();
+    const saved_progress progress = settings_manager_->load_progress(file_path);
+
+    load_request_id_ = view_request_id_ = search_request_id_ = ++last_request_id_;
+    pending_target_.reset();
     app_state_->clear();
     app_state_->set_file_path(file_path);
     main_window_->set_status_message(" 正在解析章节...", "");
 
-    settings_manager_->set_chapter_regex(regex);
+    settings_manager_->set_chapter_regex(usable_regex);
     settings_manager_->update_recent_files(file_path);
 
-    QMetaObject::invokeMethod(novel_manager_, "load_file", Qt::QueuedConnection, Q_ARG(QString, file_path), Q_ARG(QString, regex));
+    QMetaObject::invokeMethod(novel_manager_,
+                              [manager = novel_manager_, id = load_request_id_, file_path, usable_regex, progress]()
+                              { manager->load_file(id, file_path, usable_regex, progress); });
 }
 
-void app_controller::on_parsing_finished(size_t total_chapters)
+void app_controller::on_file_loaded(quint64 request_id, const novel_load_result& result)
 {
-    app_state_->set_parsing_finished(total_chapters);
-    main_window_->show_transient_status_message(QString("找到 %1 个章节。").arg(total_chapters), 3000);
-    if (total_chapters == 0)
-    {
-        main_window_->set_status_message(" 未找到章节", "进度: 0.00%");
-    }
-    const QString current_file_path = app_state_->file_path();
-    if (!current_file_path.isEmpty())
-    {
-        QPair<int, double> progress = settings_manager_->load_progress(current_file_path);
-        int chapter_index_to_load = progress.first;
-        if (chapter_index_to_load >= 0 && static_cast<size_t>(chapter_index_to_load) < total_chapters)
-        {
-            chapter_index_to_restore_ = chapter_index_to_load;
-            scroll_ratio_to_restore_ = progress.second;
-            load_chapter(chapter_index_to_load);
-        }
-        else
-        {
-            load_chapter(0);
-        }
-    }
-    else if (total_chapters > 0)
-    {
-        load_chapter(0);
-    }
-}
-
-void app_controller::load_chapter(int chapter_index)
-{
-    on_save_progress_requested();
-    if (chapter_index < 0 || static_cast<size_t>(chapter_index) >= app_state_->total_chapters())
+    if (request_id != load_request_id_)
     {
         return;
     }
+    if (!result.error.isEmpty())
+    {
+        main_window_->set_status_message(" 打开失败: " + result.error, "");
+        return;
+    }
+    if (result.chapters.isEmpty())
+    {
+        main_window_->set_status_message(" 文件为空", "");
+        return;
+    }
 
-    app_state_->set_current_chapter_index(chapter_index);
-    is_loading_content_ = true;
+    app_state_->set_chapters(result.chapters, result.text_length);
+    main_window_->show_transient_status_message(QString("找到 %1 个章节。").arg(result.chapters.size()), 3000);
+    settings_manager_->save_progress(app_state_->file_path(), result.start_offset);
+    open_position({txtreader::parser::locate(result.chapters, result.start_offset), scroll_alignment::top});
+}
+
+void app_controller::go_to(const scroll_target& target)
+{
+    if (main_window_->is_chapter_displayed(target.position.chapter_index))
+    {
+        pending_target_ = target;
+        settle_pending_target();
+    }
+    else
+    {
+        open_position(target);
+    }
+}
+
+void app_controller::open_position(const scroll_target& target)
+{
+    on_save_progress_requested();
+    view_request_id_ = ++last_request_id_;
+    pending_target_ = target;
     main_window_->clear_novel_view();
-    initial_chapter_to_load_ = chapter_index;
-    QMetaObject::invokeMethod(novel_manager_, "fetch_chapter_content", Qt::QueuedConnection, Q_ARG(int, chapter_index));
+    app_state_->set_current_chapter_index(target.position.chapter_index);
+    request_chapter(target.position.chapter_index);
+}
+
+void app_controller::settle_pending_target()
+{
+    if (!pending_target_)
+    {
+        return;
+    }
+    const scroll_target target = *pending_target_;
+    const bool reached =
+        target.alignment == scroll_alignment::top ? main_window_->scroll_to_top(target.position) : main_window_->scroll_to_center(target.position);
+    if (reached || main_window_->last_displayed_chapter_index() + 1 >= app_state_->total_chapters())
+    {
+        pending_target_.reset();
+    }
+    else
+    {
+        on_load_next_chapter();
+    }
+}
+
+void app_controller::request_chapter(int chapter_index)
+{
+    chapter_request_pending_ = true;
+    QMetaObject::invokeMethod(novel_manager_,
+                              [manager = novel_manager_, id = view_request_id_, chapter_index]() { manager->fetch_chapter(id, chapter_index); });
 }
 
 void app_controller::on_chapter_selected(int index)
 {
     if (index >= 0 && index != app_state_->current_chapter_index())
     {
-        load_chapter(index);
+        open_position({{index, 0}, scroll_alignment::top});
     }
 }
 
-void app_controller::on_chapter_content_ready(int chapter_index, const QString& content)
+void app_controller::on_chapter_ready(quint64 request_id, int chapter_index, const QString& content)
 {
-    if (content.isEmpty())
+    if (request_id != view_request_id_)
     {
-        is_loading_content_ = false;
         return;
     }
-    if (chapter_index == initial_chapter_to_load_)
-    {
-        main_window_->append_chapter_to_view(chapter_index, content);
-        if (chapter_index + 1 < app_state_->total_chapters())
-        {
-            QMetaObject::invokeMethod(novel_manager_, "fetch_chapter_content", Qt::QueuedConnection, Q_ARG(int, chapter_index + 1));
-        }
-        initial_chapter_to_load_ = -1;
-    }
-    else if (chapter_index < main_window_->first_displayed_chapter_index())
+    const bool first_chapter = main_window_->last_displayed_chapter_index() < 0;
+    if (chapter_index < main_window_->first_displayed_chapter_index())
     {
         main_window_->prepend_chapter_to_view(chapter_index, content);
     }
@@ -191,62 +225,31 @@ void app_controller::on_chapter_content_ready(int chapter_index, const QString& 
     {
         main_window_->append_chapter_to_view(chapter_index, content);
     }
-    is_loading_content_ = false;
+    chapter_request_pending_ = false;
 
-    if (chapter_index == chapter_index_to_restore_)
+    settle_pending_target();
+    if (first_chapter || main_window_->needs_next_chapter())
     {
-        main_window_->restore_scroll_position(scroll_ratio_to_restore_);
-        chapter_index_to_restore_ = -1;
-        scroll_ratio_to_restore_ = 0.0;
-    }
-
-    if (highlight_on_load_)
-    {
-        main_window_->perform_local_search(app_state_->search_keyword());
-        main_window_->jump_to_match(target_match_index_in_chapter_);
-        highlight_on_load_ = false;
-        target_match_index_in_chapter_ = -1;
+        on_load_next_chapter();
     }
 }
 
 void app_controller::on_load_previous_chapter()
 {
-    if (is_loading_content_)
+    const int first_index = main_window_->first_displayed_chapter_index();
+    if (!chapter_request_pending_ && first_index > 0)
     {
-        return;
+        request_chapter(first_index - 1);
     }
-    int first_index = main_window_->first_displayed_chapter_index();
-    if (first_index <= 0)
-    {
-        return;
-    }
-    int prev_index = first_index - 1;
-    if (main_window_->is_chapter_displayed(prev_index))
-    {
-        return;
-    }
-    is_loading_content_ = true;
-    QMetaObject::invokeMethod(novel_manager_, "fetch_chapter_content", Qt::QueuedConnection, Q_ARG(int, prev_index));
 }
 
 void app_controller::on_load_next_chapter()
 {
-    if (is_loading_content_)
+    const int last_index = main_window_->last_displayed_chapter_index();
+    if (!chapter_request_pending_ && last_index >= 0 && last_index + 1 < app_state_->total_chapters())
     {
-        return;
+        request_chapter(last_index + 1);
     }
-    int last_index = main_window_->last_displayed_chapter_index();
-    if (static_cast<size_t>(last_index) >= app_state_->total_chapters() - 1)
-    {
-        return;
-    }
-    int next_index = last_index + 1;
-    if (main_window_->is_chapter_displayed(next_index))
-    {
-        return;
-    }
-    is_loading_content_ = true;
-    QMetaObject::invokeMethod(novel_manager_, "fetch_chapter_content", Qt::QueuedConnection, Q_ARG(int, next_index));
 }
 
 void app_controller::on_regex_dialog_triggered()
@@ -256,6 +259,12 @@ void app_controller::on_regex_dialog_triggered()
     QString new_regex = QInputDialog::getText(main_window_, "设置章节正则表达式", "正则表达式:", QLineEdit::Normal, old_regex, &ok);
     if (!ok || new_regex.isEmpty() || new_regex == old_regex)
     {
+        return;
+    }
+    const QString regex_error = txtreader::parser::chapter_regex_error(new_regex);
+    if (!regex_error.isEmpty())
+    {
+        QMessageBox::warning(main_window_, "正则表达式无效", QString("%1\n\n原有设置未改变。").arg(regex_error));
         return;
     }
     LOG_INFO("chapter regex changed from {} to {}", old_regex.toStdString(), new_regex.toStdString());
@@ -325,16 +334,13 @@ void app_controller::on_auto_scroll_speed_decrease_triggered()
 
 void app_controller::on_save_progress_requested()
 {
-    const QString file_path = app_state_->file_path();
-    if (file_path.isEmpty() || app_state_->total_chapters() == 0)
+    const auto position = main_window_->reading_position();
+    // 还没滚动到位时，当前位置不是用户的阅读位置
+    if (!position.is_valid() || pending_target_)
     {
         return;
     }
-    QPair<int, double> progress = main_window_->get_current_progress();
-    if (progress.first >= 0)
-    {
-        settings_manager_->save_progress(file_path, progress.first, progress.second);
-    }
+    settings_manager_->save_progress(app_state_->file_path(), app_state_->to_text_offset(position));
 }
 
 void app_controller::on_application_quit()
@@ -346,27 +352,26 @@ void app_controller::on_application_quit()
 
 void app_controller::on_search_triggered(const QString& keyword)
 {
+    search_request_id_ = ++last_request_id_;
     if (keyword.isEmpty())
     {
         app_state_->clear_search_results();
-        main_window_->clear_local_search();
         return;
     }
 
-    current_search_keyword_ = keyword;
     main_window_->show_transient_status_message(QString("正在搜索 “%1”...").arg(keyword));
-    QMetaObject::invokeMethod(novel_manager_, "search_file", Qt::QueuedConnection, Q_ARG(QString, keyword));
+    QMetaObject::invokeMethod(novel_manager_, [manager = novel_manager_, id = search_request_id_, keyword]() { manager->search(id, keyword); });
 }
 
-void app_controller::on_search_finished(const QList<int>& result_chapter_indices)
+void app_controller::on_search_finished(quint64 request_id, const QString& keyword, const QList<txtreader::parser::ChapterPosition>& matches)
 {
-    app_state_->set_search_results(current_search_keyword_, result_chapter_indices);
-    main_window_->show_transient_status_message(QString("找到 %1 个结果").arg(app_state_->total_search_results()), 3000);
-
-    if (app_state_->total_search_results() > 0)
+    if (request_id != search_request_id_)
     {
-        on_find_next_result_triggered();
+        return;
     }
+    app_state_->set_search_results(keyword, matches);
+    main_window_->show_transient_status_message(QString("找到 %1 个结果").arg(matches.size()), 3000);
+    on_find_next_result_triggered();
 }
 
 void app_controller::on_find_next_result_triggered()
@@ -402,34 +407,7 @@ void app_controller::on_find_previous_result_triggered()
 void app_controller::navigate_to_search_result(int result_index)
 {
     app_state_->set_current_search_result_index(result_index);
-
-    const auto& results = app_state_->search_results();
-    if (result_index < 0 || result_index >= results.size())
-    {
-        return;
-    }
-
-    int target_chapter = results[result_index];
-
-    int matches_in_target_chapter_before_this = 0;
-    for (int i = 0; i < result_index; ++i)
-    {
-        if (results[i] == target_chapter)
-        {
-            matches_in_target_chapter_before_this++;
-        }
-    }
-
-    target_match_index_in_chapter_ = matches_in_target_chapter_before_this;
-
-    if (main_window_->is_chapter_displayed(target_chapter))
-    {
-        main_window_->perform_local_search(app_state_->search_keyword());
-        main_window_->jump_to_match(target_match_index_in_chapter_);
-    }
-    else
-    {
-        highlight_on_load_ = true;
-        load_chapter(target_chapter);
-    }
+    const auto match = app_state_->search_results()[result_index];
+    main_window_->set_search_highlight(app_state_->search_keyword(), match);
+    go_to({match, scroll_alignment::center});
 }

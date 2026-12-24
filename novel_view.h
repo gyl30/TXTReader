@@ -10,10 +10,12 @@
 #include <QMouseEvent>
 #include <QTextLayout>
 #include <memory>
+#include "src/parser/chapter_info.h"
 
 struct paragraph_layout
 {
     std::shared_ptr<QTextLayout> text_layout;
+    qsizetype source_offset = 0;    // 段落正文在章节内容中的偏移
     qreal height = 0.0;
     qreal y = 0.0;
 };
@@ -28,10 +30,9 @@ struct chapter_layout
 
 struct text_position
 {
-    int chapter_layout_index = -1;
+    int chapter_index = -1;
     int paragraph_index = -1;
     int char_index = -1;
-    int length = 0;
 };
 
 class novel_view : public QAbstractScrollArea
@@ -50,15 +51,19 @@ class novel_view : public QAbstractScrollArea
     [[nodiscard]] bool is_chapter_displayed(int chapter_index) const;
     [[nodiscard]] int first_displayed_chapter_index() const;
     [[nodiscard]] int last_displayed_chapter_index() const;
-    [[nodiscard]] QPair<int, double> current_progress() const;
+    [[nodiscard]] txtreader::parser::ChapterPosition reading_position() const;
+    [[nodiscard]] bool needs_next_chapter() const;
+
+    // 目标章节必须已显示。内容不足以滚动到位时返回 false，加载后续章节后可重试。
+    bool scroll_to_top(const txtreader::parser::ChapterPosition& position);
+    bool scroll_to_center(const txtreader::parser::ChapterPosition& position);
+    void set_search_highlight(const QString& keyword, const txtreader::parser::ChapterPosition& current_match);
    signals:
-    void need_previous_chapter(int current_first_index);
-    void need_next_chapter(int current_last_index);
+    void need_previous_chapter();
+    void need_next_chapter();
 
    public slots:
     void copy_selection();
-    void search(const QString& keyword);
-    void jump_to_match(int match_index);
     void clear_search();
 
    protected:
@@ -71,7 +76,15 @@ class novel_view : public QAbstractScrollArea
 
    private:
     void layout_chapter(chapter_layout& chapter, const QString& content);
+    void layout_paragraphs(chapter_layout& chapter) const;
     void relayout_all_chapters();
+    void trim_leading_chapters();
+    void trim_trailing_chapters();
+    [[nodiscard]] const chapter_layout* find_chapter(int chapter_index) const;
+    [[nodiscard]] qreal line_top(const txtreader::parser::ChapterPosition& position) const;
+    bool scroll_to(qreal y);
+    [[nodiscard]] bool has_selection() const;
+    void append_search_formats(int chapter_index, const paragraph_layout& para, QVector<QTextLayout::FormatRange>& formatting) const;
     void update_scrollbar();
     [[nodiscard]] text_position map_point_to_text_position(const QPoint& point) const;
     [[nodiscard]] QString selected_text() const;
@@ -94,8 +107,7 @@ class novel_view : public QAbstractScrollArea
     text_position selection_end_;
 
     QString search_keyword_;
-    QList<text_position> search_results_;
-    int current_search_index_ = -1;
+    txtreader::parser::ChapterPosition current_match_;
 };
 
 #endif    // TXTREADER_NOVEL_VIEW_H

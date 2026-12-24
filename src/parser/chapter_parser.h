@@ -1,9 +1,7 @@
 #ifndef TXTREADER_CHAPTER_PARSER_H
 #define TXTREADER_CHAPTER_PARSER_H
 
-#include <cstddef>
-#include <memory>
-
+#include <QList>
 #include <QString>
 
 #include "chapter_info.h"
@@ -13,30 +11,13 @@ namespace txtreader
 namespace parser
 {
 
-class ChapterParser
-{
-   public:
-    ChapterParser();
-    ~ChapterParser();
+QString default_chapter_regex();
 
-    void configure(const ParserConfig& config);
+// 正则有效时返回空字符串。
+QString chapter_regex_error(const QString& regex);
 
-    ParseResult parse(const QString& file_path);
-    ParseResult parse(const char* data, size_t size);
-    ParseResult parse(const std::string& content);
-
-    static QString extract_chapter_head(const QString& title);
-    static QString default_chapter_regex();
-
-   private:
-    ParseResult parse_internal(const char* data, size_t size);
-    bool compile_regex();
-    std::string effective_encoding() const;
-
-    ParserConfig config_;
-    void* regex_ = nullptr;
-    bool compiled_ = false;
-};
+// 章节首尾相接并覆盖全文；没有匹配时全文是一章，空文本没有章节。
+QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex);
 
 }    // namespace parser
 }    // namespace txtreader

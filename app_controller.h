@@ -1,6 +1,8 @@
 #ifndef TXTREADER_APP_CONTROLLER_H
 #define TXTREADER_APP_CONTROLLER_H
 
+#include <optional>
+
 #include <QObject>
 #include "main_window.h"
 #include "novel_manager.h"
@@ -8,6 +10,18 @@
 #include "settings_manager.h"
 
 class QThread;
+
+enum class scroll_alignment
+{
+    top,
+    center
+};
+
+struct scroll_target
+{
+    txtreader::parser::ChapterPosition position;
+    scroll_alignment alignment = scroll_alignment::top;
+};
 
 class app_controller : public QObject
 {
@@ -44,14 +58,17 @@ class app_controller : public QObject
     void on_find_next_result_triggered();
     void on_find_previous_result_triggered();
 
-    void on_parsing_finished(size_t total_chapters);
-    void on_chapter_content_ready(int chapter_index, const QString& content);
-    void on_search_finished(const QList<int>& result_chapter_indices);
+    void on_file_loaded(quint64 request_id, const novel_load_result& result);
+    void on_chapter_ready(quint64 request_id, int chapter_index, const QString& content);
+    void on_search_finished(quint64 request_id, const QString& keyword, const QList<txtreader::parser::ChapterPosition>& matches);
 
    private:
     void setup_connections();
     void load_new_file(const QString& file_path, const QString& regex);
-    void load_chapter(int chapter_index);
+    void go_to(const scroll_target& target);
+    void open_position(const scroll_target& target);
+    void settle_pending_target();
+    void request_chapter(int chapter_index);
     void navigate_to_search_result(int result_index);
 
     main_window* main_window_;
@@ -60,14 +77,14 @@ class app_controller : public QObject
     settings_manager* settings_manager_;
     QThread* worker_thread_;
 
-    bool is_loading_content_ = false;
-    int initial_chapter_to_load_ = -1;
-    int chapter_index_to_restore_ = -1;
-    double scroll_ratio_to_restore_ = 0.0;
+    // 每次发出请求都取新编号，回复的编号与当前值不同即已过期。
+    quint64 last_request_id_ = 0;
+    quint64 load_request_id_ = 0;
+    quint64 view_request_id_ = 0;    // 同一次"清空视图后连续加载"共用一个编号
+    quint64 search_request_id_ = 0;
 
-    bool highlight_on_load_ = false;
-    int target_match_index_in_chapter_ = -1;
-    QString current_search_keyword_;
+    bool chapter_request_pending_ = false;
+    std::optional<scroll_target> pending_target_;    // 内容还不够长、尚未滚动到位的目标
 };
 
 #endif    // TXTREADER_APP_CONTROLLER_H

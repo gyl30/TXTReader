@@ -5,7 +5,8 @@
 #include <QFont>
 #include <QColor>
 #include <QVariantList>
-#include <QPair>
+
+#include "novel_manager.h"
 
 class settings_manager : public QObject
 {
@@ -14,8 +15,8 @@ class settings_manager : public QObject
    public:
     explicit settings_manager(QObject* parent = nullptr);
 
-    void save_progress(const QString& file_path, int chapter_index, double scroll_ratio);
-    QPair<int, double> load_progress(const QString& file_path);
+    void save_progress(const QString& file_path, qsizetype text_offset);
+    saved_progress load_progress(const QString& file_path) const;
 
     void update_recent_files(const QString& file_path);
     QVariantList get_recent_files() const;
@@ -38,11 +39,12 @@ class settings_manager : public QObject
     void set_auto_scroll_speed(int speed);
 
    signals:
-    void settings_changed();
+    void auto_scroll_speed_changed(int speed);
     void font_changed(const QFont& font);
     void spacing_changed(qreal line_spacing, qreal letter_spacing);
 
    private:
+    static QString upgrade_regex(const QString& regex);
     void load_defaults();
 
     QFont view_font_;
@@ -51,8 +53,7 @@ class settings_manager : public QObject
     int auto_scroll_speed_;
 
     QString last_saved_file_path_;
-    int last_saved_chapter_index_ = -1;
-    double last_saved_scroll_ratio_ = -1.0;
+    qsizetype last_saved_text_offset_ = -1;
 };
 
 #endif    // TXTREADER_SETTINGS_MANAGER_H

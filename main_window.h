@@ -39,16 +39,15 @@ class main_window : public QMainWindow
     void clear_novel_view();
     void append_chapter_to_view(int chapter_index, const QString& content);
     void prepend_chapter_to_view(int chapter_index, const QString& content);
-    void restore_scroll_position(double ratio);
-
-    void perform_local_search(const QString& keyword);
-    void jump_to_match(int match_index);
-    void clear_local_search();
+    bool scroll_to_top(const txtreader::parser::ChapterPosition& position);
+    bool scroll_to_center(const txtreader::parser::ChapterPosition& position);
+    void set_search_highlight(const QString& keyword, const txtreader::parser::ChapterPosition& current_match);
 
     int first_displayed_chapter_index() const;
     int last_displayed_chapter_index() const;
     bool is_chapter_displayed(int chapter_index) const;
-    QPair<int, double> get_current_progress() const;
+    bool needs_next_chapter() const;
+    txtreader::parser::ChapterPosition reading_position() const;
 
    protected:
     void paintEvent(QPaintEvent* event) override;
@@ -95,8 +94,8 @@ class main_window : public QMainWindow
 
     void on_search_return_pressed();
 
-    void on_app_state_chapter_list_cleared();
-    void on_app_state_chapter_found(const QString& title);
+    void on_app_state_cleared();
+    void on_app_state_chapters_loaded();
     void on_app_state_current_chapter_index_changed(int index);
     void on_settings_font_changed(const QFont& font);
     void on_settings_spacing_changed(qreal line_spacing, qreal letter_spacing);
