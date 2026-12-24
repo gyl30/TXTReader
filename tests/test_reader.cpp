@@ -632,11 +632,16 @@ class test_reader : public QObject
             const auto* bar = r.window->findChild<QWidget*>("titleBar");
             QCOMPARE(bar->height(), theme.title_bar.height);
             auto* close = bar->findChild<QToolButton*>("windowClose");
-            QVERIFY(close->width() >= 28 && close->height() >= 26);
+            const bool lights = theme.title_bar.buttons == window_button_style::lights;
+            const QSize smallest = lights ? QSize(20, 22) : QSize(28, 26);
+            QCOMPARE(close->size().expandedTo(smallest), close->size());
+            QCOMPARE(close->x() < bar->width() / 2, lights);
+            const auto* tool_bar = r.window->findChild<QToolBar*>();
+            QVERIFY2(!tool_bar->findChild<QToolButton*>("qt_toolbar_ext_button")->isVisible(), qPrintable(theme.id));
             r.window->showMaximized();
             QTRY_VERIFY(r.window->isMaximized());
             reader::settle();
-            if (theme.title_bar.button_margin == 0)
+            if (!lights && theme.title_bar.button_margin == 0)
             {
                 QCOMPARE(r.window->childAt(r.window->width() - 1, 0), close);
             }

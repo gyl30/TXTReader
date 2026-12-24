@@ -1,5 +1,8 @@
 #include "title_bar.h"
 
+#include <algorithm>
+#include <memory>
+
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
@@ -40,15 +43,20 @@ class window_button : public QToolButton
     void paintEvent(QPaintEvent* event) override
     {
         QToolButton::paintEvent(event);
+        const title_bar_style& style = current_theme().title_bar;
+        const bool lights = style.buttons == window_button_style::lights;
+        if (lights && !group_hovered())
+        {
+            return;
+        }
         QPainter painter(this);
-        const int pen_width = current_theme().title_bar.glyph_width;
-        const bool closing = glyph_ == window_glyph::close && underMouse();
-        painter.setPen(QPen(closing ? QColor(Qt::white) : palette().color(QPalette::ButtonText), pen_width));
-        const QRect box((width() - 10) / 2, (height() - 10) / 2, 10, 10);
+        const bool closing = !lights && glyph_ == window_glyph::close && underMouse();
+        painter.setPen(QPen(closing ? QColor(Qt::white) : palette().color(QPalette::ButtonText), style.glyph_width));
+        const QRect box((width() - style.glyph_size) / 2, (height() - style.glyph_size) / 2, style.glyph_size, style.glyph_size);
         switch (glyph_)
         {
             case window_glyph::minimize:
-                if (pen_width == 1)
+                if (style.glyph_width == 1)
                 {
                     painter.drawLine(box.left(), box.center().y(), box.right() + 1, box.center().y());
                 }
@@ -58,7 +66,12 @@ class window_button : public QToolButton
                 }
                 break;
             case window_glyph::maximize:
-                if (window()->isMaximized())
+                if (lights)
+                {
+                    painter.drawLine(box.left(), box.center().y(), box.right() + 1, box.center().y());
+                    painter.drawLine(box.center().x(), box.top(), box.center().x(), box.bottom() + 1);
+                }
+                else if (window()->isMaximized())
                 {
                     painter.drawRect(box.adjusted(0, 4, -4, 0));
                     painter.drawLine(box.left() + 4, box.top() + 1, box.right(), box.top() + 1);
@@ -77,7 +90,46 @@ class window_button : public QToolButton
         }
     }
 
+    void enterEvent(QEnterEvent* event) override
+    {
+        QToolButton::enterEvent(event);
+        update_group();
+    }
+
+    void leaveEvent(QEvent* event) override
+    {
+        QToolButton::leaveEvent(event);
+        update_group();
+    }
+
    private:
+    [[nodiscard]] QList<window_button*> group() const
+    {
+        QList<window_button*> buttons;
+        for (QObject* sibling : parent()->children())
+        {
+            if (auto* button = dynamic_cast<window_button*>(sibling))
+            {
+                buttons.append(button);
+            }
+        }
+        return buttons;
+    }
+
+    [[nodiscard]] bool group_hovered() const
+    {
+        const auto buttons = group();
+        return std::any_of(buttons.begin(), buttons.end(), [](const window_button* button) { return button->underMouse(); });
+    }
+
+    void update_group() const
+    {
+        for (window_button* button : group())
+        {
+            button->update();
+        }
+    }
+
     window_glyph glyph_;
 };
 
@@ -94,7 +146,6 @@ title_bar::title_bar(QWidget* window, title_bar_buttons buttons) : QWidget(windo
     title_->setTextFormat(Qt::PlainText);
 
     auto* row = new QHBoxLayout(this);
-    row->addWidget(title_, 1);
 
     if (buttons == title_bar_buttons::all)
     {
@@ -106,20 +157,52 @@ title_bar::title_bar(QWidget* window, title_bar_buttons buttons) : QWidget(windo
     }
     auto* close = new window_button(window_glyph::close, "windowClose", "关闭");
     buttons_.append(close);
-    for (window_button* button : std::as_const(buttons_))
-    {
-        row->addWidget(button);
-    }
+    arrange(*row);
     connect(close, &QToolButton::clicked, window, &QWidget::close);
     refresh();
+}
+
+void title_bar::arrange(QHBoxLayout& row)
+{
+    const title_bar_style& style = current_theme().title_bar;
+    const bool lights = style.buttons == window_button_style::lights;
+    row.setContentsMargins(lights ? style.button_margin : 12, 0, style.button_margin, 0);
+    row.setSpacing(style.button_spacing);
+    if (row.count() > 0 && arranged_buttons_ == style.buttons)
+    {
+        return;
+    }
+    arranged_buttons_ = style.buttons;
+    while (const std::unique_ptr<QLayoutItem> item{row.takeAt(0)})
+    {
+    }
+    title_->setAlignment(lights ? Qt::AlignCenter : Qt::AlignLeft | Qt::AlignVCenter);
+    if (!lights)
+    {
+        row.addWidget(title_, 1);
+        for (window_button* button : std::as_const(buttons_))
+        {
+            row.addWidget(button);
+        }
+        return;
+    }
+    // 关闭按钮在最左边；右侧留出同样的宽度，标题才会居中
+    QList<window_button*> ordered = buttons_;
+    ordered.prepend(ordered.takeLast());
+    for (window_button* button : std::as_const(ordered))
+    {
+        row.addWidget(button);
+    }
+    row.addWidget(title_, 1);
+    const int count = static_cast<int>(ordered.size());
+    row.addSpacing((count * style.button_size.width()) + ((count - 1) * style.button_spacing));
 }
 
 void title_bar::refresh()
 {
     const title_bar_style& style = current_theme().title_bar;
     setFixedHeight(style.height);
-    layout()->setContentsMargins(12, 0, style.button_margin, 0);
-    layout()->setSpacing(style.button_spacing);
+    arrange(*static_cast<QHBoxLayout*>(layout()));
     for (window_button* button : std::as_const(buttons_))
     {
         button->setFixedSize(style.button_size);

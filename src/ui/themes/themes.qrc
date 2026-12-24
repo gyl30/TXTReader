@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/themes">
+        <file>macos.qss</file>
         <file>xp.qss</file>
         <file>xp_arrow_down.xpm</file>
         <file>xp_arrow_up.xpm</file>

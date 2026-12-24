@@ -5,6 +5,9 @@
 #include <QPoint>
 #include <QWidget>
 
+#include "app_theme.h"
+
+class QHBoxLayout;
 class QLabel;
 class QToolButton;
 class window_button;
@@ -33,9 +36,11 @@ class title_bar : public QWidget
 
    private:
     void toggle_maximized();
+    void arrange(QHBoxLayout& row);
 
     QLabel* title_;
-    QList<window_button*> buttons_;
+    QList<window_button*> buttons_;    // 最小化、最大化、关闭
+    window_button_style arranged_buttons_ = window_button_style::symbols;
     window_button* maximize_ = nullptr;
     QPoint press_position_;
     bool pressed_ = false;

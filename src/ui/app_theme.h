@@ -15,13 +15,21 @@ struct window_frame_style
     int width = 1;
 };
 
+enum class window_button_style
+{
+    symbols,    // 右侧，始终显示符号
+    lights,     // 左侧的圆形按钮，指针移到按钮组上才显示符号
+};
+
 struct title_bar_style
 {
     int height = 36;
     QSize button_size = {46, 36};    // 默认占满标题栏高度并贴住右上角，最大化后指针甩到角上就能点到
     int button_spacing = 0;
-    int button_margin = 0;    // 最右侧按钮到窗口边框的距离
+    int button_margin = 0;    // 靠边的按钮到窗口边框的距离
     int glyph_width = 1;
+    int glyph_size = 10;
+    window_button_style buttons = window_button_style::symbols;
 };
 
 // 整个程序的外观。阅读区域的底色见 reading_background。
