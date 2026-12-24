@@ -7,6 +7,7 @@
 #include <QVariantList>
 
 #include "novel_manager.h"
+#include "src/ui/reading_style.h"
 
 class settings_manager : public QObject
 {
@@ -29,19 +30,27 @@ class settings_manager : public QObject
     QFont get_font() const;
     void set_font(const QFont& font);
 
-    qreal get_line_spacing() const;
     void set_line_spacing(qreal spacing);
 
-    qreal get_letter_spacing() const;
     void set_letter_spacing(qreal spacing);
+
+    void set_max_chars_per_line(int count);
+    reading_style get_reading_style() const;
+
+    QString get_theme_id() const;
+    void set_theme_id(const QString& theme_id);
+
+    int get_sidebar_width() const;
+    void set_sidebar_width(int width);
 
     int get_auto_scroll_speed() const;
     void set_auto_scroll_speed(int speed);
 
    signals:
     void auto_scroll_speed_changed(int speed);
-    void font_changed(const QFont& font);
-    void spacing_changed(qreal line_spacing, qreal letter_spacing);
+    void reading_style_changed();
+    void theme_changed();
+    void recent_files_changed();
 
    private:
     static QString upgrade_regex(const QString& regex);
@@ -50,6 +59,8 @@ class settings_manager : public QObject
     QFont view_font_;
     qreal line_spacing_;
     qreal letter_spacing_;
+    int max_chars_per_line_;
+    QString theme_id_;
     int auto_scroll_speed_;
 
     QString last_saved_file_path_;

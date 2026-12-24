@@ -68,7 +68,9 @@ target_link_libraries(chapter_parser
 
 add_library(txtreader_app STATIC
     log.cpp
-    splitter.cpp
+    src/ui/reading_settings_panel.cpp
+    src/ui/reading_theme.cpp
+    src/ui/welcome_page.cpp
     tray_icon.cpp
     app_state.cpp
     main_window.cpp

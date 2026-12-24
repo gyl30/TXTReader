@@ -42,6 +42,7 @@ int main(int argc, char* argv[])
     boost::locale::generator gen;
     std::locale::global(gen(""));
     QApplication a(argc, argv);
+    QApplication::setStyle("Fusion");    // 系统原生样式不完全遵循调色板，夜间主题需要它
     QApplication::setQuitOnLastWindowClosed(false);
     QApplication::setWindowIcon(emoji_to_icon("📖", 64));
     app_controller controller;

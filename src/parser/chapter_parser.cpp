@@ -76,7 +76,7 @@ QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex)
 
     if (chapters.isEmpty())
     {
-        return {{QStringLiteral("[全文]"), 0}};
+        return {{QStringLiteral("[全文]"), 0, false}};
     }
 
     const qsizetype first_offset = chapters.first().offset;
@@ -86,7 +86,7 @@ QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex)
     }
     else
     {
-        chapters.prepend({QStringLiteral("[前言]"), 0});
+        chapters.prepend({QStringLiteral("[前言]"), 0, false});
     }
     return chapters;
 }

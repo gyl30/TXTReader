@@ -15,6 +15,11 @@ static const QString kIndent = QStringLiteral("　　");
 // 离视口超过这么多屏的章节会被释放，滚动回来时重新加载。
 static constexpr int kRetainedViewports = 5;
 
+static constexpr qreal kMinimumMargin = 32.0;
+static constexpr qreal kHeadingScale = 1.25;
+// 自定义正则可能匹配到一整段正文，过长的首行不按标题排版。
+static constexpr qsizetype kMaxHeadingLength = 60;
+
 static inline bool selection_is_valid(const text_position& pos) { return pos.chapter_index != -1; }
 static inline bool operator==(const text_position& lhs, const text_position& rhs)
 {
@@ -42,18 +47,23 @@ novel_view::novel_view(QWidget* parent) : QAbstractScrollArea(parent)
 {
     verticalScrollBar()->setSingleStep(20);
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &novel_view::on_scroll_value_changed);
-    verticalScrollBar()->setVisible(false);
-    horizontalScrollBar()->setVisible(false);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 }
 
-void novel_view::set_font_style(QFont font, qreal line_spacing, qreal letter_spacing)
+void novel_view::set_reading_style(const reading_style& style)
 {
-    font_ = std::move(font);
-    font_.setLetterSpacing(QFont::AbsoluteSpacing, letter_spacing);
-    line_spacing_ = line_spacing;
-    letter_spacing_ = letter_spacing;
-    paragraph_spacing_ = font_.pointSizeF();
+    style_ = style;
+    style_.font.setLetterSpacing(QFont::AbsoluteSpacing, style.letter_spacing);
     relayout_and_redraw();
+}
+
+void novel_view::update_column()
+{
+    const qreal available = qMax(1.0, viewport()->width() - (2 * kMinimumMargin));
+    const qreal limit = qCeil(QFontMetricsF(style_.font).horizontalAdvance("国") * style_.max_chars_per_line);
+    column_width_ = qMin(available, limit);
+    column_left_ = qFloor((viewport()->width() - column_width_) / 2);
 }
 
 void novel_view::clear_content()
@@ -65,11 +75,11 @@ void novel_view::clear_content()
     viewport()->update();
 }
 
-void novel_view::prepend_chapter_content(int chapter_index, const QString& content)
+void novel_view::prepend_chapter_content(int chapter_index, const QString& content, bool has_heading)
 {
     chapter_layout new_layout;
     new_layout.chapter_index = chapter_index;
-    layout_chapter(new_layout, content);
+    layout_chapter(new_layout, content, has_heading);
 
     const qreal new_height = new_layout.height;
     const int old_scroll_value = verticalScrollBar()->value();
@@ -89,11 +99,11 @@ void novel_view::prepend_chapter_content(int chapter_index, const QString& conte
     viewport()->update();
 }
 
-void novel_view::append_chapter_content(int chapter_index, const QString& content)
+void novel_view::append_chapter_content(int chapter_index, const QString& content, bool has_heading)
 {
     chapter_layout new_layout;
     new_layout.chapter_index = chapter_index;
-    layout_chapter(new_layout, content);
+    layout_chapter(new_layout, content, has_heading);
 
     new_layout.y = total_height_;
     total_height_ += new_layout.height;
@@ -203,7 +213,7 @@ ChapterPosition novel_view::reading_position() const
         }
         char_index = line.textStart();
     }
-    return {chapter->chapter_index, para->source_offset + std::max<qsizetype>(0, char_index - kIndent.size())};
+    return {chapter->chapter_index, para->source_offset + std::max(0, char_index - para->indent_length)};
 }
 
 qreal novel_view::line_top(const ChapterPosition& position) const
@@ -220,9 +230,13 @@ qreal novel_view::line_top(const ChapterPosition& position) const
     {
         return chapter->y;
     }
-    // 段首包含缩进，按段落顶部处理
     const qsizetype offset_in_paragraph = position.offset - para->source_offset;
-    const qsizetype char_index = offset_in_paragraph == 0 ? 0 : std::min(offset_in_paragraph + kIndent.size(), para->text_layout->text().size());
+    if (offset_in_paragraph == 0)
+    {
+        // 章节开头连同标题上方的留白一起显示
+        return std::next(para) == chapter->paragraphs.rend() ? chapter->y : chapter->y + para->y;
+    }
+    const qsizetype char_index = std::min(offset_in_paragraph + para->indent_length, para->text_layout->text().size());
     const QTextLine line = para->text_layout->lineForTextPosition(static_cast<int>(char_index));
     return chapter->y + para->y + (line.isValid() ? line.y() : 0);
 }
@@ -242,6 +256,7 @@ void novel_view::paintEvent(QPaintEvent* event)
 {
     QPainter painter(viewport());
     painter.setRenderHint(QPainter::TextAntialiasing);
+    painter.setPen(palette().color(QPalette::Text));
 
     const QRect& visible_rect = event->rect();
     const int scroll_y = verticalScrollBar()->value();
@@ -273,7 +288,7 @@ void novel_view::paintEvent(QPaintEvent* event)
                 continue;
             }
 
-            QPointF draw_position(0, para_top_y);
+            QPointF draw_position(column_left_, para_top_y);
             QVector<QTextLayout::FormatRange> formatting;
 
             if (selection_visible)
@@ -446,14 +461,15 @@ void novel_view::append_search_formats(int chapter_index, const paragraph_layout
         return;
     }
     const QString text = para.text_layout->text();
-    qsizetype from = kIndent.size();
+    qsizetype from = para.indent_length;
     while ((from = text.indexOf(search_keyword_, from, Qt::CaseSensitive)) != -1)
     {
-        const ChapterPosition match{chapter_index, para.source_offset + from - kIndent.size()};
+        const ChapterPosition match{chapter_index, para.source_offset + from - para.indent_length};
         QTextLayout::FormatRange range;
         range.start = static_cast<int>(from);
         range.length = static_cast<int>(search_keyword_.size());
         range.format.setBackground(match == current_match_ ? QColor(255, 165, 0, 180) : QColor(255, 255, 0, 150));
+        range.format.setForeground(QColor("#1E1E1E"));    // 高亮底色总是亮色，与主题无关
         formatting.append(range);
         from += search_keyword_.size();
     }
@@ -466,7 +482,7 @@ void novel_view::clear_search()
     viewport()->update();
 }
 
-void novel_view::layout_chapter(chapter_layout& chapter, const QString& content)
+void novel_view::layout_chapter(chapter_layout& chapter, const QString& content, bool has_heading)
 {
     chapter.paragraphs.clear();
 
@@ -480,7 +496,10 @@ void novel_view::layout_chapter(chapter_layout& chapter, const QString& content)
         if (text_start != line.end())
         {
             paragraph_layout para;
-            para.text_layout = std::make_shared<QTextLayout>(kIndent + line.trimmed().toString());
+            const QString text = line.trimmed().toString();
+            para.is_heading = has_heading && chapter.paragraphs.isEmpty() && text.size() <= kMaxHeadingLength;
+            para.indent_length = para.is_heading ? 0 : static_cast<int>(kIndent.size());
+            para.text_layout = std::make_shared<QTextLayout>(para.is_heading ? text : kIndent + text);
             para.source_offset = line_start + std::distance(line.begin(), text_start);
             QTextOption option;
             option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
@@ -494,10 +513,16 @@ void novel_view::layout_chapter(chapter_layout& chapter, const QString& content)
 
 void novel_view::layout_paragraphs(chapter_layout& chapter) const
 {
-    chapter.height = 0;
+    const QFont& font = style_.font;
+    QFont heading_font = font;
+    heading_font.setPointSizeF(font.pointSizeF() * kHeadingScale);
+    heading_font.setBold(true);
+    const qreal paragraph_spacing = font.pointSizeF();
+
+    chapter.height = chapter.paragraphs.isEmpty() ? 0 : QFontMetricsF(font).height();
     for (auto& para : chapter.paragraphs)
     {
-        para.text_layout->setFont(font_);
+        para.text_layout->setFont(para.is_heading ? heading_font : font);
         para.text_layout->beginLayout();
         para.height = 0;
         while (true)
@@ -507,13 +532,13 @@ void novel_view::layout_paragraphs(chapter_layout& chapter) const
             {
                 break;
             }
-            line.setLineWidth(viewport()->width());
+            line.setLineWidth(column_width_);
             line.setPosition(QPointF(0, para.height));
-            para.height += line.height() * line_spacing_;
+            para.height += line.height() * style_.line_spacing;
         }
         para.text_layout->endLayout();
         para.y = chapter.height;
-        chapter.height += para.height + paragraph_spacing_;
+        chapter.height += para.height + (para.is_heading ? 2 * paragraph_spacing : paragraph_spacing);
     }
 }
 
@@ -523,6 +548,7 @@ void novel_view::relayout_all_chapters()
     const ChapterPosition anchor = reading_position();
     const int offset_in_line = verticalScrollBar()->value() - qCeil(line_top(anchor));
 
+    update_column();
     total_height_ = 0;
     for (auto& chapter_layout : chapter_layouts_)
     {
@@ -638,7 +664,7 @@ text_position novel_view::map_point_to_text_position(const QPoint& point) const 
         return {chapter.chapter_index, target_para_idx, static_cast<int>(para.text_layout->text().length())};
     }
 
-    QPointF para_point = doc_point - QPointF(0, para_top_y);
+    QPointF para_point = doc_point - QPointF(column_left_, para_top_y);
 
     int line_index = -1;
     for (int i = 0; i < para.text_layout->lineCount(); ++i)

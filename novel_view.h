@@ -11,11 +11,14 @@
 #include <QTextLayout>
 #include <memory>
 #include "src/parser/chapter_info.h"
+#include "src/ui/reading_style.h"
 
 struct paragraph_layout
 {
     std::shared_ptr<QTextLayout> text_layout;
     qsizetype source_offset = 0;    // 段落正文在章节内容中的偏移
+    int indent_length = 0;          // 排版时加在段首的缩进字符数
+    bool is_heading = false;
     qreal height = 0.0;
     qreal y = 0.0;
 };
@@ -42,10 +45,10 @@ class novel_view : public QAbstractScrollArea
    public:
     explicit novel_view(QWidget* parent = nullptr);
 
-    void set_font_style(QFont font, qreal line_spacing, qreal letter_spacing);
+    void set_reading_style(const reading_style& style);
     void clear_content();
-    void prepend_chapter_content(int chapter_index, const QString& content);
-    void append_chapter_content(int chapter_index, const QString& content);
+    void prepend_chapter_content(int chapter_index, const QString& content, bool has_heading);
+    void append_chapter_content(int chapter_index, const QString& content, bool has_heading);
     void relayout_and_redraw();
 
     [[nodiscard]] bool is_chapter_displayed(int chapter_index) const;
@@ -75,7 +78,8 @@ class novel_view : public QAbstractScrollArea
     void contextMenuEvent(QContextMenuEvent* event) override;
 
    private:
-    void layout_chapter(chapter_layout& chapter, const QString& content);
+    void layout_chapter(chapter_layout& chapter, const QString& content, bool has_heading);
+    void update_column();
     void layout_paragraphs(chapter_layout& chapter) const;
     void relayout_all_chapters();
     void trim_leading_chapters();
@@ -97,10 +101,9 @@ class novel_view : public QAbstractScrollArea
     QList<chapter_layout> chapter_layouts_;
     qreal total_height_ = 0.0;
 
-    QFont font_;
-    qreal line_spacing_ = 1.5;
-    qreal letter_spacing_ = 1.5;
-    qreal paragraph_spacing_ = 10.0;
+    reading_style style_;
+    qreal column_left_ = 0.0;
+    qreal column_width_ = 0.0;
 
     bool is_selecting_ = false;
     text_position selection_start_;

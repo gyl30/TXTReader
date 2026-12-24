@@ -5,6 +5,7 @@
 #include <QtMath>
 #include "log.h"
 #include "src/parser/chapter_parser.h"
+#include "src/ui/reading_theme.h"
 
 static const char* kSelfName = "TXTReader";
 static const char* kRecentFiles = "recent_files";
@@ -16,6 +17,9 @@ static const char* kChapterRegex = "chapter_regex";
 static const char* kViewFont = "view_font";
 static const char* kLineSpacing = "line_spacing";
 static const char* kLetterSpacing = "letter_spacing";
+static const char* kMaxCharsPerLine = "max_chars_per_line";
+static const char* kTheme = "theme";
+static const char* kSidebarWidth = "sidebar_width";
 static const char* kAutoScrollSpeed = "auto_scroll_speed";
 
 static QFont default_font(qreal font_size)
@@ -45,6 +49,8 @@ void settings_manager::load_defaults()
     view_font_ = settings.value(kViewFont, default_font(38.0)).value<QFont>();
     line_spacing_ = settings.value(kLineSpacing, 1.5).toReal();
     letter_spacing_ = settings.value(kLetterSpacing, 1.5).toReal();
+    max_chars_per_line_ = settings.value(kMaxCharsPerLine, reading_style().max_chars_per_line).toInt();
+    theme_id_ = find_reading_theme(settings.value(kTheme).toString()).id;
     auto_scroll_speed_ = settings.value(kAutoScrollSpeed, 60).toInt();
 }
 
@@ -140,6 +146,7 @@ void settings_manager::update_recent_files(const QString& file_path)
     }
 
     settings.setValue(kRecentFiles, recent_files);
+    emit recent_files_changed();
 }
 
 QVariantList settings_manager::get_recent_files() const
@@ -168,12 +175,14 @@ void settings_manager::remove_recent_file(const QString& file_path)
         }
     }
     settings.setValue(kRecentFiles, recent_files);
+    emit recent_files_changed();
 }
 
 void settings_manager::clear_recent_files()
 {
     QSettings settings(kSelfName, kSelfName);
     settings.remove(kRecentFiles);
+    emit recent_files_changed();
 }
 
 void settings_manager::set_chapter_regex(const QString& regex)
@@ -206,11 +215,9 @@ void settings_manager::set_font(const QFont& font)
         view_font_ = font;
         QSettings settings(kSelfName, kSelfName);
         settings.setValue(kViewFont, view_font_);
-        emit font_changed(view_font_);
+        emit reading_style_changed();
     }
 }
-
-qreal settings_manager::get_line_spacing() const { return line_spacing_; }
 
 void settings_manager::set_line_spacing(qreal spacing)
 {
@@ -220,11 +227,9 @@ void settings_manager::set_line_spacing(qreal spacing)
         line_spacing_ = spacing;
         QSettings settings(kSelfName, kSelfName);
         settings.setValue(kLineSpacing, line_spacing_);
-        emit spacing_changed(line_spacing_, letter_spacing_);
+        emit reading_style_changed();
     }
 }
-
-qreal settings_manager::get_letter_spacing() const { return letter_spacing_; }
 
 void settings_manager::set_letter_spacing(qreal spacing)
 {
@@ -234,8 +239,46 @@ void settings_manager::set_letter_spacing(qreal spacing)
         letter_spacing_ = spacing;
         QSettings settings(kSelfName, kSelfName);
         settings.setValue(kLetterSpacing, letter_spacing_);
-        emit spacing_changed(line_spacing_, letter_spacing_);
+        emit reading_style_changed();
     }
+}
+
+void settings_manager::set_max_chars_per_line(int count)
+{
+    if (max_chars_per_line_ != count)
+    {
+        max_chars_per_line_ = count;
+        QSettings settings(kSelfName, kSelfName);
+        settings.setValue(kMaxCharsPerLine, count);
+        emit reading_style_changed();
+    }
+}
+
+reading_style settings_manager::get_reading_style() const { return {view_font_, line_spacing_, letter_spacing_, max_chars_per_line_}; }
+
+QString settings_manager::get_theme_id() const { return theme_id_; }
+
+void settings_manager::set_theme_id(const QString& theme_id)
+{
+    if (theme_id_ != theme_id)
+    {
+        theme_id_ = theme_id;
+        QSettings settings(kSelfName, kSelfName);
+        settings.setValue(kTheme, theme_id);
+        emit theme_changed();
+    }
+}
+
+int settings_manager::get_sidebar_width() const
+{
+    QSettings settings(kSelfName, kSelfName);
+    return settings.value(kSidebarWidth, 250).toInt();
+}
+
+void settings_manager::set_sidebar_width(int width)
+{
+    QSettings settings(kSelfName, kSelfName);
+    settings.setValue(kSidebarWidth, width);
 }
 
 int settings_manager::get_auto_scroll_speed() const { return auto_scroll_speed_; }

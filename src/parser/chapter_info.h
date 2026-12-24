@@ -14,6 +14,7 @@ struct ChapterInfo
 {
     QString title;
     qsizetype offset = 0;
+    bool has_heading = true;    // 章节内容的第一行是标题；补出来的"[前言]""[全文]"没有
 };
 
 struct ChapterPosition

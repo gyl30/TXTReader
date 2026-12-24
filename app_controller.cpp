@@ -41,17 +41,6 @@ void app_controller::setup_connections()
     connect(main_window_, &main_window::regex_dialog_triggered, this, &app_controller::on_regex_dialog_triggered);
     connect(main_window_, &main_window::application_quit_triggered, this, &app_controller::on_application_quit);
 
-    connect(main_window_, &main_window::font_selected, this, &app_controller::on_font_selected);
-    connect(main_window_, &main_window::font_size_increase_triggered, this, &app_controller::on_font_size_increase_triggered);
-    connect(main_window_, &main_window::font_size_decrease_triggered, this, &app_controller::on_font_size_decrease_triggered);
-    connect(main_window_, &main_window::line_spacing_increase_triggered, this, &app_controller::on_line_spacing_increase_triggered);
-    connect(main_window_, &main_window::line_spacing_decrease_triggered, this, &app_controller::on_line_spacing_decrease_triggered);
-    connect(main_window_, &main_window::letter_spacing_increase_triggered, this, &app_controller::on_letter_spacing_increase_triggered);
-    connect(main_window_, &main_window::letter_spacing_decrease_triggered, this, &app_controller::on_letter_spacing_decrease_triggered);
-
-    connect(main_window_, &main_window::auto_scroll_speed_increase_triggered, this, &app_controller::on_auto_scroll_speed_increase_triggered);
-    connect(main_window_, &main_window::auto_scroll_speed_decrease_triggered, this, &app_controller::on_auto_scroll_speed_decrease_triggered);
-
     connect(main_window_, &main_window::save_progress_requested, this, &app_controller::on_save_progress_requested);
 
     connect(main_window_, &main_window::request_load_next_chapter, this, &app_controller::on_load_next_chapter);
@@ -86,7 +75,6 @@ void app_controller::on_open_recent_file_triggered(const QVariantMap& file_info)
     {
         QMessageBox::warning(main_window_, "文件未找到", QString("无法找到文件：\n%1\n\n该记录将被移除。").arg(file_path));
         settings_manager_->remove_recent_file(file_path);
-        main_window_->populate_recent_files_menu();
         return;
     }
     load_new_file(file_path, regex);
@@ -138,11 +126,13 @@ void app_controller::on_file_loaded(quint64 request_id, const novel_load_result&
     }
     if (!result.error.isEmpty())
     {
+        main_window_->show_welcome_page();
         main_window_->set_status_message(" 打开失败: " + result.error, "");
         return;
     }
     if (result.chapters.isEmpty())
     {
+        main_window_->show_welcome_page();
         main_window_->set_status_message(" 文件为空", "");
         return;
     }
@@ -278,58 +268,6 @@ void app_controller::on_regex_dialog_triggered()
     {
         settings_manager_->set_chapter_regex(new_regex);
     }
-}
-
-void app_controller::on_font_selected(const QFont& font) { settings_manager_->set_font(font); }
-
-void app_controller::on_font_size_increase_triggered()
-{
-    QFont font = settings_manager_->get_font();
-    font.setPointSizeF(font.pointSizeF() + 2.0);
-    settings_manager_->set_font(font);
-}
-
-void app_controller::on_font_size_decrease_triggered()
-{
-    QFont font = settings_manager_->get_font();
-    font.setPointSizeF(qMax(8.0, font.pointSizeF() - 2.0));
-    settings_manager_->set_font(font);
-}
-
-void app_controller::on_line_spacing_increase_triggered()
-{
-    qreal spacing = settings_manager_->get_line_spacing();
-    settings_manager_->set_line_spacing(spacing + 0.1);
-}
-
-void app_controller::on_line_spacing_decrease_triggered()
-{
-    qreal spacing = settings_manager_->get_line_spacing();
-    settings_manager_->set_line_spacing(spacing - 0.1);
-}
-
-void app_controller::on_letter_spacing_increase_triggered()
-{
-    qreal spacing = settings_manager_->get_letter_spacing();
-    settings_manager_->set_letter_spacing(spacing + 0.5);
-}
-
-void app_controller::on_letter_spacing_decrease_triggered()
-{
-    qreal spacing = settings_manager_->get_letter_spacing();
-    settings_manager_->set_letter_spacing(spacing - 0.5);
-}
-
-void app_controller::on_auto_scroll_speed_increase_triggered()
-{
-    int speed = settings_manager_->get_auto_scroll_speed();
-    settings_manager_->set_auto_scroll_speed(speed - 1);
-}
-
-void app_controller::on_auto_scroll_speed_decrease_triggered()
-{
-    int speed = settings_manager_->get_auto_scroll_speed();
-    settings_manager_->set_auto_scroll_speed(speed + 1);
 }
 
 void app_controller::on_save_progress_requested()

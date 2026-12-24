@@ -41,16 +41,6 @@ class app_controller : public QObject
     void on_load_next_chapter();
     void on_load_previous_chapter();
 
-    void on_font_selected(const QFont& font);
-    void on_font_size_increase_triggered();
-    void on_font_size_decrease_triggered();
-    void on_line_spacing_increase_triggered();
-    void on_line_spacing_decrease_triggered();
-    void on_letter_spacing_increase_triggered();
-    void on_letter_spacing_decrease_triggered();
-    void on_auto_scroll_speed_increase_triggered();
-    void on_auto_scroll_speed_decrease_triggered();
-
     void on_save_progress_requested();
     void on_application_quit();
 
