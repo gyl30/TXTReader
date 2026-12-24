@@ -1,4 +1,4 @@
-#include "application_theme.h"
+#include "current_theme.h"
 
 #include <QApplication>
 #include <QFile>
@@ -29,7 +29,7 @@ static QString load_extra_style_sheet(const QString& path)
     return QString::fromUtf8(file.readAll());
 }
 
-static QString build_style_sheet(const reading_theme& theme)
+static QString build_style_sheet(const app_theme& theme)
 {
     QString sheet = R"(
         #titleBar, QToolBar, QStatusBar, #chapterList { background: @chrome; border: none; }
@@ -99,17 +99,17 @@ static QString build_style_sheet(const reading_theme& theme)
     return sheet + load_extra_style_sheet(theme.extra_style_sheet);
 }
 
-static reading_theme& stored_theme()
+static app_theme& stored_theme()
 {
-    static reading_theme theme = reading_themes().first();
+    static app_theme theme = app_themes().first();
     return theme;
 }
 
-void apply_application_theme(const reading_theme& theme)
+void set_current_theme(const app_theme& theme)
 {
     stored_theme() = theme;
     QApplication::setPalette(theme.palette());
     qApp->setStyleSheet(build_style_sheet(theme));
 }
 
-const reading_theme& application_theme() { return stored_theme(); }
+const app_theme& current_theme() { return stored_theme(); }

@@ -10,7 +10,6 @@
 
 #include "app_state.h"
 #include "settings_manager.h"
-#include "src/ui/reading_theme.h"
 #include "tray_icon.h"
 
 class QAction;
@@ -53,7 +52,6 @@ class main_window : public QMainWindow
     txtreader::parser::ChapterPosition reading_position() const;
 
    protected:
-    void paintEvent(QPaintEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
@@ -83,6 +81,7 @@ class main_window : public QMainWindow
     void on_auto_scroll_toggled(bool enabled);
     void on_dynamic_background_toggled(bool enabled);
     void switch_to_next_theme();
+    void switch_to_next_background();
     void change_to_next_color_scheme();
     void on_select_font_dialog();
     void toggle_full_screen();
@@ -115,6 +114,7 @@ class main_window : public QMainWindow
     void populate_recent_files_menu();
     void apply_reading_style();
     void apply_theme();
+    void apply_background();
     void show_reading_page();
     void ensure_chapter_is_visible(int chapter_index);
     void update_progress_status();
@@ -152,6 +152,7 @@ class main_window : public QMainWindow
     QAction* scroll_action_;
     QAction* dynamic_background_action_;
     QAction* switch_theme_action_;
+    QAction* switch_background_action_;
     QList<QAction*> motion_actions_;
 
     tray_icon* tray_icon_ = nullptr;

@@ -8,7 +8,7 @@
 #include <QToolButton>
 #include <QWindow>
 
-#include "application_theme.h"
+#include "current_theme.h"
 
 // 小于系统的拖放阈值，窗口几乎立即跟手；又能容忍双击时的轻微抖动。
 static constexpr int kDragDistance = 3;
@@ -41,7 +41,7 @@ class window_button : public QToolButton
     {
         QToolButton::paintEvent(event);
         QPainter painter(this);
-        const int pen_width = application_theme().title_bar.glyph_width;
+        const int pen_width = current_theme().title_bar.glyph_width;
         const bool closing = glyph_ == window_glyph::close && underMouse();
         painter.setPen(QPen(closing ? QColor(Qt::white) : palette().color(QPalette::ButtonText), pen_width));
         const QRect box((width() - 10) / 2, (height() - 10) / 2, 10, 10);
@@ -116,7 +116,7 @@ title_bar::title_bar(QWidget* window, title_bar_buttons buttons) : QWidget(windo
 
 void title_bar::refresh()
 {
-    const title_bar_style& style = application_theme().title_bar;
+    const title_bar_style& style = current_theme().title_bar;
     setFixedHeight(style.height);
     layout()->setContentsMargins(12, 0, style.button_margin, 0);
     layout()->setSpacing(style.button_spacing);

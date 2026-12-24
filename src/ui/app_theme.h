@@ -1,5 +1,5 @@
-#ifndef TXTREADER_READING_THEME_H
-#define TXTREADER_READING_THEME_H
+#ifndef TXTREADER_APP_THEME_H
+#define TXTREADER_APP_THEME_H
 
 #include <QColor>
 #include <QList>
@@ -24,28 +24,29 @@ struct title_bar_style
     int glyph_width = 1;
 };
 
-struct reading_theme
+// 整个程序的外观。阅读区域的底色见 reading_background。
+struct app_theme
 {
     QString id;    // 写入配置文件，不要改动
     QString name;
-    QColor background;
+    QColor window;    // 窗口和对话框的底色
+    QColor base;      // 输入框、列表和菜单的底色
     QColor text;
     QColor muted_text;
     QColor accent;
     QColor accent_text;
-    QColor window = background;        // 对话框等窗口的底色
+    QString default_background;        // 没选过背景时使用的 reading_background
     QString extra_style_sheet = {};    // 资源路径，内容追加在通用样式之后
     window_frame_style frame = {};
     title_bar_style title_bar = {};
-    QColor heading_text = text;    // 正文里的章节标题
 
     [[nodiscard]] QPalette palette() const;
     [[nodiscard]] QColor frame_color(bool active) const;
 };
 
-const QList<reading_theme>& reading_themes();
+const QList<app_theme>& app_themes();
 
 // 找不到时返回第一个主题。
-const reading_theme& find_reading_theme(const QString& id);
+const app_theme& find_app_theme(const QString& id);
 
-#endif    // TXTREADER_READING_THEME_H
+#endif    // TXTREADER_APP_THEME_H

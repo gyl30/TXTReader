@@ -22,7 +22,10 @@
 #include "novel_view.h"
 #include "src/parser/chapter_parser.h"
 #include "src/ui/dialogs.h"
+#include "settings_manager.h"
+#include "src/ui/reading_background.h"
 #include "src/ui/reading_status_bar.h"
+#include "src/ui/app_theme.h"
 
 static const QString kSentence = "夜色渐深，山间的风吹过竹林，他握紧了手中的长剑，心中思绪万千。\n";
 
@@ -225,7 +228,7 @@ class test_reader : public QObject
 
     void text_starts_at_the_same_edge_in_every_area()
     {
-        for (const auto& theme : reading_themes())
+        for (const auto& theme : app_themes())
         {
             QSettings("TXTReader", "TXTReader").setValue("theme", theme.id);
             reader r;
@@ -263,11 +266,11 @@ class test_reader : public QObject
         }
     }
 
-    void search_highlight_follows_theme()
+    void search_highlight_follows_background()
     {
-        for (const auto& theme : reading_themes())
+        for (const auto& background : reading_backgrounds())
         {
-            QSettings("TXTReader", "TXTReader").setValue("theme", theme.id);
+            QSettings("TXTReader", "TXTReader").setValue("background/light", background.id);
             reader r;
             r.open_and_wait(write_file("highlight.txt", QString("第1章 标题\n竹林一竹林一竹林\n").toUtf8()));
             r.search("竹林");
@@ -281,11 +284,11 @@ class test_reader : public QObject
                 for (int x = 0; x < r.view->viewport()->width(); ++x)
                 {
                     const QColor color = image.pixelColor(origin + QPoint(x, y));
-                    accent += color == theme.accent ? 1 : 0;
+                    accent += color == background.highlight ? 1 : 0;
                     yellow += color.hsvHue() >= 55 && color.hsvHue() <= 65 && color.hsvSaturation() > 140 ? 1 : 0;
                 }
             }
-            QVERIFY2(accent > 100, qPrintable(theme.id));
+            QVERIFY2(accent > 100, qPrintable(background.id));
             QCOMPARE(yellow, 0);
         }
     }
@@ -486,7 +489,7 @@ class test_reader : public QObject
         {
             for (int x = 0; x < image.width(); ++x)
             {
-                if (qAlpha(image.pixel(x, y)) > 128)
+                if (qGray(image.pixel(x, y)) < 128)
                 {
                     left = qMin(left, x);
                     right = qMax(right, x);
@@ -526,7 +529,7 @@ class test_reader : public QObject
         }
         QCOMPARE(texts,
                  QStringList({"打开",  "最近",  "目录",     "设置字体", "字体+",        "字体-",    "行距+",  "行距-", "字距+",
-                              "字距-", "停止滚动", "加速", "减速",     "关闭动态背景", "切换背景", "上一个", "下一个"}));
+                              "字距-", "停止滚动", "加速", "减速",     "切换主题", "关闭动态背景", "切换背景", "上一个", "下一个"}));
         QVERIFY(!tool_bar->findChild<QToolButton*>("qt_toolbar_ext_button")->isVisible());
         QVERIFY(r.search_input->isVisible());
     }
@@ -564,9 +567,9 @@ class test_reader : public QObject
 
     void reading_area_is_one_plain_surface()
     {
-        for (const auto& theme : reading_themes())
+        for (const auto& background : reading_backgrounds())
         {
-            QSettings("TXTReader", "TXTReader").setValue("theme", theme.id);
+            QSettings("TXTReader", "TXTReader").setValue("background/light", background.id);
             reader r;
             r.open_and_wait(write_book("surface.txt", 3, 60));
             r.window->resize(1900, 800);
@@ -577,17 +580,17 @@ class test_reader : public QObject
             const auto color_at = [&](int x, int y) { return image.pixelColor(viewport->mapTo(r.window, QPoint(x, y))); };
             for (int x = 0; x < viewport->width(); ++x)
             {
-                QCOMPARE(color_at(x, 2), theme.background);
+                QCOMPARE(color_at(x, 2), background.color);
             }
             bool heading_found = false;
             for (int y = 0; y < viewport->height() / 3 && !heading_found; ++y)
             {
                 for (int x = 0; x < viewport->width() && !heading_found; ++x)
                 {
-                    heading_found = color_at(x, y) == theme.heading_text;
+                    heading_found = color_at(x, y) == background.heading;
                 }
             }
-            QVERIFY2(heading_found, qPrintable(theme.id));
+            QVERIFY2(heading_found, qPrintable(background.id));
         }
     }
 
@@ -622,7 +625,7 @@ class test_reader : public QObject
 
     void title_bar_buttons_fill_the_corner()
     {
-        for (const auto& theme : reading_themes())
+        for (const auto& theme : app_themes())
         {
             QSettings("TXTReader", "TXTReader").setValue("theme", theme.id);
             reader r;
@@ -663,7 +666,7 @@ class test_reader : public QObject
 
     void every_theme_reaches_dialogs()
     {
-        for (const auto& theme : reading_themes())
+        for (const auto& theme : app_themes())
         {
             QSettings("TXTReader", "TXTReader").setValue("theme", theme.id);
             reader r;
@@ -852,30 +855,98 @@ class test_reader : public QObject
         QTRY_VERIFY(r.window->findChild<QPushButton*>("welcomeOpenButton")->isVisible());
     }
 
-    void switching_background_cycles_themes_and_is_remembered()
+    void theme_and_background_change_independently()
     {
-        const auto background = [](const reader& r)
-        { return r.window->grab().toImage().pixelColor(r.window->rect().center().x(), r.window->height() - 60); };
-        const auto& themes = reading_themes();
+        const auto view_color = [](const reader& r)
+        { return r.window->grab().toImage().pixelColor(r.view->viewport()->mapTo(r.window, QPoint(4, 4))); };
+        const auto tool_bar_color = [](const reader& r)
+        {
+            const auto* tool_bar = r.window->findChild<QToolBar*>();
+            return r.window->grab().toImage().pixelColor(tool_bar->mapTo(r.window, QPoint(3, tool_bar->height() / 2)));
+        };
+        const auto& backgrounds = reading_backgrounds();
+        const QString path = write_book("independent.txt", 3, 60);
         {
             reader r;
-            for (const auto& theme : themes)
+            r.open_and_wait(path);
+            const QColor chrome = tool_bar_color(r);
+            // 切换背景只改变阅读区域
+            for (const auto& background : backgrounds)
             {
-                QCOMPARE(background(r), theme.background);
+                QCOMPARE(view_color(r), background.color);
+                QCOMPARE(tool_bar_color(r), chrome);
+                QCOMPARE(r.window->palette().color(QPalette::Window), app_themes().first().window);
                 r.click_action("切换背景");
             }
-            QCOMPARE(background(r), themes.first().background);
+            QCOMPARE(view_color(r), backgrounds.first().color);
             r.click_action("切换背景");
+
+            // 切换主题改变整个程序，每个主题使用自己的背景
+            for (const auto& theme : app_themes())
+            {
+                QCOMPARE(r.window->palette().color(QPalette::Window), theme.window);
+                if (theme.id != "light")
+                {
+                    QVERIFY(tool_bar_color(r) != chrome);
+                    QCOMPARE(view_color(r), find_reading_background(theme.default_background).color);
+                }
+                r.click_action("切换主题");
+            }
+            QCOMPARE(view_color(r), backgrounds[1].color);
+            r.click_action("切换主题");
         }
         reader r;
-        QCOMPARE(background(r), themes[1].background);
+        r.open_and_wait(path);
+        QCOMPARE(r.window->palette().color(QPalette::Window), app_themes()[1].window);
+        QCOMPARE(view_color(r), find_reading_background(app_themes()[1].default_background).color);
     }
 
-    void body_and_labels_use_theme_text_color()
+    void dynamic_background_leaves_theme_alone()
     {
-        for (const auto& theme : reading_themes())
+        QSettings("TXTReader", "TXTReader").setValue("theme", "dark");
+        reader r;
+        r.open_and_wait(write_book("dynamic.txt", 3, 60));
+        const auto pixel = [&r](const QWidget* widget, const QPoint& point) { return r.window->grab().toImage().pixelColor(widget->mapTo(r.window, point)); };
+        const auto* tool_bar = r.window->findChild<QToolBar*>();
+        const QColor chrome = pixel(tool_bar, {3, 10});
+        r.click_action("开启动态背景");
+        QCOMPARE(pixel(tool_bar, {3, 10}), chrome);
+        QVERIFY(pixel(r.view->viewport(), {4, 4}).lightnessF() > 0.8);
+        r.click_action("关闭动态背景");
+        QCOMPARE(pixel(r.view->viewport(), {4, 4}), find_reading_background("charcoal").color);
+    }
+
+    void legacy_theme_is_split_into_theme_and_background_data()
+    {
+        QTest::addColumn<QString>("stored");
+        QTest::addColumn<QString>("theme");
+        QTest::addColumn<QString>("background");
+        QTest::newRow("green") << "green" << "light" << "green";
+        QTest::newRow("night") << "night" << "dark" << "charcoal";
+        QTest::newRow("ink") << "ink" << "dark" << "ink";
+        QTest::newRow("xp") << "xp" << "xp" << "ivory";
+        QTest::newRow("unknown") << "???" << "light" << "cream";
+    }
+
+    void legacy_theme_is_split_into_theme_and_background()
+    {
+        QFETCH(QString, stored);
+        QFETCH(QString, theme);
+        QFETCH(QString, background);
+        QSettings("TXTReader", "TXTReader").setValue("theme", stored);
+        for (int run = 0; run < 2; ++run)
         {
-            QSettings("TXTReader", "TXTReader").setValue("theme", theme.id);
+            const settings_manager settings;
+            QCOMPARE(settings.get_theme_id(), theme);
+            QCOMPARE(settings.get_background_id(), background);
+        }
+    }
+
+    void body_uses_background_text_color()
+    {
+        for (const auto& background : reading_backgrounds())
+        {
+            QSettings("TXTReader", "TXTReader").setValue("background/light", background.id);
             reader r;
             r.open_and_wait(write_book("colors.txt", 3, 30));
             r.view->verticalScrollBar()->setValue(600);
@@ -885,10 +956,19 @@ class test_reader : public QObject
             {
                 for (int x = 0; x < image.width() && !found; ++x)
                 {
-                    found = image.pixelColor(x, y) == theme.text;
+                    found = image.pixelColor(x, y) == background.text;
                 }
             }
-            QVERIFY2(found, qPrintable(theme.id));
+            QVERIFY2(found, qPrintable(background.id));
+        }
+    }
+
+    void labels_use_theme_text_color()
+    {
+        for (const auto& theme : app_themes())
+        {
+            QSettings("TXTReader", "TXTReader").setValue("theme", theme.id);
+            const reader r;
             for (const QLabel* label : r.window->findChildren<QLabel*>())
             {
                 // 标题有自己的配色；状态栏是次要信息，用弱化的颜色
@@ -901,7 +981,7 @@ class test_reader : public QObject
         }
     }
 
-    void themes_are_readable()
+    void themes_and_backgrounds_are_readable()
     {
         const auto luminance = [](const QColor& color)
         {
@@ -914,13 +994,21 @@ class test_reader : public QObject
             const qreal lb = luminance(b);
             return (qMax(la, lb) + 0.05) / (qMin(la, lb) + 0.05);
         };
-        for (const auto& theme : reading_themes())
+        for (const auto& theme : app_themes())
         {
-            QVERIFY2(contrast(theme.text, theme.background) >= 7.0, qPrintable(theme.id));
-            QVERIFY2(contrast(theme.heading_text, theme.background) >= 7.0, qPrintable(theme.id));
-            QVERIFY2(contrast(theme.muted_text, theme.background) >= 4.5, qPrintable(theme.id));
+            for (const QColor& surface : {theme.window, theme.base})
+            {
+                QVERIFY2(contrast(theme.text, surface) >= 7.0, qPrintable(theme.id));
+                QVERIFY2(contrast(theme.muted_text, surface) >= 4.5, qPrintable(theme.id));
+                QVERIFY2(contrast(theme.accent, surface) >= 4.0, qPrintable(theme.id));
+            }
             QVERIFY2(contrast(theme.accent_text, theme.accent) >= 4.5, qPrintable(theme.id));
-            QVERIFY2(contrast(theme.accent, theme.background) >= 4.5, qPrintable(theme.id));
+        }
+        for (const auto& background : reading_backgrounds())
+        {
+            QVERIFY2(contrast(background.text, background.color) >= 7.0, qPrintable(background.id));
+            QVERIFY2(contrast(background.heading, background.color) >= 7.0, qPrintable(background.id));
+            QVERIFY2(contrast(background.highlighted_text, background.highlight) >= 4.5, qPrintable(background.id));
         }
     }
 

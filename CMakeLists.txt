@@ -71,11 +71,12 @@ target_link_libraries(chapter_parser
 
 add_library(txtreader_app STATIC
     log.cpp
-    src/ui/application_theme.cpp
+    src/ui/app_theme.cpp
+    src/ui/current_theme.cpp
     src/ui/dialogs.cpp
     src/ui/qt_text_translator.cpp
-    src/ui/reading_theme.cpp
     src/ui/themes/themes.qrc
+    src/ui/reading_background.cpp
     src/ui/reading_status_bar.cpp
     src/ui/title_bar.cpp
     src/ui/window_chrome.cpp

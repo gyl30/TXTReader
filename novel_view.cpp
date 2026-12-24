@@ -6,7 +6,6 @@
 #include <QtMath>
 #include "log.h"
 #include "novel_view.h"
-#include "src/ui/application_theme.h"
 
 using txtreader::parser::ChapterPosition;
 
@@ -57,6 +56,12 @@ void novel_view::set_reading_style(const reading_style& style)
     style_ = style;
     style_.font.setLetterSpacing(QFont::AbsoluteSpacing, style.letter_spacing);
     relayout_and_redraw();
+}
+
+void novel_view::set_background(const reading_background& background)
+{
+    background_ = background;
+    viewport()->update();
 }
 
 void novel_view::update_column()
@@ -260,6 +265,7 @@ void novel_view::paintEvent(QPaintEvent* event)
 {
     QPainter painter(viewport());
     painter.setRenderHint(QPainter::TextAntialiasing);
+    painter.fillRect(event->rect(), background_.color);
 
     const QRect& visible_rect = event->rect();
     const int scroll_y = verticalScrollBar()->value();
@@ -292,7 +298,7 @@ void novel_view::paintEvent(QPaintEvent* event)
             }
 
             QPointF draw_position(column_left_, para_top_y);
-            painter.setPen(para.is_heading ? application_theme().heading_text : palette().color(QPalette::Text));
+            painter.setPen(para.is_heading ? background_.heading : background_.text);
             QVector<QTextLayout::FormatRange> formatting;
 
             if (selection_visible)
@@ -308,8 +314,8 @@ void novel_view::paintEvent(QPaintEvent* event)
                         QTextLayout::FormatRange selection_range;
                         selection_range.start = start;
                         selection_range.length = end - start;
-                        selection_range.format.setBackground(palette().highlight());
-                        selection_range.format.setForeground(palette().highlightedText());
+                        selection_range.format.setBackground(background_.highlight);
+                        selection_range.format.setForeground(background_.highlighted_text);
                         formatting.append(selection_range);
                     }
                 }
@@ -460,12 +466,12 @@ void novel_view::append_search_formats(int chapter_index, const paragraph_layout
         range.length = static_cast<int>(search_keyword_.size());
         if (match == current_match_)
         {
-            range.format.setBackground(palette().highlight());
-            range.format.setForeground(palette().highlightedText());
+            range.format.setBackground(background_.highlight);
+            range.format.setForeground(background_.highlighted_text);
         }
         else
         {
-            QColor tint = palette().color(QPalette::Highlight);
+            QColor tint = background_.highlight;
             tint.setAlphaF(kMatchTintOpacity);
             range.format.setBackground(tint);
         }

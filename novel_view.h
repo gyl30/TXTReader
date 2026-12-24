@@ -11,6 +11,7 @@
 #include <QTextLayout>
 #include <memory>
 #include "src/parser/chapter_info.h"
+#include "src/ui/reading_background.h"
 #include "src/ui/reading_style.h"
 
 struct paragraph_layout
@@ -46,6 +47,7 @@ class novel_view : public QAbstractScrollArea
     explicit novel_view(QWidget* parent = nullptr);
 
     void set_reading_style(const reading_style& style);
+    void set_background(const reading_background& background);
     void clear_content();
     void prepend_chapter_content(int chapter_index, const QString& content, bool has_heading);
     void append_chapter_content(int chapter_index, const QString& content, bool has_heading);
@@ -107,6 +109,7 @@ class novel_view : public QAbstractScrollArea
     int pending_scroll_up_ = 0;
 
     reading_style style_;
+    reading_background background_ = reading_backgrounds().first();
     qreal column_left_ = 0.0;
     qreal column_width_ = 0.0;
 

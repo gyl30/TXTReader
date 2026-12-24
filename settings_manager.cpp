@@ -5,7 +5,8 @@
 #include <QtMath>
 #include "log.h"
 #include "src/parser/chapter_parser.h"
-#include "src/ui/reading_theme.h"
+#include "src/ui/reading_background.h"
+#include "src/ui/app_theme.h"
 
 static const char* kSelfName = "TXTReader";
 static const char* kRecentFiles = "recent_files";
@@ -19,6 +20,7 @@ static const char* kLineSpacing = "line_spacing";
 static const char* kLetterSpacing = "letter_spacing";
 static const char* kMaxCharsPerLine = "max_chars_per_line";
 static const char* kTheme = "theme";
+static const char* kBackgroundGroup = "background";    // 以主题 id 为键
 static const char* kSidebarWidth = "sidebar_width";
 static const char* kAutoScrollSpeed = "auto_scroll_speed";
 
@@ -43,14 +45,45 @@ static QFont default_font(qreal font_size)
 
 settings_manager::settings_manager(QObject* parent) : QObject(parent) { load_defaults(); }
 
+static QString background_key(const QString& theme_id) { return QString("%1/%2").arg(kBackgroundGroup, theme_id); }
+
+// 旧版本的主题同时决定背景，把它拆成主题和背景两项。
+void settings_manager::split_legacy_theme()
+{
+    QSettings settings(kSelfName, kSelfName);
+    const QString legacy_id = settings.value(kTheme).toString();
+    QString theme_id;
+    QString background_id = legacy_id;
+    if (legacy_id == "night")
+    {
+        theme_id = "dark";
+        background_id = "charcoal";
+    }
+    else if (legacy_id == "ink")
+    {
+        theme_id = "dark";
+    }
+    else if (find_reading_background(legacy_id).id == legacy_id)
+    {
+        theme_id = "light";
+    }
+    else
+    {
+        return;
+    }
+    settings.setValue(kTheme, theme_id);
+    settings.setValue(background_key(theme_id), background_id);
+}
+
 void settings_manager::load_defaults()
 {
+    split_legacy_theme();
     QSettings settings(kSelfName, kSelfName);
     view_font_ = settings.value(kViewFont, default_font(38.0)).value<QFont>();
     line_spacing_ = settings.value(kLineSpacing, 1.5).toReal();
     letter_spacing_ = settings.value(kLetterSpacing, 1.5).toReal();
     max_chars_per_line_ = settings.value(kMaxCharsPerLine, reading_style().max_chars_per_line).toInt();
-    theme_id_ = find_reading_theme(settings.value(kTheme).toString()).id;
+    theme_id_ = find_app_theme(settings.value(kTheme).toString()).id;
     auto_scroll_speed_ = settings.value(kAutoScrollSpeed, 60).toInt();
 }
 
@@ -255,6 +288,22 @@ void settings_manager::set_theme_id(const QString& theme_id)
         QSettings settings(kSelfName, kSelfName);
         settings.setValue(kTheme, theme_id);
         emit theme_changed();
+    }
+}
+
+QString settings_manager::get_background_id() const
+{
+    QSettings settings(kSelfName, kSelfName);
+    return settings.value(background_key(theme_id_), find_app_theme(theme_id_).default_background).toString();
+}
+
+void settings_manager::set_background_id(const QString& background_id)
+{
+    if (get_background_id() != background_id)
+    {
+        QSettings settings(kSelfName, kSelfName);
+        settings.setValue(background_key(theme_id_), background_id);
+        emit background_changed();
     }
 }
 

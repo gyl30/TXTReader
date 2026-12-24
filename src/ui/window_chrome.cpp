@@ -8,7 +8,7 @@
 #include <QPainter>
 #include <QWindow>
 
-#include "application_theme.h"
+#include "current_theme.h"
 #include "title_bar.h"
 
 static constexpr int kGripWidth = 6;
@@ -61,7 +61,7 @@ class window_edge : public QWidget
     void paintEvent(QPaintEvent* event) override
     {
         Q_UNUSED(event);
-        const reading_theme& theme = application_theme();
+        const app_theme& theme = current_theme();
         const int line = theme.frame.width;
         QRegion border;
         if (edges_.testFlag(Qt::LeftEdge))
@@ -153,7 +153,7 @@ bool window_chrome::eventFilter(QObject* watched, QEvent* event)
 void window_chrome::refresh()
 {
     const bool framed = !window_->isMaximized() && !window_->isFullScreen();
-    const int margin = framed ? application_theme().frame.width : 0;
+    const int margin = framed ? current_theme().frame.width : 0;
     window_->setContentsMargins(margin, margin, margin, margin);
     if (qobject_cast<QDialog*>(window_) != nullptr && window_->layout()->menuBar() != title_bar_)
     {

@@ -39,6 +39,10 @@ class settings_manager : public QObject
     QString get_theme_id() const;
     void set_theme_id(const QString& theme_id);
 
+    // 每个主题各自记住背景，切到暗色主题时不会沿用浅色背景
+    QString get_background_id() const;
+    void set_background_id(const QString& background_id);
+
     int get_sidebar_width() const;
     void set_sidebar_width(int width);
 
@@ -49,10 +53,12 @@ class settings_manager : public QObject
     void auto_scroll_speed_changed(int speed);
     void reading_style_changed();
     void theme_changed();
+    void background_changed();
     void recent_files_changed();
 
    private:
     static QString upgrade_regex(const QString& regex);
+    static void split_legacy_theme();
     void load_defaults();
 
     QFont view_font_;

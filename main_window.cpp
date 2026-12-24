@@ -11,7 +11,6 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMimeData>
-#include <QPainter>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -22,13 +21,14 @@
 #include "log.h"
 #include "main_window.h"
 #include "novel_view.h"
-#include "src/ui/application_theme.h"
+#include "src/ui/current_theme.h"
 #include "src/ui/dialogs.h"
 #include "src/ui/reading_status_bar.h"
 #include "src/ui/window_chrome.h"
 #include "src/ui/welcome_page.h"
 
 static constexpr int kMinimumSidebarWidth = 160;
+static constexpr int kSwitchNoticeDuration = 1500;
 
 static QColor interpolate_color(const QColor& c1, const QColor& c2, qreal progress)
 {
@@ -50,7 +50,7 @@ main_window::main_window(app_state* app_state, settings_manager* settings_manage
     apply_theme();
     setWindowTitle("TXT 小说阅读器");
     window_chrome::install(this);
-    setMinimumSize(1040, 480);
+    setMinimumSize(1100, 480);
     resize(1100, 768);
     show_welcome_page();
 }
@@ -170,9 +170,10 @@ void main_window::setup_tool_bar()
     add_step_action("减速", [this]() { settings_manager_->set_auto_scroll_speed(settings_manager_->get_auto_scroll_speed() + 1); });
     main_tool_bar_->addSeparator();
 
+    switch_theme_action_ = main_tool_bar_->addAction("切换主题");
     dynamic_background_action_ = main_tool_bar_->addAction("开启动态背景");
     dynamic_background_action_->setCheckable(true);
-    switch_theme_action_ = main_tool_bar_->addAction("切换背景");
+    switch_background_action_ = main_tool_bar_->addAction("切换背景");
 
     auto* spacer = new QWidget();
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -273,12 +274,13 @@ void main_window::setup_connections()
 
     connect(auto_scroll_timer_, &QTimer::timeout, this, &main_window::perform_auto_scroll);
     connect(auto_save_timer_, &QTimer::timeout, this, [this]() { emit save_progress_requested(); });
-    connect(background_animation_timer_, &QTimer::timeout, this, [this]() { update(); });
+    connect(background_animation_timer_, &QTimer::timeout, this, &main_window::apply_background);
     connect(color_change_timer_, &QTimer::timeout, this, &main_window::change_to_next_color_scheme);
 
     connect(recent_files_menu_, &QMenu::aboutToShow, this, &main_window::populate_recent_files_menu);
     connect(dynamic_background_action_, &QAction::toggled, this, &main_window::on_dynamic_background_toggled);
     connect(switch_theme_action_, &QAction::triggered, this, &main_window::switch_to_next_theme);
+    connect(switch_background_action_, &QAction::triggered, this, &main_window::switch_to_next_background);
 
     connect(app_state_, &app_state::cleared, this, &main_window::on_app_state_cleared);
     connect(app_state_, &app_state::chapters_loaded, this, &main_window::on_app_state_chapters_loaded);
@@ -287,6 +289,7 @@ void main_window::setup_connections()
 
     connect(settings_manager_, &settings_manager::reading_style_changed, this, &main_window::apply_reading_style);
     connect(settings_manager_, &settings_manager::theme_changed, this, &main_window::apply_theme);
+    connect(settings_manager_, &settings_manager::background_changed, this, &main_window::apply_background);
     connect(settings_manager_, &settings_manager::auto_scroll_speed_changed, auto_scroll_timer_, qOverload<int>(&QTimer::setInterval));
     connect(settings_manager_,
             &settings_manager::recent_files_changed,
@@ -347,20 +350,6 @@ void main_window::on_escape()
     {
         toggle_full_screen();
     }
-}
-
-void main_window::paintEvent(QPaintEvent* event)
-{
-    Q_UNUSED(event);
-    QPainter painter(this);
-    if (!is_dynamic_background_)
-    {
-        painter.fillRect(rect(), find_reading_theme(settings_manager_->get_theme_id()).background);
-        return;
-    }
-    constexpr int transition_duration_ms = 5000;
-    const qreal progress = qMin(static_cast<qreal>(transition_start_time_->elapsed()) / transition_duration_ms, 1.0);
-    painter.fillRect(rect(), interpolate_color(current_color_, target_color_, progress));
 }
 
 void main_window::dragEnterEvent(QDragEnterEvent* event)
@@ -465,7 +454,7 @@ void main_window::on_dynamic_background_toggled(bool enabled)
 {
     is_dynamic_background_ = enabled;
     dynamic_background_action_->setText(enabled ? "关闭动态背景" : "开启动态背景");
-    switch_theme_action_->setEnabled(!enabled);
+    switch_background_action_->setEnabled(!enabled);
     if (enabled)
     {
         change_to_next_color_scheme();
@@ -477,24 +466,49 @@ void main_window::on_dynamic_background_toggled(bool enabled)
         background_animation_timer_->stop();
         color_change_timer_->stop();
     }
-    apply_theme();
+    apply_background();
+}
+
+// 当前项不在列表里时从第一项开始
+template <typename item>
+static item next_in_cycle(const QList<item>& items, const QString& current_id)
+{
+    const auto current = std::find_if(items.begin(), items.end(), [&current_id](const item& candidate) { return candidate.id == current_id; });
+    return current == items.end() || std::next(current) == items.end() ? items.first() : *std::next(current);
 }
 
 void main_window::switch_to_next_theme()
 {
-    const auto& themes = reading_themes();
-    const auto current = std::find_if(
-        themes.begin(), themes.end(), [this](const reading_theme& theme) { return theme.id == settings_manager_->get_theme_id(); });
-    const auto next = current == themes.end() ? themes.begin() : std::next(current);
-    settings_manager_->set_theme_id((next == themes.end() ? themes.first() : *next).id);
+    const app_theme theme = next_in_cycle(app_themes(), settings_manager_->get_theme_id());
+    settings_manager_->set_theme_id(theme.id);
+    show_transient_status_message("主题：" + theme.name, kSwitchNoticeDuration);
+}
+
+void main_window::switch_to_next_background()
+{
+    const reading_background background = next_in_cycle(reading_backgrounds(), settings_manager_->get_background_id());
+    settings_manager_->set_background_id(background.id);
+    show_transient_status_message("背景：" + background.name, kSwitchNoticeDuration);
 }
 
 void main_window::apply_theme()
 {
-    // 动态背景都是浅色，文字固定用浅色主题的配色
-    const reading_theme theme = is_dynamic_background_ ? reading_themes().first() : find_reading_theme(settings_manager_->get_theme_id());
-    apply_application_theme(theme);
-    update();
+    set_current_theme(find_app_theme(settings_manager_->get_theme_id()));
+    apply_background();
+}
+
+void main_window::apply_background()
+{
+    if (!is_dynamic_background_)
+    {
+        novel_view_->set_background(find_reading_background(settings_manager_->get_background_id()));
+        return;
+    }
+    constexpr int transition_duration_ms = 5000;
+    const qreal progress = qMin(static_cast<qreal>(transition_start_time_->elapsed()) / transition_duration_ms, 1.0);
+    reading_background background = reading_backgrounds().first();    // 动态背景都是浅色，沿用浅色背景的文字颜色
+    background.color = interpolate_color(current_color_, target_color_, progress);
+    novel_view_->set_background(background);
 }
 
 void main_window::populate_recent_files_menu()
@@ -548,6 +562,8 @@ void main_window::set_reading_actions_enabled(bool enabled)
 {
     toggle_list_action_->setEnabled(enabled);
     scroll_action_->setEnabled(enabled);
+    dynamic_background_action_->setEnabled(enabled);
+    switch_background_action_->setEnabled(enabled && !is_dynamic_background_);
     for (QAction* action : std::as_const(motion_actions_))
     {
         action->setEnabled(enabled);
