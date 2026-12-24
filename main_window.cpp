@@ -29,6 +29,7 @@
 
 static constexpr int kMinimumSidebarWidth = 160;
 static constexpr int kSwitchNoticeDuration = 1500;
+static const QString kApplicationTitle = QStringLiteral("TXT 小说阅读器");
 
 static QColor interpolate_color(const QColor& c1, const QColor& c2, qreal progress)
 {
@@ -48,7 +49,6 @@ main_window::main_window(app_state* app_state, settings_manager* settings_manage
     setup_connections();
     apply_reading_style();
     apply_theme();
-    setWindowTitle("TXT 小说阅读器");
     window_chrome::install(this);
     setMinimumSize(1100, 480);
     resize(1100, 768);
@@ -546,6 +546,7 @@ void main_window::apply_reading_style() { novel_view_->set_reading_style(setting
 void main_window::show_welcome_page()
 {
     pages_->setCurrentWidget(welcome_page_);
+    setWindowTitle(kApplicationTitle);
     scroll_action_->setChecked(false);
     set_reading_actions_enabled(false);
     set_status_message("", "");
@@ -617,11 +618,13 @@ void main_window::on_app_state_cleared()
     novel_view_->clear_content();
     search_input_->clear();
     scroll_action_->setChecked(false);
+    setWindowTitle(kApplicationTitle);    // 解析成功后才换成新书名
     show_reading_page();
 }
 
 void main_window::on_app_state_chapters_loaded()
 {
+    setWindowTitle(QFileInfo(app_state_->file_path()).completeBaseName());
     for (const auto& chapter : app_state_->chapters())
     {
         auto* item = new QListWidgetItem(chapter.title, chapter_list_);

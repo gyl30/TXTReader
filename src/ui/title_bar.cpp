@@ -15,6 +15,7 @@
 
 // 小于系统的拖放阈值，窗口几乎立即跟手；又能容忍双击时的轻微抖动。
 static constexpr int kDragDistance = 3;
+static constexpr int kMaximumTitleHint = 200;
 
 enum class window_glyph
 {
@@ -133,12 +134,32 @@ class window_button : public QToolButton
     window_glyph glyph_;
 };
 
+// 放不下时末尾显示省略号，书名再长也不会撑宽窗口。
+class title_label : public QLabel
+{
+   public:
+    [[nodiscard]] QSize minimumSizeHint() const override
+    {
+        const QSize hint = QLabel::minimumSizeHint();
+        return {qMin(hint.width(), kMaximumTitleHint), hint.height()};
+    }
+
+   protected:
+    void paintEvent(QPaintEvent* event) override
+    {
+        Q_UNUSED(event);
+        QPainter painter(this);
+        painter.setPen(palette().color(QPalette::WindowText));
+        painter.drawText(contentsRect(), static_cast<int>(alignment()) | Qt::TextSingleLine, fontMetrics().elidedText(text(), Qt::ElideRight, contentsRect().width()));
+    }
+};
+
 title_bar::title_bar(QWidget* window, title_bar_buttons buttons) : QWidget(window)
 {
     setObjectName("titleBar");
     setAttribute(Qt::WA_StyledBackground);
 
-    title_ = new QLabel();
+    title_ = new title_label();
     title_->setObjectName("windowTitle");
     QFont title_font = title_->font();
     title_font.setBold(true);

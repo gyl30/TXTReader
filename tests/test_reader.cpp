@@ -669,6 +669,24 @@ class test_reader : public QObject
         QVERIFY(!edge_accepts_mouse([&r] { show_warning(r.window, "提示", "内容"); }));
     }
 
+    void window_title_shows_book_name()
+    {
+        reader r;
+        const QString application_title = r.window->windowTitle();
+        const auto* label = r.window->findChild<QLabel*>("windowTitle");
+        const int width = r.window->minimumSizeHint().width();
+        r.open_and_wait(write_book("三体.第一部.txt", 3, 30));
+        QCOMPARE(r.window->windowTitle(), QString("三体.第一部"));
+        QCOMPARE(label->text(), QString("三体.第一部"));
+
+        r.open_and_wait(write_book(QString("长").repeated(80) + ".txt", 3, 30));
+        QCOMPARE(r.window->windowTitle(), QString("长").repeated(80));
+        QCOMPARE(r.window->minimumSizeHint().width(), width);
+
+        r.open(write_file("空.txt", ""));
+        QTRY_COMPARE(r.window->windowTitle(), application_title);
+    }
+
     void every_theme_reaches_dialogs()
     {
         for (const auto& theme : app_themes())
