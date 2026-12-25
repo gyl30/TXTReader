@@ -13,6 +13,9 @@ namespace parser
 
 QString default_chapter_regex();
 
+// 以前版本的默认规则。配置里存着它们时，应当换成现在的默认规则。
+bool is_former_default_chapter_regex(const QString& regex);
+
 // 正则有效时返回空字符串。
 QString chapter_regex_error(const QString& regex);
 

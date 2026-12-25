@@ -175,6 +175,85 @@ class test_text : public QObject
 
     void drops_repeated_title() { QCOMPARE(titles("第一章 开始\n\n第一章 开始\n正文\n"), QStringList({"第一章 开始"})); }
 
+    void finds_headings_glued_to_previous_paragraph()
+    {
+        const QString text = "第1章一枚玉佩\n正文\n躺在他的掌第2章意外认主\n正文\n　　第3章偷盗灵谷\n至少要救出父第4章种植！\n正文第5章收获\n正文\n";
+        QCOMPARE(titles(text), QStringList({"第1章一枚玉佩", "第2章意外认主", "第3章偷盗灵谷", "第4章种植！", "第5章收获"}));
+        const auto chapters = parser::parse_chapters(text, parser::default_chapter_regex());
+        QCOMPARE(chapters[1].offset, text.indexOf("第2章"));
+    }
+
+    void finds_glued_headings_with_chinese_numbers()
+    {
+        QCOMPARE(titles("第九十九章 甲\n正文第一百章 乙\n正文第一百零一章 丙\n正文第一百一十章 丁\n第一百一十一章 戊\n"),
+                 QStringList({"第九十九章 甲", "第一百章 乙", "第一百零一章 丙", "第一百一十章 丁", "第一百一十一章 戊"}));
+    }
+
+    void ignores_chapters_mentioned_in_text_data()
+    {
+        QTest::addColumn<QString>("mention");
+        QTest::newRow("earlier chapter") << "他想起了第1章\n";
+        QTest::newRow("far ahead") << "作者说要写到第900章\n";
+        QTest::newRow("already has its own line") << "请看第3章\n";
+        QTest::newRow("end of a sentence") << "他准备注解第5章。\n";
+        QTest::newRow("middle of a long line") << "他翻到第3章，" + QString("看了又看").repeated(10) + "\n";
+    }
+
+    void ignores_chapters_mentioned_in_text()
+    {
+        QFETCH(QString, mention);
+        const QString text = "第1章 甲\n" + body() + "第2章 乙\n" + body() + mention + "第3章 丙\n" + body() + "第4章 丁\n" + body() + mention;
+        QCOMPARE(titles(text), QStringList({"第1章 甲", "第2章 乙", "第3章 丙", "第4章 丁"}));
+    }
+
+    static QString body() { return kSentence.repeated(40); }
+
+    void headings_with_little_text_between_are_one_chapter_data()
+    {
+        QTest::addColumn<QString>("between");
+        QTest::newRow("note before heading") << "第二章到，求月票！\n（未完待续）\n第12章 丙\n";
+        QTest::newRow("note after heading") << "第12章 丙\n第三章完毕。\n";
+        QTest::newRow("repeated heading") << "第12章 丙\n" + kSentence.repeated(3) + "第12章丙\n";
+        QTest::newRow("several notes") << "第一章到。\n第二章到。\n第12章 丙\n第三章稍后。\n";
+    }
+
+    void headings_with_little_text_between_are_one_chapter()
+    {
+        QFETCH(QString, between);
+        const QString text = "第8章 子\n" + body() + "第9章 丑\n" + body() + "第10章 甲\n" + body() + "第11章 乙\n" + body() + between + body() + "第13章 丁\n" + body() + "第14章 戊\n" + body() + "第15章 己\n" +
+                             body();
+        QCOMPARE(titles(text), QStringList({"第8章 子", "第9章 丑", "第10章 甲", "第11章 乙", "第12章 丙", "第13章 丁", "第14章 戊", "第15章 己"}));
+        const auto chapters = parser::parse_chapters(text, parser::default_chapter_regex());
+        QCOMPARE(chapters[4].offset, text.indexOf("第12章"));
+    }
+
+    void table_of_contents_is_not_split_into_chapters()
+    {
+        const QString contents = "第1章 甲\n第2章 乙\n第3章 丙\n";
+        const QString text = "目录\n" + contents + "第1章 甲\n" + body() + "第2章 乙\n" + body() + "第3章 丙\n" + body();
+        QCOMPARE(titles(text), QStringList({"[前言]", "第1章 甲", "第2章 乙", "第3章 丙"}));
+        QCOMPARE(parser::parse_chapters(text, parser::default_chapter_regex())[1].offset, text.lastIndexOf("第1章"));
+    }
+
+    void book_of_short_chapters_is_not_merged()
+    {
+        QString text;
+        for (int i = 1; i <= 20; ++i)
+        {
+            text += QString("第%1章 笑话\n").arg(i) + kSentence;
+        }
+        QCOMPARE(titles(text).size(), 20);
+    }
+
+    void custom_regex_is_not_extended() { QCOMPARE(titles("第1章 甲\n正文第2章 乙\n正文\n第3章 丙\n", "^第[0-9]+章.*").size(), 2); }
+
+    void recognizes_other_heading_styles()
+    {
+        QCOMPARE(titles("楔子\n正文\n第一回 宴桃园豪杰三结义\n正文\n第二回：张翼德怒鞭督邮\n正文\n尾声\n正文\n番外二 婚后\n正文\n番外篇：归来\n"),
+                 QStringList({"楔子", "第一回 宴桃园豪杰三结义", "第二回：张翼德怒鞭督邮", "尾声", "番外二 婚后", "番外篇：归来"}));
+        QCOMPARE(titles("第一章 甲\n第一回合他就输了\n番外的故事以后再说\n尾声渐渐远去\n第二章 乙\n").size(), 2);
+    }
+
     void falls_back_to_single_chapter()
     {
         QCOMPARE(titles("没有章节的短文").size(), 1);
@@ -189,6 +268,14 @@ class test_text : public QObject
         QVERIFY(!parser::chapter_regex_error("").isEmpty());
         QVERIFY(parser::chapter_regex_error("^Chapter \\d+").isEmpty());
         QVERIFY(parser::chapter_regex_error(parser::default_chapter_regex()).isEmpty());
+    }
+
+    void former_default_rules_are_recognized()
+    {
+        QVERIFY(parser::is_former_default_chapter_regex(parser::legacy_default_chapter_regex()));
+        QVERIFY(parser::is_former_default_chapter_regex("^(?:[^\\r\\n]{0,30}[ \\t　卷部集篇】》\\])）:：·.、])?第[0-9０-９零〇一二两三四五六七八九十百千万]+章[^\\r\\n]*"));
+        QVERIFY(!parser::is_former_default_chapter_regex(parser::default_chapter_regex()));
+        QVERIFY(!parser::is_former_default_chapter_regex("^Chapter"));
     }
 
     void converts_legacy_progress()

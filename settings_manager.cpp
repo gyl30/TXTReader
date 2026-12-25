@@ -146,7 +146,7 @@ saved_progress settings_manager::load_progress(const QString& file_path) const
             }
         }
         // 新版本可能已经把全局正则改写成新的默认值，旧进度一定不是按它算的。
-        if (legacy.regex == txtreader::parser::default_chapter_regex())
+        if (legacy.regex == txtreader::parser::default_chapter_regex() || txtreader::parser::is_former_default_chapter_regex(legacy.regex))
         {
             legacy.regex = txtreader::parser::legacy_default_chapter_regex();
         }
@@ -234,7 +234,7 @@ void settings_manager::set_chapter_regex(const QString& regex)
 
 QString settings_manager::upgrade_regex(const QString& regex)
 {
-    if (regex.isEmpty() || regex == txtreader::parser::legacy_default_chapter_regex())
+    if (regex.isEmpty() || txtreader::parser::is_former_default_chapter_regex(regex))
     {
         return txtreader::parser::default_chapter_regex();
     }
