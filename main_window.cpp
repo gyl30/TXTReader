@@ -21,8 +21,10 @@
 #include "log.h"
 #include "main_window.h"
 #include "novel_view.h"
+#include "src/encoding/file_name_repair.h"
 #include "src/ui/current_theme.h"
 #include "src/ui/dialogs.h"
+#include "src/ui/plain_text.h"
 #include "src/ui/reading_status_bar.h"
 #include "src/ui/theme_icons.h"
 #include "src/ui/window_chrome.h"
@@ -532,8 +534,8 @@ void main_window::populate_recent_files_menu()
     {
         const QVariantMap file_info = file_variant.toMap();
         const QString file_path = file_info.value("filePath").toString();
-        QAction* action = recent_files_menu_->addAction(QFileInfo(file_path).fileName());
-        action->setToolTip(file_path);
+        QAction* action = recent_files_menu_->addAction(plain_menu_text(txtreader::encoding::repair_file_name(QFileInfo(file_path).fileName())));
+        action->setToolTip(plain_tool_tip(file_path));
         connect(action, &QAction::triggered, this, [this, file_info]() { emit open_recent_file_triggered(file_info); });
     }
     recent_files_menu_->addSeparator();
@@ -633,11 +635,11 @@ void main_window::on_app_state_cleared()
 
 void main_window::on_app_state_chapters_loaded()
 {
-    setWindowTitle(QFileInfo(app_state_->file_path()).completeBaseName());
+    setWindowTitle(txtreader::encoding::repair_file_name(QFileInfo(app_state_->file_path()).completeBaseName()));
     for (const auto& chapter : app_state_->chapters())
     {
         auto* item = new QListWidgetItem(chapter.title, chapter_list_);
-        item->setToolTip(chapter.title);
+        item->setToolTip(plain_tool_tip(chapter.title));
     }
 }
 

@@ -6,6 +6,9 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 
+#include "../encoding/file_name_repair.h"
+#include "plain_text.h"
+
 static constexpr int kContentWidth = 440;
 
 welcome_page::welcome_page(QWidget* parent) : QWidget(parent)
@@ -53,8 +56,8 @@ void welcome_page::set_recent_files(const QVariantList& recent_files)
     {
         const QVariantMap file_info = recent.toMap();
         const QString file_path = file_info.value("filePath").toString();
-        auto* item = new QListWidgetItem(QFileInfo(file_path).completeBaseName(), recent_list_);
-        item->setToolTip(file_path);
+        auto* item = new QListWidgetItem(txtreader::encoding::repair_file_name(QFileInfo(file_path).completeBaseName()), recent_list_);
+        item->setToolTip(plain_tool_tip(file_path));
         item->setData(Qt::UserRole, file_info);
     }
     recent_title_->setVisible(!recent_files.isEmpty());

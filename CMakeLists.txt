@@ -34,6 +34,7 @@ message(STATUS "Uchardet include path: ${UCHARDET_INCLUDE_DIR}")
 
 add_library(encoding_detector STATIC
     src/encoding/encoding_detector.cpp
+    src/encoding/file_name_repair.cpp
     src/encoding/text_loader.cpp
 )
 

@@ -2,6 +2,7 @@
 #include <QtTest>
 #include <boost/locale.hpp>
 
+#include "src/encoding/file_name_repair.h"
 #include "src/encoding/text_loader.h"
 #include "src/parser/chapter_parser.h"
 #include "src/parser/legacy_progress.h"
@@ -50,6 +51,60 @@ class test_text : public QObject
         const auto loaded = encoding::decode_text(prefix + encode(text, encoding.constData()));
         QCOMPARE(loaded.text, text);
         QCOMPARE(titles(loaded.text), QStringList({"第一章 開始", "第二章 繼續"}));
+    }
+
+    void repairs_misread_file_names_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QByteArray>("actual");
+        QTest::addColumn<QByteArray>("read_as");
+        const QString title = "《儒道至圣》（校对版全本）作者：永恒之火.txt";
+        QTest::newRow("gbk as latin-1") << title << QByteArray("GB18030") << QByteArray("ISO-8859-1");
+        QTest::newRow("gbk as cp437") << title << QByteArray("GB18030") << QByteArray("CP437");
+        QTest::newRow("gbk as cp850") << title << QByteArray("GB18030") << QByteArray("CP850");
+        QTest::newRow("utf-8 as latin-1") << title << QByteArray("UTF-8") << QByteArray("ISO-8859-1");
+        QTest::newRow("utf-8 as cp1252") << "《三体》全集.txt" << QByteArray("UTF-8") << QByteArray("CP1252");
+        QTest::newRow("utf-8 as cp437") << title << QByteArray("UTF-8") << QByteArray("CP437");
+        QTest::newRow("utf-8 as gbk") << "儒道至圣.txt" << QByteArray("UTF-8") << QByteArray("GB18030");
+        QTest::newRow("mixed ascii") << "三体 Vol.1 [全本].txt" << QByteArray("GB18030") << QByteArray("ISO-8859-1");
+        QTest::newRow("gbk only character") << "朱镕基传.txt" << QByteArray("GB18030") << QByteArray("ISO-8859-1");
+        QTest::newRow("traditional") << "倚天屠龍記.txt" << QByteArray("GB18030") << QByteArray("ISO-8859-1");
+    }
+
+    void repairs_misread_file_names()
+    {
+        QFETCH(QString, name);
+        QFETCH(QByteArray, actual);
+        QFETCH(QByteArray, read_as);
+        const QString misread =
+            QString::fromStdString(boost::locale::conv::to_utf<char>(encode(name, actual.constData()).toStdString(), read_as.toStdString()));
+        QVERIFY(misread != name);
+        QCOMPARE(encoding::repair_file_name(misread), name);
+    }
+
+    void keeps_normal_file_names_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::newRow("empty") << "";
+        QTest::newRow("ascii") << "The Three-Body Problem.txt";
+        QTest::newRow("chinese") << "三体.第一部.txt";
+        QTest::newRow("traditional chinese") << "倚天屠龍記.txt";
+        QTest::newRow("japanese") << "吾輩は猫である.txt";
+        QTest::newRow("korean") << "소나기.txt";
+        QTest::newRow("cyrillic") << "Война и мир.txt";
+        QTest::newRow("greek") << "Οδύσσεια.txt";
+        QTest::newRow("typographic punctuation") << "Alice’s “Adventures” – 1….txt";
+        QTest::newRow("accented") << "Pokémon à Noël.txt";
+        QTest::newRow("adjacent accents") << "La fille créée.txt";
+        QTest::newRow("invalid gb18030") << QString::fromLatin1("\xC8\xE5\xB5\xC0\xFF.txt");
+        QTest::newRow("truncated") << QString::fromLatin1("\xC8\xE5\xB5\xC0\xD6");
+        QTest::newRow("misread mixed with chinese") << "三体" + QString::fromLatin1("\xC8\xE5\xB5\xC0");
+    }
+
+    void keeps_normal_file_names()
+    {
+        QFETCH(QString, name);
+        QCOMPARE(encoding::repair_file_name(name), name);
     }
 
     void skips_damaged_bytes_data()

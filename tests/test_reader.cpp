@@ -11,6 +11,7 @@
 #include <QLayout>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QScrollBar>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -904,6 +905,52 @@ class test_reader : public QObject
         QCOMPARE(recent->item(0)->text(), QString("welcome"));
         QTest::mouseClick(recent->viewport(), Qt::LeftButton, {}, recent->visualItemRect(recent->item(0)).center());
         QTRY_COMPARE(r.list->count(), 3);
+    }
+
+    void misread_file_name_is_repaired_for_display_only()
+    {
+        const QString path = write_book(QString::fromLatin1("\xA1\xB6\xC8\xE5\xB5\xC0\xD6\xC1\xCA\xA5\xA1\xB7.txt"), 3, 5);
+        {
+            reader r;
+            r.open_and_wait(path);
+            QCOMPARE(r.window->windowTitle(), QString("《儒道至圣》"));
+            QStringList menu_texts;
+            for (QMenu* menu : r.window->findChildren<QMenu*>())
+            {
+                emit menu->aboutToShow();
+                for (const QAction* action : menu->actions())
+                {
+                    menu_texts.append(action->text());
+                }
+            }
+            QVERIFY(menu_texts.contains("《儒道至圣》.txt"));
+        }
+        reader r;
+        auto* recent = r.window->findChild<QListWidget*>("welcomeRecentList");
+        QCOMPARE(recent->item(0)->text(), QString("《儒道至圣》"));
+        QCOMPARE(recent->item(0)->toolTip(), path);
+        QTest::mouseClick(recent->viewport(), Qt::LeftButton, {}, recent->visualItemRect(recent->item(0)).center());
+        QTRY_COMPARE(r.list->count(), 3);
+    }
+
+    void names_are_not_interpreted_as_markup()
+    {
+        const QString path = write_file("A&B <b>x<i>.txt", "第一章 <b>重</b>生\n正文\n第二章 归来\n正文\n");
+        reader r;
+        r.open_and_wait(path);
+        QCOMPARE(r.window->findChild<QLabel*>("windowTitle")->textFormat(), Qt::PlainText);
+        QVERIFY(r.list->item(0)->toolTip().contains("&lt;b&gt;"));
+        QCOMPARE(r.list->item(1)->toolTip(), QString("第二章 归来"));
+        QStringList menu_texts;
+        for (QMenu* menu : r.window->findChildren<QMenu*>())
+        {
+            emit menu->aboutToShow();
+            for (const QAction* action : menu->actions())
+            {
+                menu_texts.append(action->text());
+            }
+        }
+        QVERIFY(menu_texts.contains("A&&B <b>x<i>.txt"));
     }
 
     void failed_open_returns_to_welcome_page()
