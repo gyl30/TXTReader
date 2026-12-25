@@ -114,7 +114,6 @@ void app_controller::load_new_file(const QString& file_path, const QString& rege
     main_window_->set_status_message("正在解析章节...", "");
 
     settings_manager_->set_chapter_regex(usable_regex);
-    settings_manager_->update_recent_files(file_path);
 
     QMetaObject::invokeMethod(novel_manager_,
                               [manager = novel_manager_, id = load_request_id_, file_path, usable_regex, progress]()
@@ -144,6 +143,7 @@ void app_controller::on_file_loaded(quint64 request_id, const novel_load_result&
     const qsizetype saved_offset = settings_manager_->load_content_progress(result.content_id).value_or(result.start_offset);
     const qsizetype start_offset = std::clamp<qsizetype>(saved_offset, 0, result.text_length);
 
+    settings_manager_->update_recent_files(app_state_->file_path(), result.content_id);
     app_state_->set_content_id(result.content_id);
     app_state_->set_chapters(result.chapters, result.text_length);
     main_window_->show_transient_status_message(QString("找到 %1 个章节").arg(result.chapters.size()), 3000);

@@ -23,7 +23,8 @@ class settings_manager : public QObject
     saved_progress load_progress(const QString& file_path) const;
     std::optional<qsizetype> load_content_progress(const QString& content_id) const;
 
-    void update_recent_files(const QString& file_path);
+    // 把书移到列表最前，并去掉同一内容、但文件已不存在的旧记录。
+    void update_recent_files(const QString& file_path, const QString& content_id);
     QVariantList get_recent_files() const;
     void remove_recent_file(const QString& file_path);
     void clear_recent_files();

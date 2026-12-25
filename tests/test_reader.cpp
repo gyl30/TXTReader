@@ -217,6 +217,67 @@ class test_reader : public QObject
         QCOMPARE(reopened_position(old_path), left_again);
     }
 
+    static QStringList recent_paths()
+    {
+        QStringList paths;
+        for (const QVariant& recent : settings_manager().get_recent_files())
+        {
+            paths.append(recent.toMap().value("filePath").toString());
+        }
+        return paths;
+    }
+
+    void renamed_book_replaces_its_missing_recent_record()
+    {
+        const QString other = write_book("recent-other.txt", 3, 5);
+        const QString old_path = write_book("recent-old.txt", 4, 5);
+        const QString new_path = dir_.filePath("recent-new.txt");
+        reader r;
+        r.open_and_wait(other);
+        r.open_and_wait(old_path);
+        QCOMPARE(recent_paths(), QStringList({old_path, other}));
+        QVERIFY(QFile::rename(old_path, new_path));
+        r.open_and_wait(new_path);
+        QCOMPARE(recent_paths(), QStringList({new_path, other}));
+    }
+
+    void recent_record_is_kept_when_file_exists_or_book_differs()
+    {
+        const QString first = write_book("copy-1.txt", 4, 5);
+        const QString second = write_book("copy-2.txt", 4, 5);
+        const QString missing = write_book("recent-missing.txt", 5, 5);
+        reader r;
+        r.open_and_wait(missing);
+        r.open_and_wait(first);
+        QVERIFY(QFile::remove(missing));
+        r.open_and_wait(second);
+        QCOMPARE(recent_paths(), QStringList({second, first, missing}));
+    }
+
+    void full_recent_list_keeps_other_books_after_rename()
+    {
+        reader r;
+        QStringList expected;
+        for (int i = 1; i <= 10; ++i)
+        {
+            expected.prepend(write_book(QString("full-%1.txt").arg(i), i, 5));
+            r.open_and_wait(expected.first());
+        }
+        const QString renamed = dir_.filePath("full-renamed.txt");
+        QVERIFY(QFile::rename(expected.first(), renamed));
+        r.open_and_wait(renamed);
+        expected.first() = renamed;
+        QCOMPARE(recent_paths(), expected);
+    }
+
+    void failed_open_is_not_added_to_recent_files()
+    {
+        reader r;
+        r.open(write_file("recent-empty.txt", {}));
+        r.settle();
+        QVERIFY(recent_paths().isEmpty());
+    }
+
     void keeps_progress_after_encoding_conversion()
     {
         const QString path = write_book("utf8.txt", 40, 60);

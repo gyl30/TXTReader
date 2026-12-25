@@ -1,4 +1,5 @@
 #include "settings_manager.h"
+#include <algorithm>
 #include <QSettings>
 #include <QFontDatabase>
 #include <QFileInfo>
@@ -161,28 +162,22 @@ std::optional<qsizetype> settings_manager::load_content_progress(const QString& 
     return text_offset.isValid() ? std::optional<qsizetype>(text_offset.toLongLong()) : std::nullopt;
 }
 
-void settings_manager::update_recent_files(const QString& file_path)
+void settings_manager::update_recent_files(const QString& file_path, const QString& content_id)
 {
     QSettings settings(kSelfName, kSelfName);
     QVariantList recent_files = settings.value(kRecentFiles).toList();
-    int existing_index = -1;
-    for (int i = 0; i < recent_files.size(); ++i)
+    const auto is_superseded = [&](const QVariant& recent)
     {
-        if (recent_files[i].toMap().value("filePath").toString() == file_path)
-        {
-            existing_index = i;
-            break;
-        }
-    }
-
-    if (existing_index != -1)
-    {
-        recent_files.removeAt(existing_index);
-    }
+        const QVariantMap file_info = recent.toMap();
+        const QString recent_path = file_info.value("filePath").toString();
+        return recent_path == file_path || (file_info.value("contentId").toString() == content_id && !QFileInfo::exists(recent_path));
+    };
+    recent_files.erase(std::remove_if(recent_files.begin(), recent_files.end(), is_superseded), recent_files.end());
 
     QVariantMap file_info;
     file_info["filePath"] = file_path;
     file_info["regex"] = get_chapter_regex();
+    file_info["contentId"] = content_id;
 
     recent_files.prepend(file_info);
 
