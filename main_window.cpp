@@ -48,7 +48,6 @@ main_window::main_window(app_state* app_state, settings_manager* settings_manage
     setAcceptDrops(true);
     setup_ui();
     setup_timers();
-    setup_color_schemes();
     setup_connections();
     apply_reading_style();
     apply_theme();
@@ -425,35 +424,9 @@ void main_window::on_auto_scroll_toggled(bool enabled)
     }
 }
 
-void main_window::setup_color_schemes()
-{
-    color_schemes_.append(QColor("#E0E6F8"));
-    color_schemes_.append(QColor("#D7EEF9"));
-    color_schemes_.append(QColor("#D7F9E9"));
-    color_schemes_.append(QColor("#E3F8F1"));
-    color_schemes_.append(QColor("#F8F0D5"));
-    color_schemes_.append(QColor("#F7F3E9"));
-    color_schemes_.append(QColor("#F9DED7"));
-    color_schemes_.append(QColor("#F8E5E0"));
-    color_schemes_.append(QColor("#E2E8F0"));
-    color_schemes_.append(QColor("#EBE8F9"));
-    color_schemes_.append(QColor("#F5F5DC"));
-    if (!color_schemes_.isEmpty())
-    {
-        current_color_ = color_schemes_.first();
-        target_color_ = color_schemes_.first();
-    }
-}
-
 void main_window::change_to_next_color_scheme()
 {
-    if (color_schemes_.size() < 2)
-    {
-        return;
-    }
-    current_color_ = target_color_;
-    scheme_index_ = (scheme_index_ + 1) % static_cast<int>(color_schemes_.size());
-    target_color_ = color_schemes_[scheme_index_];
+    ++scheme_index_;
     transition_start_time_->restart();
 }
 
@@ -464,7 +437,7 @@ void main_window::on_dynamic_background_toggled(bool enabled)
     switch_background_action_->setEnabled(!enabled);
     if (enabled)
     {
-        change_to_next_color_scheme();
+        transition_start_time_->restart();
         background_animation_timer_->start(1200);
         color_change_timer_->start(5000);
     }
@@ -510,15 +483,18 @@ void main_window::apply_theme()
 
 void main_window::apply_background()
 {
+    const reading_background selected = find_reading_background(settings_manager_->get_background_id());
     if (!is_dynamic_background_)
     {
-        novel_view_->set_background(find_reading_background(settings_manager_->get_background_id()));
+        novel_view_->set_background(selected);
         return;
     }
     constexpr int transition_duration_ms = 5000;
     const qreal progress = qMin(static_cast<qreal>(transition_start_time_->elapsed()) / transition_duration_ms, 1.0);
-    reading_background background = reading_backgrounds().first();    // 动态背景都是浅色，沿用浅色背景的文字颜色
-    background.color = interpolate_color(current_color_, target_color_, progress);
+    const bool dark = selected.is_dark();
+    const QList<QColor>& colors = dynamic_background_colors(dark);
+    reading_background background = find_reading_background(dark ? "charcoal" : "cream");    // 只沿用文字颜色
+    background.color = interpolate_color(colors[scheme_index_ % colors.size()], colors[(scheme_index_ + 1) % colors.size()], progress);
     novel_view_->set_background(background);
 }
 

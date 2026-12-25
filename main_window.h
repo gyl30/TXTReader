@@ -105,7 +105,6 @@ class main_window : public QMainWindow
     void setup_status_bar();
     void setup_timers();
     void setup_connections();
-    void setup_color_schemes();
     QAction* add_window_action(const QString& text, const QKeySequence& shortcut);
     void add_step_action(const QString& text, const std::function<void()>& step);
     void change_font_size(qreal delta);
@@ -122,10 +121,7 @@ class main_window : public QMainWindow
     app_state* app_state_;
     settings_manager* settings_manager_;
 
-    QList<QColor> color_schemes_;
-    int scheme_index_ = 0;
-    QColor current_color_;
-    QColor target_color_;
+    qsizetype scheme_index_ = 0;    // 动态背景正从这个颜色渐变到下一个
     QElapsedTimer* transition_start_time_;
     QTimer* color_change_timer_;
     QTimer* background_animation_timer_;

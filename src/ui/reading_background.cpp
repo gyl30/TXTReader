@@ -38,3 +38,15 @@ const reading_background& find_reading_background(const QString& id)
         std::find_if(backgrounds.begin(), backgrounds.end(), [&id](const reading_background& background) { return background.id == id; });
     return it == backgrounds.end() ? backgrounds.first() : *it;
 }
+
+bool reading_background::is_dark() const { return color.lightnessF() < 0.5; }
+
+const QList<QColor>& dynamic_background_colors(bool dark)
+{
+    static const QList<QColor> light_colors = {
+        "#E0E6F8", "#D7EEF9", "#D7F9E9", "#E3F8F1", "#F8F0D5", "#F7F3E9", "#F9DED7", "#F8E5E0", "#E2E8F0", "#EBE8F9", "#F5F5DC"};
+    // 与浅色一一对应的深色，亮度接近炭黑
+    static const QList<QColor> dark_colors = {
+        "#1C2236", "#182834", "#182C22", "#1A2B29", "#2C2616", "#28241A", "#321E1A", "#2D211E", "#1F252D", "#242034", "#28281A"};
+    return dark ? dark_colors : light_colors;
+}

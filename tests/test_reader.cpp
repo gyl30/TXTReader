@@ -1146,9 +1146,44 @@ class test_reader : public QObject
         const QColor chrome = pixel(tool_bar, {3, 10});
         r.click_action("开启动态背景");
         QCOMPARE(pixel(tool_bar, {3, 10}), chrome);
-        QVERIFY(pixel(r.view->viewport(), {4, 4}).lightnessF() > 0.8);
+        QVERIFY(pixel(r.view->viewport(), {4, 4}).lightnessF() < 0.2);
+        QVERIFY(pixel(r.view->viewport(), {4, 4}) != find_reading_background("charcoal").color);
         r.click_action("关闭动态背景");
         QCOMPARE(pixel(r.view->viewport(), {4, 4}), find_reading_background("charcoal").color);
+    }
+
+    void dynamic_background_follows_brightness_of_selected_background()
+    {
+        // 亮色主题也可以选深色背景
+        QSettings("TXTReader", "TXTReader").setValue("background/light", "ink");
+        reader r;
+        r.open_and_wait(write_book("dynamic-ink.txt", 3, 60));
+        const auto lightness = [&r] { return r.view->viewport()->grab().toImage().pixelColor(4, 4).lightnessF(); };
+        r.click_action("开启动态背景");
+        QVERIFY(lightness() < 0.2);
+        r.click_action("切换主题");    // 暗色主题
+        QVERIFY(lightness() < 0.2);
+        r.click_action("切换主题");    // XP，默认浅色背景
+        QVERIFY(lightness() > 0.8);
+    }
+
+    void dynamic_background_keeps_text_readable()
+    {
+        const auto luminance = [](const QColor& color)
+        {
+            const auto channel = [](qreal value) { return value <= 0.03928 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4); };
+            return (0.2126 * channel(color.redF())) + (0.7152 * channel(color.greenF())) + (0.0722 * channel(color.blueF()));
+        };
+        for (const bool dark : {false, true})
+        {
+            const qreal text = luminance(find_reading_background(dark ? "charcoal" : "cream").text);
+            for (const QColor& color : dynamic_background_colors(dark))
+            {
+                const qreal background = luminance(color);
+                const qreal contrast = (std::max(text, background) + 0.05) / (std::min(text, background) + 0.05);
+                QVERIFY2(contrast >= 7.0, qPrintable(color.name()));
+            }
+        }
     }
 
     void legacy_theme_is_split_into_theme_and_background_data()
