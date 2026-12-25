@@ -15,7 +15,6 @@ static const QString kIndent = QStringLiteral("　　");
 static constexpr int kRetainedViewports = 5;
 
 static constexpr qreal kMinimumMargin = 32.0;
-static constexpr qreal kHeadingScale = 1.25;
 static constexpr float kMatchTintOpacity = 0.28F;
 // 自定义正则可能匹配到一整段正文，过长的首行不按标题排版。
 static constexpr qsizetype kMaxHeadingLength = 60;
@@ -519,15 +518,12 @@ void novel_view::layout_chapter(chapter_layout& chapter, const QString& content,
 void novel_view::layout_paragraphs(chapter_layout& chapter) const
 {
     const QFont& font = style_.font;
-    QFont heading_font = font;
-    heading_font.setPointSizeF(font.pointSizeF() * kHeadingScale);
-    heading_font.setBold(true);
     const qreal paragraph_spacing = font.pointSizeF();
 
     chapter.height = chapter.paragraphs.isEmpty() ? 0 : QFontMetricsF(font).height();
     for (auto& para : chapter.paragraphs)
     {
-        para.text_layout->setFont(para.is_heading ? heading_font : font);
+        para.text_layout->setFont(font);
         para.text_layout->beginLayout();
         para.height = 0;
         while (true)
