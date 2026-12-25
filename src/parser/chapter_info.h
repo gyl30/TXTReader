@@ -30,6 +30,13 @@ inline bool operator==(const ChapterPosition& lhs, const ChapterPosition& rhs)
     return lhs.chapter_index == rhs.chapter_index && lhs.offset == rhs.offset;
 }
 
+// 排版后的一行文字。
+struct TextLine
+{
+    ChapterPosition start;
+    qsizetype length = 0;
+};
+
 ChapterPosition locate(const QList<ChapterInfo>& chapters, qsizetype text_offset);
 
 }    // namespace parser

@@ -10,6 +10,7 @@
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
+#include <QListView>
 #include <QListWidget>
 #include <QMenu>
 #include <QScrollBar>
@@ -1081,6 +1082,179 @@ class test_reader : public QObject
             }
         }
         QVERIFY(menu_texts.contains("A&&B <b>x<i>.txt"));
+    }
+
+    static QListView* sidebar_list(const reader& r, const char* name) { return r.window->findChild<QListView*>(name); }
+
+    static void click_row(QListView* list, int row)
+    {
+        const QModelIndex index = list->model()->index(row, 0);
+        list->scrollTo(index);
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualRect(index).center());
+    }
+
+    void bookmark_can_be_added_visited_and_removed()
+    {
+        const QString path = write_book("bookmark.txt", 40, 60);
+        txtreader::parser::ChapterPosition marked;
+        {
+            reader r;
+            r.open_and_wait(path);
+            r.window->activateWindow();
+            auto* bookmarks = sidebar_list(r, "bookmarkList");
+            emit r.window->chapter_selected(20);
+            r.settle();
+            r.view->scroll_by_lines(7);
+            marked = r.window->reading_position();
+            QTest::keyClick(r.window, Qt::Key_M);
+            QCOMPARE(bookmarks->model()->rowCount(), 1);
+            QVERIFY(bookmarks->model()->index(0, 0).data().toString().startsWith("第21章 标题21\n"));
+            emit r.window->chapter_selected(5);
+            r.settle();
+            QTest::keyClick(r.window, Qt::Key_M);
+            QCOMPARE(bookmarks->model()->rowCount(), 2);
+            QVERIFY(bookmarks->model()->index(0, 0).data().toString().startsWith("第6章"));    // 按书中顺序
+            QTest::keyClick(r.window, Qt::Key_M);                                                // 同一位置再按一次是删除
+            QCOMPARE(bookmarks->model()->rowCount(), 1);
+        }
+        const QString renamed = dir_.filePath("bookmark-renamed.txt");
+        QVERIFY(QFile::rename(path, renamed));
+        {
+            reader r;
+            r.open_and_wait(renamed);
+            r.window->activateWindow();
+            auto* bookmarks = sidebar_list(r, "bookmarkList");
+            QCOMPARE(bookmarks->model()->rowCount(), 1);
+            emit r.window->book_start_triggered();
+            r.settle();
+            QVERIFY(!bookmarks->isVisible());
+            QTest::keyClick(r.window, Qt::Key_Apostrophe);
+            QVERIFY(bookmarks->isVisible());
+            click_row(bookmarks, 0);
+            QTRY_COMPARE(r.window->reading_position(), marked);
+            bookmarks->setFocus();
+            QTest::keyClick(bookmarks, Qt::Key_Delete);
+            QCOMPARE(bookmarks->model()->rowCount(), 0);
+        }
+        reader r;
+        r.open_and_wait(renamed);
+        QCOMPARE(sidebar_list(r, "bookmarkList")->model()->rowCount(), 0);
+    }
+
+    // 在正文的 point 处点右键，返回菜单文字，并点击其中一项。
+    static QStringList use_reading_menu(const reader& r, const QPoint& point, const QString& choice)
+    {
+        QStringList texts;
+        QTimer::singleShot(0,
+                           [&]
+                           {
+                               auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                               QVERIFY(menu != nullptr);
+                               QAction* chosen = nullptr;
+                               for (QAction* action : menu->actions())
+                               {
+                                   texts.append(action->text());
+                                   chosen = action->text() == choice ? action : chosen;
+                               }
+                               menu->close();
+                               if (chosen != nullptr)
+                               {
+                                   chosen->trigger();
+                               }
+                           });
+        QContextMenuEvent event(QContextMenuEvent::Mouse, point, r.view->viewport()->mapToGlobal(point));
+        QApplication::sendEvent(r.view->viewport(), &event);
+        return texts;
+    }
+
+    void context_menu_bookmarks_clicked_line()
+    {
+        reader r;
+        r.open_and_wait(write_book("menu.txt", 10, 60));
+        r.view->scroll_by_lines(4);
+        auto* bookmarks = sidebar_list(r, "bookmarkList");
+        const QPoint middle(200, r.view->viewport()->height() / 2);
+        const auto top = r.window->reading_position();
+        QVERIFY(use_reading_menu(r, middle, "添加书签").contains("复制"));
+        QCOMPARE(bookmarks->model()->rowCount(), 1);
+        QCOMPARE(r.window->reading_position(), top);    // 不滚动
+        emit r.window->bookmark_selected(0);
+        r.settle();
+        QVERIFY(r.window->reading_position().offset > top.offset);    // 是点击的那一行，不是屏幕顶部
+
+        emit r.window->book_start_triggered();
+        r.settle();
+        r.view->scroll_by_lines(4);
+        r.click_action("字体-");    // 重新折行后仍能认出
+        emit r.window->bookmark_selected(0);
+        r.settle();
+        QVERIFY(use_reading_menu(r, QPoint(200, 5), "删除书签").contains("删除书签"));
+        QCOMPARE(bookmarks->model()->rowCount(), 0);
+        QVERIFY(!bookmarks->isVisible());
+        use_reading_menu(r, middle, "书签列表");
+        QVERIFY(bookmarks->isVisible());
+    }
+
+    void bookmarks_survive_appended_chapters_and_stay_with_their_book()
+    {
+        const QString path = write_book("bookmark-serial.txt", 10, 60);
+        reader r;
+        r.open_and_wait(path);
+        r.window->activateWindow();
+        QTest::keyClick(r.window, Qt::Key_M);
+        auto* bookmarks = sidebar_list(r, "bookmarkList");
+        QCOMPARE(bookmarks->model()->rowCount(), 1);
+        r.open_and_wait(write_book("bookmark-other.txt", 12, 60));
+        QCOMPARE(bookmarks->model()->rowCount(), 0);
+        r.open_and_wait(write_book("bookmark-serial.txt", 15, 60));
+        QCOMPARE(bookmarks->model()->rowCount(), 1);
+    }
+
+    void typing_in_search_box_does_not_add_bookmark()
+    {
+        reader r;
+        r.open_and_wait(write_book("bookmark-type.txt", 3, 60));
+        r.window->activateWindow();
+        r.search_input->setFocus();
+        QTest::keyClicks(r.search_input, "m'");
+        QCOMPARE(r.search_input->text(), QString("m'"));
+        QCOMPARE(sidebar_list(r, "bookmarkList")->model()->rowCount(), 0);
+    }
+
+    void search_results_are_listed_and_clickable()
+    {
+        reader r;
+        r.open_and_wait(write_book("results.txt", 40, 30, "暗号%1在此"));
+        auto* results = sidebar_list(r, "searchResultList");
+        QVERIFY(!results->isVisible());
+        r.search("暗号");
+        QVERIFY(results->isVisible());
+        QCOMPARE(results->model()->rowCount(), 40);
+        QCOMPARE(results->currentIndex().row(), 0);
+        QCOMPARE(results->model()->index(24, 0).data().toString(), QString("暗号25在此"));
+        QVERIFY(results->model()->index(24, 0).data(Qt::ToolTipRole).toString().contains("第25章"));
+
+        click_row(results, 24);
+        r.settle();
+        QCOMPARE(r.window->findChild<QLabel*>("statusSearch")->text(), QString("25 / 40"));
+        QVERIFY(r.view->is_chapter_displayed(24));
+        r.click_action("下一个");
+        r.settle();
+        QCOMPARE(results->currentIndex().row(), 25);
+
+        r.search_input->clear();
+        QCOMPARE(results->model()->rowCount(), 0);
+        QVERIFY(r.list->isVisible());    // 回到目录
+    }
+
+    void hidden_sidebar_stays_hidden_while_searching()
+    {
+        reader r;
+        r.open_and_wait(write_book("hidden-sidebar.txt", 5, 30));
+        r.click_action("目录");
+        QVERIFY(!r.list->isVisible());
+        r.search("竹林");
+        QVERIFY(!sidebar_list(r, "searchResultList")->isVisible());
     }
 
     void failed_open_returns_to_welcome_page()

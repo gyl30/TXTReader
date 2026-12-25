@@ -18,9 +18,12 @@ class app_state : public QObject
     const QString& content_id() const;
     const QList<txtreader::parser::ChapterInfo>& chapters() const;
     int total_chapters() const;
+    const QString& text() const;
     qsizetype text_length() const;
     qsizetype to_text_offset(const txtreader::parser::ChapterPosition& position) const;
     int current_chapter_index() const;
+    const QList<qsizetype>& bookmarks() const;    // 文本偏移，从小到大
+    int find_bookmark(const txtreader::parser::TextLine& line) const;    // 这一行里的书签，没有时返回 -1
 
     const QString& search_keyword() const;
     const QList<txtreader::parser::ChapterPosition>& search_results() const;
@@ -31,8 +34,9 @@ class app_state : public QObject
     void clear();
     void set_file_path(const QString& file_path);
     void set_content_id(const QString& content_id);
-    void set_chapters(const QList<txtreader::parser::ChapterInfo>& chapters, qsizetype text_length);
+    void set_chapters(const QList<txtreader::parser::ChapterInfo>& chapters, const QString& text);
     void set_current_chapter_index(int index);
+    void set_bookmarks(const QList<qsizetype>& bookmarks);
 
     void set_search_results(const QString& keyword, const QList<txtreader::parser::ChapterPosition>& results);
     void clear_search_results();
@@ -42,14 +46,17 @@ class app_state : public QObject
     void cleared();
     void chapters_loaded();
     void current_chapter_index_changed(int index);
+    void bookmarks_changed();
     void search_results_changed();
+    void current_search_result_changed(int index);
 
    private:
     QString file_path_;
     QString content_id_;
     QList<txtreader::parser::ChapterInfo> chapters_;
-    qsizetype text_length_ = 0;
+    QString text_;    // 与 novel_manager 共享同一份数据，只读
     int current_chapter_index_ = -1;
+    QList<qsizetype> bookmarks_;
 
     QString search_keyword_;
     QList<txtreader::parser::ChapterPosition> search_results_;

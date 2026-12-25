@@ -8,6 +8,7 @@
 #include "novel_view.h"
 
 using txtreader::parser::ChapterPosition;
+using txtreader::parser::TextLine;
 
 static const QString kIndent = QStringLiteral("　　");
 
@@ -188,40 +189,46 @@ int novel_view::first_displayed_chapter_index() const { return chapter_layouts_.
 
 int novel_view::last_displayed_chapter_index() const { return chapter_layouts_.isEmpty() ? -1 : chapter_layouts_.last().chapter_index; }
 
-ChapterPosition novel_view::reading_position() const
+ChapterPosition novel_view::reading_position() const { return top_line().start; }
+
+TextLine novel_view::top_line() const { return line_at(verticalScrollBar()->value()); }
+
+// y 所在的那一行；落在行间空白处时取上面最近的一行。
+TextLine novel_view::line_at(qreal y) const
 {
     if (chapter_layouts_.isEmpty())
     {
         return {};
     }
 
-    const qreal top = verticalScrollBar()->value();
     const auto chapter = std::find_if(chapter_layouts_.rbegin(),
                                       chapter_layouts_.rend(),
-                                      [top](const chapter_layout& layout) { return layout.y <= top && !layout.paragraphs.isEmpty(); });
+                                      [y](const chapter_layout& layout) { return layout.y <= y && !layout.paragraphs.isEmpty(); });
     if (chapter == chapter_layouts_.rend())
     {
-        return {chapter_layouts_.first().chapter_index, 0};
+        return {{chapter_layouts_.first().chapter_index, 0}, 0};
     }
 
-    const auto para = std::find_if(
-        chapter->paragraphs.rbegin(), chapter->paragraphs.rend(), [&](const paragraph_layout& layout) { return chapter->y + layout.y <= top; });
-    if (para == chapter->paragraphs.rend())
-    {
-        return {chapter->chapter_index, 0};
-    }
+    // 章节标题上方的留白算在标题那一行
+    const auto below = std::find_if(
+        chapter->paragraphs.begin(), chapter->paragraphs.end(), [&](const paragraph_layout& layout) { return chapter->y + layout.y > y; });
+    const paragraph_layout& para = below == chapter->paragraphs.begin() ? *below : *std::prev(below);
 
-    int char_index = 0;
-    for (int i = 0; i < para->text_layout->lineCount(); ++i)
+    int start = 0;
+    int length = 0;
+    for (int i = 0; i < para.text_layout->lineCount(); ++i)
     {
-        const QTextLine line = para->text_layout->lineAt(i);
-        if (chapter->y + para->y + line.y() > top)
+        const QTextLine line = para.text_layout->lineAt(i);
+        if (i > 0 && chapter->y + para.y + line.y() > y)
         {
             break;
         }
-        char_index = line.textStart();
+        start = line.textStart();
+        length = line.textLength();
     }
-    return {chapter->chapter_index, para->source_offset + std::max(0, char_index - para->indent_length)};
+    const int first = std::max(0, start - para.indent_length);
+    const bool above_heading = below == chapter->paragraphs.begin();
+    return {{chapter->chapter_index, above_heading ? 0 : para.source_offset + first}, start + length - para.indent_length - first};
 }
 
 qreal novel_view::line_top(const ChapterPosition& position) const
@@ -427,11 +434,13 @@ void novel_view::mouseReleaseEvent(QMouseEvent* event)
 
 void novel_view::contextMenuEvent(QContextMenuEvent* event)
 {
-    QMenu menu(this);
-    QAction* copy = menu.addAction("复制", this, &novel_view::copy_selection);
-    copy->setEnabled(!selected_text().isEmpty());
-    menu.exec(event->globalPos());
+    if (!chapter_layouts_.isEmpty())
+    {
+        emit context_menu_requested(event->globalPos(), line_at(verticalScrollBar()->value() + event->pos().y()));
+    }
 }
+
+bool novel_view::has_selected_text() const { return !selected_text().isEmpty(); }
 
 void novel_view::copy_selection()
 {

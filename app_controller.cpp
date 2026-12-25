@@ -9,6 +9,8 @@
 #include "src/parser/chapter_parser.h"
 #include "src/ui/dialogs.h"
 
+static constexpr int kBookmarkNoticeDuration = 1500;
+
 app_controller::app_controller(QObject* parent) : QObject(parent)
 {
     app_state_ = new app_state(this);
@@ -52,6 +54,12 @@ void app_controller::setup_connections()
     connect(main_window_, &main_window::search_triggered, this, &app_controller::on_search_triggered);
     connect(main_window_, &main_window::find_next_result_triggered, this, &app_controller::on_find_next_result_triggered);
     connect(main_window_, &main_window::find_previous_result_triggered, this, &app_controller::on_find_previous_result_triggered);
+
+    connect(main_window_, &main_window::search_result_selected, this, &app_controller::navigate_to_search_result);
+
+    connect(main_window_, &main_window::bookmark_toggled, this, &app_controller::on_bookmark_toggled);
+    connect(main_window_, &main_window::bookmark_removal_requested, this, &app_controller::remove_bookmark);
+    connect(main_window_, &main_window::bookmark_selected, this, [this](int index) { go_to_text_offset(app_state_->bookmarks()[index]); });
 
     connect(novel_manager_, &novel_manager::file_loaded, this, &app_controller::on_file_loaded);
     connect(novel_manager_, &novel_manager::chapter_ready, this, &app_controller::on_chapter_ready);
@@ -141,11 +149,12 @@ void app_controller::on_file_loaded(quint64 request_id, const novel_load_result&
 
     // 两份进度同时写入，但路径那份可能停在改名之前，所以内容那份优先。
     const qsizetype saved_offset = settings_manager_->load_content_progress(result.content_id).value_or(result.start_offset);
-    const qsizetype start_offset = std::clamp<qsizetype>(saved_offset, 0, result.text_length);
+    const qsizetype start_offset = std::clamp<qsizetype>(saved_offset, 0, result.text.size());
 
     settings_manager_->update_recent_files(app_state_->file_path(), result.content_id);
     app_state_->set_content_id(result.content_id);
-    app_state_->set_chapters(result.chapters, result.text_length);
+    app_state_->set_chapters(result.chapters, result.text);
+    app_state_->set_bookmarks(settings_manager_->load_bookmarks(app_state_->file_path(), result.content_id));
     main_window_->show_transient_status_message(QString("找到 %1 个章节").arg(result.chapters.size()), 3000);
     settings_manager_->save_progress(app_state_->file_path(), result.content_id, start_offset);
     open_position({txtreader::parser::locate(result.chapters, start_offset), scroll_alignment::top});
@@ -355,6 +364,39 @@ void app_controller::on_find_previous_result_triggered()
         prev_index = app_state_->total_search_results() - 1;
     }
     navigate_to_search_result(prev_index);
+}
+
+void app_controller::on_bookmark_toggled(const txtreader::parser::TextLine& line)
+{
+    if (!line.start.is_valid() || pending_target_)
+    {
+        return;
+    }
+    const int existing = app_state_->find_bookmark(line);
+    if (existing != -1)
+    {
+        remove_bookmark(existing);
+        return;
+    }
+    QList<qsizetype> bookmarks = app_state_->bookmarks();
+    const qsizetype offset = app_state_->to_text_offset(line.start);
+    bookmarks.insert(std::lower_bound(bookmarks.begin(), bookmarks.end(), offset), offset);
+    update_bookmarks(bookmarks);
+    main_window_->show_transient_status_message("已添加书签", kBookmarkNoticeDuration);
+}
+
+void app_controller::remove_bookmark(int index)
+{
+    QList<qsizetype> bookmarks = app_state_->bookmarks();
+    bookmarks.removeAt(index);
+    update_bookmarks(bookmarks);
+    main_window_->show_transient_status_message("已删除书签", kBookmarkNoticeDuration);
+}
+
+void app_controller::update_bookmarks(const QList<qsizetype>& bookmarks)
+{
+    app_state_->set_bookmarks(bookmarks);
+    settings_manager_->save_bookmarks(app_state_->file_path(), app_state_->content_id(), bookmarks);
 }
 
 void app_controller::navigate_to_search_result(int result_index)

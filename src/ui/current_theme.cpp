@@ -31,7 +31,11 @@ static QString load_extra_style_sheet(const QString& path)
 static QString build_style_sheet(const app_theme& theme)
 {
     QString sheet = R"(
-        #titleBar, QToolBar, QStatusBar, #chapterList { background: @chrome; border: none; }
+        #titleBar, QToolBar, QStatusBar, #readingSidebar { background: @chrome; border: none; }
+        #readingSidebar QAbstractItemView { background: transparent; border: none; }
+        #sidebarTabs::tab { color: @muted; background: transparent; border: none; border-bottom: 2px solid transparent; padding: 6px 0; }
+        #sidebarTabs::tab:hover { color: @text; background: @hover; }
+        #sidebarTabs::tab:selected { color: @text; border-bottom-color: @accent; }
         QToolBar { border-bottom: 1px solid @line; padding: 0 6px; spacing: 0; }
         QStatusBar { border-top: 1px solid @line; }
         QStatusBar::item { border: none; }
@@ -52,9 +56,9 @@ static QString build_style_sheet(const app_theme& theme)
         #titleBar QToolButton#windowClose:pressed { background: #A32318; }
 
         #novelView, #welcomeRecentList { background: transparent; border: none; }
-        #chapterList::item, #welcomeRecentList::item { color: @text; padding: 6px; border-left: 3px solid transparent; }
-        #chapterList::item:hover, #welcomeRecentList::item:hover { background: @hover; }
-        #chapterList::item:selected, #welcomeRecentList::item:selected { background: @selected; border-left-color: @accent; }
+        #readingSidebar QAbstractItemView::item, #welcomeRecentList::item { color: @text; padding: 6px; border-left: 3px solid transparent; }
+        #readingSidebar QAbstractItemView::item:hover, #welcomeRecentList::item:hover { background: @hover; }
+        #readingSidebar QAbstractItemView::item:selected, #welcomeRecentList::item:selected { background: @selected; border-left-color: @accent; }
         #readingSplitter::handle { background: @line; }
 
         QScrollBar { background: transparent; margin: 0; }

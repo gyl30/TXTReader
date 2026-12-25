@@ -38,7 +38,7 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
 
     result.chapters = chapters_;
     result.content_id = compute_content_id(text_);
-    result.text_length = text_.size();
+    result.text = text_;
     result.start_offset =
         progress.legacy ? txtreader::parser::legacy_progress_offset(text_, loaded.encoding, *progress.legacy) : progress.text_offset;
     result.start_offset = std::clamp<qsizetype>(result.start_offset, 0, text_.size());

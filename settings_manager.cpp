@@ -12,6 +12,7 @@
 static const char* kSelfName = "TXTReader";
 static const char* kRecentFiles = "recent_files";
 static const char* kLastTextOffset = "last_text_offset";
+static const char* kBookmarks = "bookmarks";    // 路径分组下的字段名，也是以内容标识为键的分组名
 static const char* kContentProgressGroup = "content_progress";    // 以内容标识为键，值为文本偏移
 // 旧版本的进度字段，只读，用于迁移
 static const char* kLastChapterIndex = "last_chapter_index";
@@ -160,6 +161,35 @@ std::optional<qsizetype> settings_manager::load_content_progress(const QString& 
     QSettings settings(kSelfName, kSelfName);
     const QVariant text_offset = settings.value(content_progress_key(content_id));
     return text_offset.isValid() ? std::optional<qsizetype>(text_offset.toLongLong()) : std::nullopt;
+}
+
+static QString path_bookmarks_key(const QString& file_path) { return QString("%1/%2").arg(progress_group(file_path), kBookmarks); }
+
+static QString content_bookmarks_key(const QString& content_id) { return QString("%1/%2").arg(kBookmarks, content_id); }
+
+void settings_manager::save_bookmarks(const QString& file_path, const QString& content_id, const QList<qsizetype>& bookmarks)
+{
+    QStringList offsets;
+    for (const qsizetype offset : bookmarks)
+    {
+        offsets.append(QString::number(offset));
+    }
+    QSettings settings(kSelfName, kSelfName);
+    settings.setValue(path_bookmarks_key(file_path), offsets.join(' '));
+    settings.setValue(content_bookmarks_key(content_id), offsets.join(' '));
+}
+
+QList<qsizetype> settings_manager::load_bookmarks(const QString& file_path, const QString& content_id) const
+{
+    QSettings settings(kSelfName, kSelfName);
+    const QString key = content_bookmarks_key(content_id);
+    const QString stored = settings.value(settings.contains(key) ? key : path_bookmarks_key(file_path)).toString();
+    QList<qsizetype> bookmarks;
+    for (const QString& offset : stored.split(' ', Qt::SkipEmptyParts))
+    {
+        bookmarks.append(offset.toLongLong());
+    }
+    return bookmarks;
 }
 
 void settings_manager::update_recent_files(const QString& file_path, const QString& content_id)

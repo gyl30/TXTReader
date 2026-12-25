@@ -21,7 +21,7 @@ struct novel_load_result
     QString error;    // 非空表示打开失败
     QList<txtreader::parser::ChapterInfo> chapters;
     QString content_id;    // 由正文算出，与文件名、位置、编码和换行格式无关
-    qsizetype text_length = 0;
+    QString text;
     qsizetype start_offset = 0;
 };
 

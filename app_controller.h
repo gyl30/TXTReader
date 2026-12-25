@@ -48,6 +48,9 @@ class app_controller : public QObject
     void on_find_next_result_triggered();
     void on_find_previous_result_triggered();
 
+    void on_bookmark_toggled(const txtreader::parser::TextLine& line);
+    void remove_bookmark(int index);
+
     void on_file_loaded(quint64 request_id, const novel_load_result& result);
     void on_chapter_ready(quint64 request_id, int chapter_index, const QString& content);
     void on_search_finished(quint64 request_id, const QString& keyword, const QList<txtreader::parser::ChapterPosition>& matches);
@@ -60,6 +63,7 @@ class app_controller : public QObject
     void open_position(const scroll_target& target);
     void settle_pending_target();
     void request_chapter(int chapter_index);
+    void update_bookmarks(const QList<qsizetype>& bookmarks);
     void navigate_to_search_result(int result_index);
 
     main_window* main_window_;

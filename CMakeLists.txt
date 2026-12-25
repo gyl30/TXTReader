@@ -55,6 +55,7 @@ target_link_libraries(encoding_detector
 
 add_library(chapter_parser STATIC
     src/parser/chapter_parser.cpp
+    src/parser/excerpt.cpp
     src/parser/legacy_progress.cpp
 )
 
@@ -76,6 +77,7 @@ add_library(txtreader_app STATIC
     src/ui/current_theme.cpp
     src/ui/dialogs.cpp
     src/ui/qt_text_translator.cpp
+    src/ui/reading_sidebar.cpp
     src/ui/theme_icons.cpp
     src/ui/themes/themes.qrc
     src/ui/reading_background.cpp

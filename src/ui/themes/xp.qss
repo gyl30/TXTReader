@@ -31,10 +31,14 @@ QStatusBar QLabel { color: #000000; }
 QLineEdit { background: #FFFFFF; border: 1px solid #7F9DB9; border-radius: 0; }
 QLineEdit:focus { border-color: #316AC5; }
 
-#chapterList { background: #D6DFF7; }
-#chapterList::item, #welcomeRecentList::item { color: #1C4BA0; padding: 5px 9px; border: none; }
-#chapterList::item:hover, #welcomeRecentList::item:hover { color: #1C4BA0; background: #EEF3FF; }
-#chapterList::item:selected, #welcomeRecentList::item:selected { color: #FFFFFF; background: #316AC5; }
+#readingSidebar { background: #D6DFF7; }
+#sidebarTabs { background: #BCCBF0; }
+#sidebarTabs::tab { color: #1C4BA0; border: none; padding: 6px 0; }
+#sidebarTabs::tab:hover { color: #1C4BA0; background: #EEF3FF; }
+#sidebarTabs::tab:selected { color: #1C4BA0; background: #D6DFF7; border-top: 2px solid #E5971E; }
+#readingSidebar QAbstractItemView::item, #welcomeRecentList::item { color: #1C4BA0; padding: 5px 9px; border: none; }
+#readingSidebar QAbstractItemView::item:hover, #welcomeRecentList::item:hover { color: #1C4BA0; background: #EEF3FF; }
+#readingSidebar QAbstractItemView::item:selected, #welcomeRecentList::item:selected { color: #FFFFFF; background: #316AC5; }
 #readingSplitter::handle { background: #7F9DB9; }
 
 QScrollBar:vertical { background: #F3F2EC; width: 17px; margin: 17px 0; }

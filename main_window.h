@@ -15,14 +15,13 @@
 class QAction;
 class QElapsedTimer;
 class QLineEdit;
-class QListWidget;
-class QListWidgetItem;
 class QMenu;
 class QSplitter;
 class QStackedWidget;
 class QTimer;
 class QToolBar;
 class novel_view;
+class reading_sidebar;
 class reading_status_bar;
 class welcome_page;
 
@@ -74,9 +73,12 @@ class main_window : public QMainWindow
     void search_triggered(const QString& keyword);
     void find_next_result_triggered();
     void find_previous_result_triggered();
+    void search_result_selected(int index);
+    void bookmark_toggled(const txtreader::parser::TextLine& line);
+    void bookmark_selected(int index);
+    void bookmark_removal_requested(int index);
 
    private slots:
-    void on_chapter_list_item_clicked(QListWidgetItem* item);
     void perform_auto_scroll();
     void on_auto_scroll_toggled(bool enabled);
     void on_dynamic_background_toggled(bool enabled);
@@ -92,7 +94,9 @@ class main_window : public QMainWindow
     void on_app_state_cleared();
     void on_app_state_chapters_loaded();
     void on_app_state_current_chapter_index_changed(int index);
+    void on_app_state_bookmarks_changed();
     void on_app_state_search_results_changed();
+    void on_app_state_current_search_result_changed(int index);
 
     void on_load_next_chapter_action();
     void on_load_previous_chapter_action();
@@ -115,7 +119,9 @@ class main_window : public QMainWindow
     void apply_theme();
     void apply_background();
     void show_reading_page();
-    void ensure_chapter_is_visible(int chapter_index);
+    void show_bookmarks();
+    void show_reading_menu(const QPoint& global_position, const txtreader::parser::TextLine& line);
+    [[nodiscard]] QString progress_text(qsizetype text_offset) const;
     void update_progress_status();
 
     app_state* app_state_;
@@ -134,7 +140,7 @@ class main_window : public QMainWindow
     QStackedWidget* pages_;
     welcome_page* welcome_page_;
     QSplitter* splitter_;
-    QListWidget* chapter_list_;
+    reading_sidebar* sidebar_;
     novel_view* novel_view_;
 
     QToolBar* main_tool_bar_;

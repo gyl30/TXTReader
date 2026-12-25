@@ -8,7 +8,6 @@
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QLineEdit>
-#include <QListWidget>
 #include <QMenu>
 #include <QMimeData>
 #include <QScrollBar>
@@ -22,16 +21,19 @@
 #include "main_window.h"
 #include "novel_view.h"
 #include "src/encoding/file_name_repair.h"
+#include "src/parser/excerpt.h"
 #include "src/ui/current_theme.h"
 #include "src/ui/dialogs.h"
 #include "src/ui/plain_text.h"
+#include "src/ui/reading_sidebar.h"
 #include "src/ui/reading_status_bar.h"
 #include "src/ui/theme_icons.h"
 #include "src/ui/window_chrome.h"
 #include "src/ui/welcome_page.h"
 
-static constexpr int kMinimumSidebarWidth = 160;
+static constexpr int kMinimumReadingWidth = 160;
 static constexpr int kSwitchNoticeDuration = 1500;
+static constexpr qsizetype kSearchExcerptLeading = 6;    // 侧栏较窄，关键字要靠前才看得见
 static const QString kApplicationTitle = QStringLiteral("TXT 小说阅读器");
 
 static QColor interpolate_color(const QColor& c1, const QColor& c2, qreal progress)
@@ -66,21 +68,17 @@ void main_window::setup_ui()
     connect(tray_icon_, &tray_icon::show_hide_triggered, this, [this]() { isVisible() ? hide() : show(); });
     connect(tray_icon_, &tray_icon::quit_triggered, this, [this]() { emit application_quit_triggered(); });
 
-    chapter_list_ = new QListWidget();
-    chapter_list_->setObjectName("chapterList");
-    chapter_list_->setMinimumWidth(kMinimumSidebarWidth);
-    chapter_list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    chapter_list_->setUniformItemSizes(true);
+    sidebar_ = new reading_sidebar();
 
     novel_view_ = new novel_view();
     novel_view_->setObjectName("novelView");
-    novel_view_->setMinimumWidth(kMinimumSidebarWidth);
+    novel_view_->setMinimumWidth(kMinimumReadingWidth);
 
     splitter_ = new QSplitter(Qt::Horizontal);
     splitter_->setObjectName("readingSplitter");
     splitter_->setHandleWidth(1);
     splitter_->setChildrenCollapsible(false);
-    splitter_->addWidget(chapter_list_);
+    splitter_->addWidget(sidebar_);
     splitter_->addWidget(novel_view_);
     splitter_->setStretchFactor(1, 1);
     const int sidebar_width = settings_manager_->get_sidebar_width();
@@ -134,6 +132,8 @@ void main_window::setup_shortcuts()
     add_motion("全书开头", "G,G", [this]() { emit book_start_triggered(); });
     add_motion("全书末尾", "Shift+G", [this]() { emit book_end_triggered(); });
     add_motion("下一章", "],]", [this]() { on_load_next_chapter_action(); });
+    add_motion("添加或删除书签", "M", [this]() { emit bookmark_toggled(novel_view_->top_line()); });
+    add_motion("书签列表", "'", [this]() { show_bookmarks(); });
     add_motion("上一章", "[,[", [this]() { on_load_previous_chapter_action(); });
 }
 
@@ -247,10 +247,13 @@ void main_window::setup_connections()
     // 打开文件会重建最近列表，等列表自己的点击处理结束后再执行
     connect(welcome_page_, &welcome_page::recent_file_requested, this, &main_window::open_recent_file_triggered, Qt::QueuedConnection);
     connect(scroll_action_, &QAction::toggled, this, &main_window::on_auto_scroll_toggled);
-    connect(toggle_list_action_, &QAction::toggled, chapter_list_, &QWidget::setVisible);
-    connect(chapter_list_, &QListWidget::itemClicked, this, &main_window::on_chapter_list_item_clicked);
+    connect(toggle_list_action_, &QAction::toggled, sidebar_, &QWidget::setVisible);
+    connect(sidebar_, &reading_sidebar::chapter_selected, this, &main_window::chapter_selected);
+    connect(sidebar_, &reading_sidebar::bookmark_selected, this, &main_window::bookmark_selected);
+    connect(sidebar_, &reading_sidebar::bookmark_removal_requested, this, &main_window::bookmark_removal_requested);
+    connect(sidebar_, &reading_sidebar::search_result_selected, this, &main_window::search_result_selected);
     connect(splitter_, &QSplitter::splitterMoved, sidebar_save_timer_, qOverload<>(&QTimer::start));
-    connect(sidebar_save_timer_, &QTimer::timeout, this, [this]() { settings_manager_->set_sidebar_width(chapter_list_->width()); });
+    connect(sidebar_save_timer_, &QTimer::timeout, this, [this]() { settings_manager_->set_sidebar_width(sidebar_->width()); });
 
     connect(search_input_,
             &QLineEdit::returnPressed,
@@ -274,6 +277,7 @@ void main_window::setup_connections()
     connect(find_prev_action_, &QAction::triggered, this, [this]() { emit find_previous_result_triggered(); });
     connect(find_next_action_, &QAction::triggered, this, [this]() { emit find_next_result_triggered(); });
 
+    connect(novel_view_, &novel_view::context_menu_requested, this, &main_window::show_reading_menu);
     connect(novel_view_, &novel_view::need_previous_chapter, this, [this]() { emit request_load_previous_chapter(); });
     connect(novel_view_, &novel_view::need_next_chapter, this, [this]() { emit request_load_next_chapter(); });
     connect(novel_view_->verticalScrollBar(), &QScrollBar::valueChanged, this, &main_window::update_progress_status);
@@ -291,7 +295,9 @@ void main_window::setup_connections()
     connect(app_state_, &app_state::cleared, this, &main_window::on_app_state_cleared);
     connect(app_state_, &app_state::chapters_loaded, this, &main_window::on_app_state_chapters_loaded);
     connect(app_state_, &app_state::current_chapter_index_changed, this, &main_window::on_app_state_current_chapter_index_changed);
+    connect(app_state_, &app_state::bookmarks_changed, this, &main_window::on_app_state_bookmarks_changed);
     connect(app_state_, &app_state::search_results_changed, this, &main_window::on_app_state_search_results_changed);
+    connect(app_state_, &app_state::current_search_result_changed, this, &main_window::on_app_state_current_search_result_changed);
 
     connect(settings_manager_, &settings_manager::reading_style_changed, this, &main_window::apply_reading_style);
     connect(settings_manager_, &settings_manager::theme_changed, this, &main_window::apply_theme);
@@ -392,12 +398,6 @@ void main_window::dropEvent(QDropEvent* event)
         }
     }
     event->acceptProposedAction();
-}
-
-void main_window::on_chapter_list_item_clicked(QListWidgetItem* item)
-{
-    int index = chapter_list_->row(item);
-    emit chapter_selected(index);
 }
 
 void main_window::perform_auto_scroll()
@@ -601,7 +601,8 @@ txtreader::parser::ChapterPosition main_window::reading_position() const { retur
 
 void main_window::on_app_state_cleared()
 {
-    chapter_list_->clear();
+    sidebar_->set_chapters({});
+    sidebar_->show_page(reading_sidebar::page::chapters);
     novel_view_->clear_content();
     search_input_->clear();
     scroll_action_->setChecked(false);
@@ -612,20 +613,15 @@ void main_window::on_app_state_cleared()
 void main_window::on_app_state_chapters_loaded()
 {
     setWindowTitle(txtreader::encoding::repair_file_name(QFileInfo(app_state_->file_path()).completeBaseName()));
+    QStringList titles;
     for (const auto& chapter : app_state_->chapters())
     {
-        auto* item = new QListWidgetItem(chapter.title, chapter_list_);
-        item->setToolTip(plain_tool_tip(chapter.title));
+        titles.append(chapter.title);
     }
+    sidebar_->set_chapters(titles);
 }
 
-void main_window::on_app_state_current_chapter_index_changed(int index)
-{
-    chapter_list_->blockSignals(true);
-    chapter_list_->setCurrentRow(index);
-    chapter_list_->blockSignals(false);
-    ensure_chapter_is_visible(index);
-}
+void main_window::on_app_state_current_chapter_index_changed(int index) { sidebar_->set_current_chapter(index); }
 
 void main_window::update_progress_status()
 {
@@ -636,35 +632,82 @@ void main_window::update_progress_status()
     }
 
     status_bar_->set_chapter(app_state_->chapters()[position.chapter_index].title);
-    const double progress = static_cast<double>(app_state_->to_text_offset(position)) * 100.0 / static_cast<double>(app_state_->text_length());
-    status_bar_->set_progress(QString("进度: %1%").arg(progress, 0, 'f', 2));
+    status_bar_->set_progress("进度: " + progress_text(app_state_->to_text_offset(position)));
     app_state_->set_current_chapter_index(position.chapter_index);
+}
+
+QString main_window::progress_text(qsizetype text_offset) const
+{
+    const double progress = static_cast<double>(text_offset) * 100.0 / static_cast<double>(app_state_->text_length());
+    return QString("%1%").arg(progress, 0, 'f', 2);
+}
+
+void main_window::on_app_state_bookmarks_changed()
+{
+    const auto entry = [this](int row) -> sidebar_entry
+    {
+        const qsizetype offset = app_state_->bookmarks()[row];
+        const auto position = txtreader::parser::locate(app_state_->chapters(), offset);
+        const QString title = app_state_->chapters()[position.chapter_index].title;
+        QString excerpt = txtreader::parser::excerpt(app_state_->text(), offset);
+        if (excerpt == title)
+        {
+            excerpt = "本章开头";
+        }
+        return {title + "\n" + excerpt, title + "\n" + excerpt + "\n" + progress_text(offset)};
+    };
+    sidebar_->set_bookmarks(static_cast<int>(app_state_->bookmarks().size()), entry);
 }
 
 void main_window::on_app_state_search_results_changed()
 {
+    const auto entry = [this](int row) -> sidebar_entry
+    {
+        const auto& match = app_state_->search_results()[row];
+        const qsizetype offset = app_state_->to_text_offset(match);
+        const QString excerpt = txtreader::parser::excerpt(app_state_->text(), offset, kSearchExcerptLeading);
+        return {excerpt, app_state_->chapters()[match.chapter_index].title + "\n" + excerpt};
+    };
     const int total = app_state_->total_search_results();
     const bool has_results = total > 0;
-    status_bar_->set_search_position(app_state_->current_search_result_index() + 1, total);
+    sidebar_->set_search_results(total, entry);
     find_prev_action_->setEnabled(has_results);
     find_next_action_->setEnabled(has_results);
+    on_app_state_current_search_result_changed(app_state_->current_search_result_index());
+    if (!app_state_->search_keyword().isEmpty())
+    {
+        sidebar_->show_page(reading_sidebar::page::search_results);
+    }
+    else if (sidebar_->current_page() == reading_sidebar::page::search_results)
+    {
+        sidebar_->show_page(reading_sidebar::page::chapters);
+    }
     if (!has_results)
     {
         novel_view_->clear_search();
     }
 }
 
-void main_window::ensure_chapter_is_visible(int chapter_index)
+void main_window::on_app_state_current_search_result_changed(int index)
 {
-    if (chapter_index < 0 || chapter_index >= chapter_list_->count())
-    {
-        return;
-    }
-    QListWidgetItem* item = chapter_list_->item(chapter_index);
-    if (item != nullptr)
-    {
-        chapter_list_->scrollToItem(item, QAbstractItemView::PositionAtCenter);
-    }
+    status_bar_->set_search_position(index + 1, app_state_->total_search_results());
+    sidebar_->set_current_search_result(index);
+}
+
+void main_window::show_reading_menu(const QPoint& global_position, const txtreader::parser::TextLine& line)
+{
+    QMenu menu(this);
+    menu.addAction("复制", novel_view_, &novel_view::copy_selection)->setEnabled(novel_view_->has_selected_text());
+    menu.addSeparator();
+    menu.addAction(app_state_->find_bookmark(line) == -1 ? "添加书签" : "删除书签", this, [this, line]() { emit bookmark_toggled(line); });
+    menu.addAction("书签列表", this, &main_window::show_bookmarks);
+    menu.exec(global_position);
+}
+
+void main_window::show_bookmarks()
+{
+    toggle_list_action_->setChecked(true);
+    sidebar_->show_page(reading_sidebar::page::bookmarks);
 }
 
 void main_window::on_load_next_chapter_action()

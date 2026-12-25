@@ -5,6 +5,7 @@
 #include "src/encoding/file_name_repair.h"
 #include "src/encoding/text_loader.h"
 #include "src/parser/chapter_parser.h"
+#include "src/parser/excerpt.h"
 #include "src/parser/legacy_progress.h"
 
 using namespace txtreader;
@@ -268,6 +269,17 @@ class test_text : public QObject
         QVERIFY(!parser::chapter_regex_error("").isEmpty());
         QVERIFY(parser::chapter_regex_error("^Chapter \\d+").isEmpty());
         QVERIFY(parser::chapter_regex_error(parser::default_chapter_regex()).isEmpty());
+    }
+
+    void excerpt_stays_on_one_line()
+    {
+        const QString text = "第一行\n　　他握紧了手中的长剑\n第三行";
+        const qsizetype sword = text.indexOf("长剑");
+        QCOMPARE(parser::excerpt(text, sword), QString("长剑"));
+        QCOMPARE(parser::excerpt(text, sword, 3), QString("手中的长剑"));
+        QCOMPARE(parser::excerpt(text, sword, 100), QString("他握紧了手中的长剑"));
+        QCOMPARE(parser::excerpt(text, text.size()), QString());
+        QVERIFY(parser::excerpt(QString("长").repeated(1000), 0).size() < 100);
     }
 
     void former_default_rules_are_recognized()

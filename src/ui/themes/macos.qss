@@ -41,10 +41,14 @@ QLineEdit { background: #FFFFFF; border: 1px solid #8E8E8E; border-top-color: #6
 #searchInput { border-radius: 11px; padding: 0 8px; }
 QLineEdit:focus { border-color: #4C8BD8; }
 
-#chapterList { background: #D8DEE6; }
-#chapterList::item, #welcomeRecentList::item { padding: 5px 8px; border: none; }
-#chapterList::item:hover, #welcomeRecentList::item:hover { background: rgba(255, 255, 255, 110); }
-#chapterList::item:selected, #welcomeRecentList::item:selected {
+#readingSidebar { background: #D8DEE6; }
+#sidebarTabs { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #E3E7EC, stop:1 #C3CAD4); }
+#sidebarTabs::tab { color: #3C4550; border: none; padding: 5px 0; }
+#sidebarTabs::tab:hover { background: rgba(255, 255, 255, 110); }
+#sidebarTabs::tab:selected { color: #1E1E1E; background: #D8DEE6; }
+#readingSidebar QAbstractItemView::item, #welcomeRecentList::item { padding: 5px 8px; border: none; }
+#readingSidebar QAbstractItemView::item:hover, #welcomeRecentList::item:hover { background: rgba(255, 255, 255, 110); }
+#readingSidebar QAbstractItemView::item:selected, #welcomeRecentList::item:selected {
     color: #FFFFFF;
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #4A83CB, stop:1 #2459A8);
 }

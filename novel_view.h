@@ -6,7 +6,6 @@
 #include <QClipboard>
 #include <QFont>
 #include <QList>
-#include <QMenu>
 #include <QMouseEvent>
 #include <QTextLayout>
 #include <memory>
@@ -56,8 +55,10 @@ class novel_view : public QAbstractScrollArea
     [[nodiscard]] bool is_chapter_displayed(int chapter_index) const;
     [[nodiscard]] int first_displayed_chapter_index() const;
     [[nodiscard]] int last_displayed_chapter_index() const;
-    [[nodiscard]] txtreader::parser::ChapterPosition reading_position() const;
+    [[nodiscard]] txtreader::parser::ChapterPosition reading_position() const;    // 屏幕顶部那一行的开头
+    [[nodiscard]] txtreader::parser::TextLine top_line() const;
     [[nodiscard]] bool needs_next_chapter() const;
+    [[nodiscard]] bool has_selected_text() const;
 
     // 目标章节必须已显示。内容不足以滚动到位时返回 false，加载后续章节后可重试。
     bool scroll_to_top(const txtreader::parser::ChapterPosition& position);
@@ -69,6 +70,7 @@ class novel_view : public QAbstractScrollArea
    signals:
     void need_previous_chapter();
     void need_next_chapter();
+    void context_menu_requested(const QPoint& global_position, const txtreader::parser::TextLine& line);
 
    public slots:
     void copy_selection();
@@ -90,6 +92,7 @@ class novel_view : public QAbstractScrollArea
     void trim_leading_chapters();
     void trim_trailing_chapters();
     [[nodiscard]] const chapter_layout* find_chapter(int chapter_index) const;
+    [[nodiscard]] txtreader::parser::TextLine line_at(qreal y) const;
     [[nodiscard]] qreal line_top(const txtreader::parser::ChapterPosition& position) const;
     bool scroll_to(qreal y);
     void scroll_by(int distance);
