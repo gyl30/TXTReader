@@ -1,6 +1,8 @@
 #ifndef TXTREADER_SETTINGS_MANAGER_H
 #define TXTREADER_SETTINGS_MANAGER_H
 
+#include <optional>
+
 #include <QObject>
 #include <QFont>
 #include <QColor>
@@ -16,8 +18,10 @@ class settings_manager : public QObject
    public:
     explicit settings_manager(QObject* parent = nullptr);
 
-    void save_progress(const QString& file_path, qsizetype text_offset);
+    // 进度按路径和内容各存一份：内容更新后靠路径找回，改名或移动后靠内容找回。
+    void save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset);
     saved_progress load_progress(const QString& file_path) const;
+    std::optional<qsizetype> load_content_progress(const QString& content_id) const;
 
     void update_recent_files(const QString& file_path);
     QVariantList get_recent_files() const;
@@ -69,6 +73,7 @@ class settings_manager : public QObject
     int auto_scroll_speed_;
 
     QString last_saved_file_path_;
+    QString last_saved_content_id_;
     qsizetype last_saved_text_offset_ = -1;
 };
 

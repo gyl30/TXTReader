@@ -4,6 +4,8 @@ app_state::app_state(QObject* parent) : QObject(parent) {}
 
 const QString& app_state::file_path() const { return file_path_; }
 
+const QString& app_state::content_id() const { return content_id_; }
+
 const QList<txtreader::parser::ChapterInfo>& app_state::chapters() const { return chapters_; }
 
 int app_state::total_chapters() const { return static_cast<int>(chapters_.size()); }
@@ -28,6 +30,7 @@ int app_state::total_search_results() const { return static_cast<int>(search_res
 void app_state::clear()
 {
     file_path_.clear();
+    content_id_.clear();
     chapters_.clear();
     text_length_ = 0;
     current_chapter_index_ = -1;
@@ -36,6 +39,8 @@ void app_state::clear()
 }
 
 void app_state::set_file_path(const QString& file_path) { file_path_ = file_path; }
+
+void app_state::set_content_id(const QString& content_id) { content_id_ = content_id; }
 
 void app_state::set_chapters(const QList<txtreader::parser::ChapterInfo>& chapters, qsizetype text_length)
 {

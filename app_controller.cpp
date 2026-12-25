@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include <QThread>
 #include <QFileDialog>
 #include <QTimer>
@@ -138,10 +140,15 @@ void app_controller::on_file_loaded(quint64 request_id, const novel_load_result&
         return;
     }
 
+    // 两份进度同时写入，但路径那份可能停在改名之前，所以内容那份优先。
+    const qsizetype saved_offset = settings_manager_->load_content_progress(result.content_id).value_or(result.start_offset);
+    const qsizetype start_offset = std::clamp<qsizetype>(saved_offset, 0, result.text_length);
+
+    app_state_->set_content_id(result.content_id);
     app_state_->set_chapters(result.chapters, result.text_length);
     main_window_->show_transient_status_message(QString("找到 %1 个章节").arg(result.chapters.size()), 3000);
-    settings_manager_->save_progress(app_state_->file_path(), result.start_offset);
-    open_position({txtreader::parser::locate(result.chapters, result.start_offset), scroll_alignment::top});
+    settings_manager_->save_progress(app_state_->file_path(), result.content_id, start_offset);
+    open_position({txtreader::parser::locate(result.chapters, start_offset), scroll_alignment::top});
 }
 
 void app_controller::go_to(const scroll_target& target)
@@ -286,7 +293,7 @@ void app_controller::on_save_progress_requested()
     {
         return;
     }
-    settings_manager_->save_progress(app_state_->file_path(), app_state_->to_text_offset(position));
+    settings_manager_->save_progress(app_state_->file_path(), app_state_->content_id(), app_state_->to_text_offset(position));
 }
 
 void app_controller::on_application_quit()

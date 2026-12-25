@@ -15,6 +15,7 @@ class app_state : public QObject
     explicit app_state(QObject* parent = nullptr);
 
     const QString& file_path() const;
+    const QString& content_id() const;
     const QList<txtreader::parser::ChapterInfo>& chapters() const;
     int total_chapters() const;
     qsizetype text_length() const;
@@ -29,6 +30,7 @@ class app_state : public QObject
    public slots:
     void clear();
     void set_file_path(const QString& file_path);
+    void set_content_id(const QString& content_id);
     void set_chapters(const QList<txtreader::parser::ChapterInfo>& chapters, qsizetype text_length);
     void set_current_chapter_index(int index);
 
@@ -44,6 +46,7 @@ class app_state : public QObject
 
    private:
     QString file_path_;
+    QString content_id_;
     QList<txtreader::parser::ChapterInfo> chapters_;
     qsizetype text_length_ = 0;
     int current_chapter_index_ = -1;

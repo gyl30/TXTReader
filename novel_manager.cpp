@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include <QCryptographicHash>
+
 #include "log.h"
 #include "src/encoding/text_loader.h"
 #include "src/parser/chapter_parser.h"
@@ -9,6 +11,12 @@
 novel_manager::novel_manager(QObject* parent) : QObject(parent) {}
 
 novel_manager::~novel_manager() { LOG_INFO("novel_manager destroyed"); }
+
+static QString compute_content_id(const QString& text)
+{
+    const auto bytes = QByteArray::fromRawData(reinterpret_cast<const char*>(text.constData()), text.size() * qsizetype{sizeof(QChar)});
+    return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha1).toHex());
+}
 
 void novel_manager::load_file(quint64 request_id, const QString& file_path, const QString& chapter_regex, const saved_progress& progress)
 {
@@ -29,6 +37,7 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
     LOG_INFO("loaded {} encoding {} chapters {}", file_path.toStdString(), loaded.encoding, chapters_.size());
 
     result.chapters = chapters_;
+    result.content_id = compute_content_id(text_);
     result.text_length = text_.size();
     result.start_offset =
         progress.legacy ? txtreader::parser::legacy_progress_offset(text_, loaded.encoding, *progress.legacy) : progress.text_offset;

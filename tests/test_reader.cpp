@@ -182,6 +182,75 @@ class test_reader : public QObject
         }
     }
 
+    // 打开后跳到指定章节并保存，返回离开时的位置。
+    static txtreader::parser::ChapterPosition read_to_chapter(const QString& path, int chapter)
+    {
+        reader r;
+        r.open_and_wait(path);
+        emit r.window->chapter_selected(chapter);
+        r.settle();
+        r.view->verticalScrollBar()->setValue(r.view->verticalScrollBar()->value() + 333);
+        r.settle();
+        emit r.window->save_progress_requested();
+        return r.view->reading_position();
+    }
+
+    static txtreader::parser::ChapterPosition reopened_position(const QString& path)
+    {
+        reader r;
+        r.open_and_wait(path);
+        return r.view->reading_position();
+    }
+
+    void keeps_progress_after_rename()
+    {
+        const QString old_path = write_book("rename-before.txt", 40, 60);
+        const QString new_path = dir_.filePath("rename-after.txt");
+        const auto left = read_to_chapter(old_path, 20);
+        QVERIFY(QFile::rename(old_path, new_path));
+        QCOMPARE(reopened_position(new_path), left);
+
+        // 继续读，再改回原名：不能退回第一次离开的位置
+        const auto left_again = read_to_chapter(new_path, 30);
+        QVERIFY(left_again.chapter_index >= 30);
+        QVERIFY(QFile::rename(new_path, old_path));
+        QCOMPARE(reopened_position(old_path), left_again);
+    }
+
+    void keeps_progress_after_encoding_conversion()
+    {
+        const QString path = write_book("utf8.txt", 40, 60);
+        const auto left = read_to_chapter(path, 20);
+        QFile source(path);
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        const QByteArray converted = QByteArray("\xEF\xBB\xBF") + source.readAll().replace("\n", "\r\n");
+        QCOMPARE(reopened_position(write_file("converted.txt", converted)), left);
+    }
+
+    void keeps_progress_after_new_chapters_are_appended()
+    {
+        const QString path = write_book("serial.txt", 40, 60);
+        const auto left = read_to_chapter(path, 20);
+        QCOMPARE(reopened_position(write_book("serial.txt", 45, 60)), left);
+    }
+
+    void different_book_starts_from_beginning()
+    {
+        read_to_chapter(write_book("one.txt", 40, 60), 20);
+        QCOMPARE(reopened_position(write_book("two.txt", 41, 60)).chapter_index, 0);
+    }
+
+    void keeps_path_progress_saved_by_previous_version()
+    {
+        const QString path = write_book("upgrade.txt", 40, 60);
+        const auto left = read_to_chapter(path, 20);
+        QSettings("TXTReader", "TXTReader").remove("content_progress");
+        QCOMPARE(reopened_position(path), left);
+        const QString moved = dir_.filePath("upgrade-moved.txt");
+        QVERIFY(QFile::rename(path, moved));
+        QCOMPARE(reopened_position(moved), left);
+    }
+
     void migrates_legacy_progress()
     {
         QString text;

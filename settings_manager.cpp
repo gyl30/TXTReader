@@ -11,6 +11,7 @@
 static const char* kSelfName = "TXTReader";
 static const char* kRecentFiles = "recent_files";
 static const char* kLastTextOffset = "last_text_offset";
+static const char* kContentProgressGroup = "content_progress";    // 以内容标识为键，值为文本偏移
 // 旧版本的进度字段，只读，用于迁移
 static const char* kLastChapterIndex = "last_chapter_index";
 static const char* kLastScrollRatio = "last_scroll_ratio";
@@ -93,9 +94,12 @@ static QString progress_group(const QString& file_path)
     return QString::fromLatin1(absolute_path.toUtf8().toBase64(QByteArray::Base64UrlEncoding));
 }
 
-void settings_manager::save_progress(const QString& file_path, qsizetype text_offset)
+static QString content_progress_key(const QString& content_id) { return QString("%1/%2").arg(kContentProgressGroup, content_id); }
+
+void settings_manager::save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset)
 {
-    if (file_path.isEmpty() || text_offset < 0 || (file_path == last_saved_file_path_ && text_offset == last_saved_text_offset_))
+    const bool unchanged = file_path == last_saved_file_path_ && content_id == last_saved_content_id_ && text_offset == last_saved_text_offset_;
+    if (file_path.isEmpty() || content_id.isEmpty() || text_offset < 0 || unchanged)
     {
         return;
     }
@@ -104,8 +108,10 @@ void settings_manager::save_progress(const QString& file_path, qsizetype text_of
     settings.beginGroup(progress_group(file_path));
     settings.setValue(kLastTextOffset, static_cast<qlonglong>(text_offset));
     settings.endGroup();
+    settings.setValue(content_progress_key(content_id), static_cast<qlonglong>(text_offset));
 
     last_saved_file_path_ = file_path;
+    last_saved_content_id_ = content_id;
     last_saved_text_offset_ = text_offset;
 
     LOG_INFO("progress saved {} offset {}", file_path.toStdString(), text_offset);
@@ -146,6 +152,13 @@ saved_progress settings_manager::load_progress(const QString& file_path) const
         progress.legacy = legacy;
     }
     return progress;
+}
+
+std::optional<qsizetype> settings_manager::load_content_progress(const QString& content_id) const
+{
+    QSettings settings(kSelfName, kSelfName);
+    const QVariant text_offset = settings.value(content_progress_key(content_id));
+    return text_offset.isValid() ? std::optional<qsizetype>(text_offset.toLongLong()) : std::nullopt;
 }
 
 void settings_manager::update_recent_files(const QString& file_path)
