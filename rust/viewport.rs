@@ -6,20 +6,35 @@ use eframe::egui::{
 };
 
 use crate::history::Preferences;
-use txtreader_core::search::Search;
+use txtreader_core::{Anchor, block_starts, search::Search};
 
 pub enum MenuAction {
     ToggleBookmark(Range<usize>),
     ShowBookmarks,
 }
 
+// Resolve keyboard distances only after the toolbar, search bar and body are laid out.
+#[derive(Default, PartialEq)]
+struct Scroll {
+    pixels: f32,
+    lines: f32,
+    pages: f32,
+}
+
+impl Scroll {
+    fn distance(&self, height: f32, stride: f32) -> f32 {
+        // Leave a partially visible line intact on the next page.
+        let page = ((height / stride).floor() * stride).max(stride).min(height);
+        self.pixels + self.lines * stride + self.pages * page
+    }
+}
+
 pub struct Viewport {
     blocks: Vec<usize>,
-    anchor: usize,
+    anchor: Anchor,
     top: Range<usize>,
     pixels: f32,
-    delta: f32,
-    center_pending: bool,
+    pending: Scroll,
     at_end: bool,
     selection: Option<(usize, usize)>,
     menu_line: Range<usize>,
@@ -27,23 +42,14 @@ pub struct Viewport {
 
 impl Viewport {
     pub fn new(text: &str, position: usize) -> Self {
-        let mut blocks = vec![0];
-        let mut start = 0;
-        while start + 4096 < text.len() {
-            let limit = text.floor_char_boundary(start + 4096);
-            start = text[start..limit]
-                .rfind('\n')
-                .map_or(limit, |i| start + i + 1);
-            blocks.push(start);
-        }
+        let blocks = block_starts(text, 4096);
         let position = text.floor_char_boundary(position);
         Self {
             blocks,
-            anchor: position,
+            anchor: Anchor::Text(position),
             top: position..position,
             pixels: 0.,
-            delta: 0.,
-            center_pending: false,
+            pending: Scroll::default(),
             at_end: false,
             selection: None,
             menu_line: 0..0,
@@ -51,7 +57,7 @@ impl Viewport {
     }
 
     pub fn position(&self) -> usize {
-        self.anchor
+        self.anchor.saved_position(self.top.start)
     }
 
     pub fn top_line(&self) -> Range<usize> {
@@ -63,24 +69,29 @@ impl Viewport {
     }
 
     pub fn jump(&mut self, offset: usize) {
-        self.center_pending = false;
-        self.anchor = offset;
+        self.anchor = Anchor::Text(offset);
         self.top = offset..offset;
         self.pixels = 0.;
-        self.delta = 0.;
+        self.pending = Scroll::default();
         self.at_end = false;
         self.selection = None;
     }
 
     pub fn center_on(&mut self, offset: usize) {
         self.jump(offset);
-        self.center_pending = true;
+        self.anchor = Anchor::Match(offset);
     }
 
     pub fn scroll(&mut self, pixels: f32) {
-        if pixels < 0. || !self.at_end && pixels > 0. {
-            self.delta += pixels;
-        }
+        self.pending.pixels += pixels;
+    }
+
+    pub fn scroll_lines(&mut self, lines: f32) {
+        self.pending.lines += lines;
+    }
+
+    pub fn scroll_pages(&mut self, pages: f32) {
+        self.pending.pages += pages;
     }
 
     pub fn show(
@@ -106,6 +117,9 @@ impl Viewport {
         let touch = ui.input(|i| i.any_touches());
         if touch && response.dragged() {
             self.scroll(-response.drag_delta().y);
+        }
+        if matches!(self.anchor, Anchor::Match(_)) && search.active().is_none() {
+            self.anchor = Anchor::Text(self.top.start);
         }
         let track = Rect::from_min_max(body.right_top(), area.max);
         self.scrollbar(ui, track, text.len());
@@ -199,7 +213,7 @@ impl Viewport {
         let fraction = if self.at_end {
             1.
         } else {
-            self.anchor as f32 / len as f32
+            self.position() as f32 / len as f32
         };
         let center = pos2(track.center().x, track.top() + half + span * fraction);
         let rect = Rect::from_center_size(center, egui::vec2(7., 2. * half));
@@ -244,26 +258,39 @@ impl Viewport {
             let galley = ui.painter().layout_job(job);
             Block::new(start, galley)
         };
-        let delta = std::mem::take(&mut self.delta);
-        if delta != 0. {
-            self.anchor = self.top.start;
+        let pending = std::mem::take(&mut self.pending);
+        let moving =
+            pending != Scroll::default() && (!self.at_end || pending.distance(height, line) < 0.);
+        if moving {
+            self.anchor = Anchor::Text(self.top.start);
         }
-        self.anchor = text.floor_char_boundary(self.anchor);
-        let mut index = self.blocks.partition_point(|&start| start <= self.anchor) - 1;
+        if let Anchor::Text(offset) = self.anchor {
+            self.anchor = if offset >= text.len() {
+                Anchor::End
+            } else {
+                Anchor::Text(text.floor_char_boundary(offset))
+            };
+        }
+        let offset = match self.anchor {
+            Anchor::Text(pos) | Anchor::Match(pos) => pos,
+            Anchor::End => text.len(),
+        };
+        let mut index = self.blocks.partition_point(|&start| start <= offset) - 1;
         let mut current = layout(index);
-        let row = current
-            .lines
-            .partition_point(|range| range.start <= self.anchor)
-            - 1;
+        let row = current.lines.partition_point(|range| range.start <= offset) - 1;
         let stride = current.galley.rows[row].height();
-        let pixels = if self.anchor == self.top.start {
+        let pixels = if self.anchor == Anchor::Text(self.top.start) && self.pixels < stride {
             self.pixels
         } else {
             0.
         };
-        current.y = -current.galley.rows[row].min_y() - pixels - delta * (stride / line);
-        let center = std::mem::take(&mut self.center_pending);
-        if center {
+        let delta = if moving {
+            pending.distance(height, stride)
+        } else {
+            0.
+        };
+        current.y = -current.galley.rows[row].min_y() - pixels - delta;
+        if matches!(self.anchor, Anchor::Match(_)) {
             current.y += ((height - stride) * 0.5).max(0.);
         }
         if index == 0 {
@@ -294,8 +321,8 @@ impl Viewport {
         let block = page.iter().find(|b| b.bottom() > 0.).unwrap();
         let row = block.row_at(0.);
         self.top = block.lines[row].clone();
-        if center || delta != 0. || self.anchor == text.len() {
-            self.anchor = self.top.start;
+        if moving {
+            self.anchor = Anchor::Text(self.top.start);
         }
         self.pixels = -(block.y + block.galley.rows[row].min_y());
         page
@@ -474,12 +501,11 @@ mod tests {
         let text = "句\n".repeat(2100);
         let mut view = Viewport::new(&text, 4092);
         let prefs = Preferences::default();
-        let line = prefs.font_size * prefs.line_spacing;
         draw(&mut view, &text, &prefs);
-        view.scroll(line);
+        view.scroll_lines(1.);
         draw(&mut view, &text, &prefs);
         assert_eq!(view.position(), 4096);
-        view.scroll(-line);
+        view.scroll_lines(-1.);
         draw(&mut view, &text, &prefs);
         assert_eq!(view.position(), 4092);
     }
@@ -519,6 +545,80 @@ mod tests {
         assert!(view.at_end());
         assert!(view.position() < text.len());
         assert!(text.is_char_boundary(view.position()));
+    }
+
+    #[test]
+    fn pages_use_the_measured_body_and_pixels_are_not_scaled() {
+        let text = "句\n".repeat(2200);
+        let prefs = Preferences::default();
+        let mut view = Viewport::new(&text, 4092);
+        let ctx = egui::Context::default();
+        let frame = |view: &mut Viewport, height| {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                view.layout(ui, &text, &prefs, 350., height);
+            });
+        };
+        frame(&mut view, 300.);
+        view.scroll_pages(1.);
+        frame(&mut view, 200.);
+        assert_eq!(view.position(), 4092 + 5 * "句\n".len());
+        view.scroll_pages(-1.);
+        frame(&mut view, 200.);
+        assert_eq!(view.position(), 4092);
+        view.scroll_pages(0.5);
+        frame(&mut view, 200.);
+        assert_eq!(view.position(), 4092 + 2 * "句\n".len());
+        view.scroll_pages(-0.5);
+        frame(&mut view, 200.);
+        assert_eq!(view.position(), 4092);
+        view.scroll(13.);
+        frame(&mut view, 200.);
+        assert!((view.pixels - 13.).abs() < 0.01);
+    }
+
+    #[test]
+    fn centered_match_follows_resize_until_the_next_scroll() {
+        let text = "行\n".repeat(2100);
+        let target = 4096;
+        let ctx = egui::Context::default();
+        let mut view = Viewport::new(&text, 0);
+        view.center_on(target);
+        for height in [500., 130., 270.] {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let page = view.layout(ui, &text, &Preferences::default(), 350., height);
+                let block = page.iter().find(|b| b.lines[0].start == target).unwrap();
+                let center = block.y + block.galley.rows[0].height() / 2.;
+                assert!((center - height / 2.).abs() < 0.1);
+            });
+        }
+        view.scroll_lines(1.);
+        draw(&mut view, &text, &Preferences::default());
+        let pos = view.position();
+        draw(&mut view, &text, &Preferences::default());
+        assert_eq!(view.position(), pos);
+        assert_eq!(view.anchor, Anchor::Text(pos));
+    }
+
+    #[test]
+    fn end_follows_window_resizes_until_scrolling_back() {
+        let text = "序言\n正文\n".repeat(100);
+        let mut view = Viewport::new(&text, 0);
+        let ctx = egui::Context::default();
+        let frame = |view: &mut Viewport, height| {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                view.layout(ui, &text, &Preferences::default(), 350., height);
+            });
+        };
+        view.jump(text.len());
+        frame(&mut view, 500.);
+        let old = view.position();
+        frame(&mut view, 130.);
+        assert!(view.at_end());
+        assert!(view.position() > old && view.position() < text.len());
+        view.scroll_pages(-1.);
+        frame(&mut view, 130.);
+        frame(&mut view, 100.);
+        assert!(!view.at_end());
     }
 
     #[test]

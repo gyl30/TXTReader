@@ -1,6 +1,38 @@
 use crate::history::Preferences;
 use unicode_width::UnicodeWidthChar;
 
+/// Preserve the original target across repeated width changes. The current
+/// visual row can start before it and must not become the next resize target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    Text(usize),
+    Match(usize),
+    End,
+}
+
+impl Anchor {
+    pub fn saved_position(self, top: usize) -> usize {
+        match self {
+            Anchor::Text(offset) => offset,
+            _ => top,
+        }
+    }
+}
+
+/// Stable UTF-8 boundaries for bounded layout work in either direction.
+/// Prefer paragraph ends, splitting only paragraphs longer than a block.
+pub fn block_starts(text: &str, limit: usize) -> Vec<usize> {
+    let limit = limit.max(char::MAX_LEN_UTF8);
+    let mut blocks = vec![0];
+    let mut start = 0;
+    while text.len() - start > limit {
+        let end = text.floor_char_boundary(start + limit);
+        start = text[start..end].rfind('\n').map_or(end, |i| start + i + 1);
+        blocks.push(start);
+    }
+    blocks
+}
+
 #[derive(PartialEq, Eq)]
 pub struct Layout {
     pub rows: usize,
@@ -33,39 +65,57 @@ impl Layout {
         }
         text.len()
     }
+}
 
-    pub fn forward(&self, text: &str, mut at: usize, rows: usize) -> usize {
+/// Both directions start from the same block boundaries, including in long
+/// paragraphs. No per-line index is needed for the entire book.
+pub struct Lines<'a> {
+    pub text: &'a str,
+    pub blocks: &'a [usize],
+    pub layout: &'a Layout,
+}
+
+impl Lines<'_> {
+    pub fn forward(&self, mut at: usize, rows: usize) -> usize {
+        let mut block = self.blocks.partition_point(|&start| start <= at);
         for _ in 0..rows {
-            if at == text.len() {
+            if at == self.text.len() {
                 break;
             }
-            at += self.row_end(&text[at..]);
+            let end = self.blocks.get(block).copied().unwrap_or(self.text.len());
+            at += self.layout.row_end(&self.text[at..end]);
+            if at == end {
+                block += 1;
+            }
         }
         at
     }
 
+    pub fn line_start(&self, offset: usize) -> usize {
+        if offset == 0 || self.text.as_bytes()[offset - 1] == b'\n' {
+            return offset;
+        }
+        self.backward(self.text.ceil_char_boundary(offset + 1), 1)
+    }
+
     /// Include the target's own line before counting back towards the top of the page.
-    pub fn centered(&self, text: &str, offset: usize) -> usize {
-        let after = text.ceil_char_boundary(offset + 1);
-        let start = self.backward(text, after, (self.rows - 1) / 2 + 1);
-        if self.forward(text, start, self.rows) == text.len() {
-            self.backward(text, text.len(), self.rows).min(start)
+    pub fn centered(&self, offset: usize) -> usize {
+        let rows = self.layout.rows;
+        let after = self.text.ceil_char_boundary(offset + 1);
+        let start = self.backward(after, rows.div_ceil(2));
+        if self.forward(start, rows) == self.text.len() {
+            self.backward(self.text.len(), rows).min(start)
         } else {
             start
         }
     }
 
-    pub fn backward(&self, text: &str, mut at: usize, mut rows: usize) -> usize {
-        // Reflow from the paragraph start so a short final row doesn't shift all preceding rows.
-        // Limit rescanning for books without paragraph breaks.
+    pub fn backward(&self, mut at: usize, mut rows: usize) -> usize {
+        let text = self.text;
         let mut starts = std::collections::VecDeque::with_capacity(rows);
         while rows > 0 && at > 0 {
-            let end = if text.as_bytes()[at - 1] == b'\n' {
-                at - 1
-            } else {
-                at
-            };
-            let bound = text.ceil_char_boundary(end.saturating_sub(64 * 1024));
+            let end = at - usize::from(text.as_bytes()[at - 1] == b'\n');
+            let bound = self.blocks[self.blocks.partition_point(|&start| start < at) - 1];
             let mut i = text[bound..end]
                 .rfind('\n')
                 .map_or(bound, |n| bound + n + 1);
@@ -75,7 +125,7 @@ impl Layout {
                     starts.pop_front();
                 }
                 starts.push_back(i);
-                i += self.row_end(&text[i..at]);
+                i += self.layout.row_end(&text[i..at]);
             }
             at = starts[0];
             rows -= starts.len();
@@ -95,14 +145,20 @@ mod tests {
             columns: 5,
         };
         let text = "ab中文\n\n甲乙丙丁戊\n🙂\t\nend";
+        let blocks = block_starts(text, 12);
+        let lines = Lines {
+            text,
+            blocks: &blocks,
+            layout: &layout,
+        };
         let mut at = 0;
         while at < text.len() {
-            let next = layout.forward(text, at, 1);
+            let next = lines.forward(at, 1);
             assert!(next > at);
-            assert_eq!(layout.backward(text, next, 1), at);
+            assert_eq!(lines.backward(next, 1), at);
             at = next;
         }
-        assert_eq!(layout.backward(text, text.len(), 99), 0);
+        assert_eq!(lines.backward(text.len(), 99), 0);
     }
 
     #[test]
@@ -112,10 +168,47 @@ mod tests {
             columns: 4,
         };
         let text = "书".repeat(100_000);
-        let at = layout.backward(&text, text.len(), 2);
+        let blocks = block_starts(&text, 64 * 1024);
+        let lines = Lines {
+            text: &text,
+            blocks: &blocks,
+            layout: &layout,
+        };
+        let at = lines.backward(text.len(), 2);
         assert!(text.is_char_boundary(at));
-        assert_eq!(layout.forward(&text, at, 2), text.len());
+        assert_eq!(lines.forward(at, 2), text.len());
         let marks = "\u{0300}".repeat(100_000);
-        assert_eq!(layout.forward(&marks, 0, 2), 8192);
+        let blocks = block_starts(&marks, 64 * 1024);
+        let lines = Lines {
+            text: &marks,
+            blocks: &blocks,
+            layout: &layout,
+        };
+        assert_eq!(lines.forward(0, 2), 8192);
+    }
+
+    #[test]
+    fn paging_both_ways_uses_the_same_rows_across_long_paragraphs() {
+        let layout = Layout {
+            rows: 23,
+            columns: 51,
+        };
+        let text = "江 abc😀山\t路e\u{301}风雨".repeat(8000);
+        let blocks = block_starts(&text, 64 * 1024);
+        let lines = Lines {
+            text: &text,
+            blocks: &blocks,
+            layout: &layout,
+        };
+        let mut at = 0;
+        while at < text.len() {
+            let next = lines.forward(at, layout.rows);
+            assert!(next > at);
+            if next < text.len() {
+                assert_eq!(lines.backward(next, layout.rows), at);
+                assert_eq!(lines.line_start(next), next);
+            }
+            at = next;
+        }
     }
 }

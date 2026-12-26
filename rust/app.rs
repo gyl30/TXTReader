@@ -245,7 +245,7 @@ impl App {
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first()?.path.clone()) {
             self.open(&ctx, path);
         }
-        self.shortcuts(&ctx, ui.available_height());
+        self.shortcuts(&ctx);
         let chrome = !self.fullscreen || self.search_open || self.focus_search;
         if !self.fullscreen {
             self.title_bar(ui);

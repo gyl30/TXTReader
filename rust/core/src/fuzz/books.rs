@@ -115,3 +115,42 @@ fn decoded_text_chapters_and_search_offsets() {
         }
     }
 }
+
+#[test]
+fn pagination_reverses_at_utf8_row_boundaries() {
+    use crate::layout::{Layout, Lines, block_starts};
+
+    for (seed, mut rng) in super::cases() {
+        let text: String = (0..rng.usize(50..=500))
+            .map(|_| {
+                rng.choice(['春', 'A', ' ', '🌉', 'é', '\t', '\n', '𠮷', '\u{301}'])
+                    .unwrap()
+            })
+            .collect();
+        // Small blocks exercise the same restart boundaries as very long paragraphs.
+        let blocks = block_starts(&text, rng.usize(4..=128));
+        let layout = Layout::new((rng.f32() * 320., rng.f32() * 360.), &Default::default());
+        let lines = Lines {
+            text: &text,
+            blocks: &blocks,
+            layout: &layout,
+        };
+        let mut at = 0;
+        while at < text.len() {
+            let next = lines.forward(at, 1);
+            assert!(next > at && text.is_char_boundary(next), "seed={seed}");
+            assert_eq!(lines.backward(next, 1), at, "seed={seed}");
+            let offset = text.floor_char_boundary(rng.usize(at..next));
+            assert_eq!(lines.line_start(offset), at, "seed={seed}");
+            at = next;
+        }
+        let mut at = 0;
+        while at < text.len() {
+            let next = lines.forward(at, layout.rows);
+            if next < text.len() {
+                assert_eq!(lines.backward(next, layout.rows), at, "seed={seed}");
+            }
+            at = next;
+        }
+    }
+}

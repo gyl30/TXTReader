@@ -388,3 +388,70 @@ fn font_family_can_be_changed_and_reset_without_losing_position() {
     drop(d);
     assert!(session(dir.path()).screen().font_family.is_empty());
 }
+
+#[test]
+fn end_tracks_the_last_page_until_the_reader_moves_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    for action in [End, Jump(1.)] {
+        d.dispatch(action);
+        for height in [230., 84., 396.] {
+            d.dispatch(Resize {
+                width: 140.,
+                height,
+            });
+            assert_eq!(d.screen().progress, 1.);
+            assert!(d.screen().body.ends_with("溪流 6 🌉\n"));
+            let last = d.screen().body;
+            d.dispatch(Lines(1));
+            assert_eq!(d.screen().body, last);
+        }
+        d.dispatch(Page(-1));
+        d.dispatch(Resize {
+            width: 140.,
+            height: 140.,
+        });
+        assert!(d.screen().progress < 1.);
+    }
+}
+
+#[test]
+fn reflow_keeps_the_same_word_and_reopens_at_the_original_anchor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("断行.txt");
+    let text = "星河月色远山苍茫".repeat(150);
+    std::fs::write(&path, &text).unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path.clone()));
+    d.dispatch(Jump(0.413));
+    let offset = d.history.recent[0].position;
+    assert!(text.is_char_boundary(offset));
+    for width in [109., 487., 112., 900., 109.] {
+        d.dispatch(Resize {
+            width,
+            height: 250.,
+        });
+        let r = d.reading.as_ref().unwrap();
+        let layout = Layout::new(d.size, d.preferences());
+        assert!(r.top_line(&layout).contains(&offset));
+        let start = r.position;
+        d.dispatch(Lines(-1));
+        d.dispatch(Lines(1));
+        assert_eq!(d.reading.as_ref().unwrap().position, start);
+        d.dispatch(Jump(0.413));
+    }
+    d.dispatch(Font(4));
+    drop(d);
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+    assert_eq!(d.history.recent[0].position, offset);
+    let layout = Layout::new(d.size, d.preferences());
+    assert!(
+        d.reading
+            .as_ref()
+            .unwrap()
+            .top_line(&layout)
+            .contains(&offset)
+    );
+}

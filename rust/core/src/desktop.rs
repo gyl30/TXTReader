@@ -2,7 +2,7 @@ use crate::{
     Action, Screen, Tab, background,
     book::{self, Book, BookError},
     history::{History, Store},
-    layout::Layout,
+    layout::{Anchor, Layout, Lines, block_starts},
     search::{Search, excerpt},
 };
 use encoding_rs::Encoding;
@@ -18,7 +18,8 @@ struct Reading {
     book: Book,
     position: usize,
     search: Search,
-    centered: bool,
+    anchor: Anchor,
+    blocks: Vec<usize>,
 }
 
 impl Reading {
@@ -29,22 +30,43 @@ impl Reading {
             .saturating_sub(1)
     }
 
-    fn top_line(&self, layout: &Layout) -> std::ops::Range<usize> {
-        self.position..layout.forward(&self.book.text, self.position, 1)
+    fn lines<'a>(&'a self, layout: &'a Layout) -> Lines<'a> {
+        Lines {
+            text: &self.book.text,
+            blocks: &self.blocks,
+            layout,
+        }
     }
 
-    fn jump(&mut self, pos: usize) {
-        self.centered = false;
-        let text = &self.book.text;
-        self.position = text.floor_char_boundary(pos.min(text.len() - 1));
+    fn top_line(&self, layout: &Layout) -> std::ops::Range<usize> {
+        self.position..self.lines(layout).forward(self.position, 1)
+    }
+
+    fn page_end(&self, layout: &Layout) -> usize {
+        self.lines(layout).forward(self.position, layout.rows)
+    }
+
+    fn move_to_row(&mut self, start: usize) {
+        self.position = start;
+        self.anchor = Anchor::Text(start);
+    }
+
+    fn place(&mut self, anchor: Anchor, layout: &Layout) {
+        let lines = self.lines(layout);
+        self.position = match anchor {
+            Anchor::Text(offset) => lines.line_start(offset),
+            Anchor::Match(offset) => lines.centered(offset),
+            Anchor::End => lines.backward(self.book.text.len(), layout.rows),
+        };
+        self.anchor = anchor;
     }
 
     fn select_match(&mut self, i: usize, layout: &Layout) {
-        self.centered = false;
         if let Some(&pos) = self.search.hits.get(i) {
             self.search.selected = i;
-            self.position = layout.centered(&self.book.text, pos);
-            self.centered = true;
+            self.place(Anchor::Match(pos), layout);
+        } else if matches!(self.anchor, Anchor::Match(_)) {
+            self.move_to_row(self.position);
         }
     }
 }
@@ -147,12 +169,16 @@ impl Desktop {
         self.history.open(path, &book.text, rule);
         let record = &mut self.history.recent[0];
         record.encoding = encoding.map(|e| e.name().to_owned());
-        self.reading = Some(Reading {
+        let mut reading = Reading {
+            blocks: block_starts(&book.text, 64 * 1024),
             book,
             position: record.position,
             search: Search::default(),
-            centered: false,
-        });
+            anchor: Anchor::Text(record.position),
+        };
+        let layout = Layout::new(self.size, &self.history.preferences);
+        reading.place(reading.anchor, &layout);
+        self.reading = Some(reading);
         self.tab = Tab::Chapters;
         self.scroll = None;
         self.notice.clear();
@@ -208,9 +234,9 @@ impl Desktop {
         }
         let Some(r) = &mut self.reading else { return };
         match self.tab {
-            Tab::Chapters => r.jump(r.book.chapters[i].offset),
+            Tab::Chapters => r.move_to_row(r.book.chapters[i].offset),
             Tab::Matches => r.select_match(i, layout),
-            Tab::Marks => r.jump(self.history.recent[0].bookmarks[i]),
+            Tab::Marks => r.place(Anchor::Text(self.history.recent[0].bookmarks[i]), layout),
             Tab::Recent => unreachable!(),
         }
     }
@@ -290,12 +316,13 @@ impl Desktop {
         }
         let new_layout = Layout::new(self.size, &self.history.preferences);
         if let Some(r) = &mut self.reading {
-            if layout != new_layout && r.centered {
-                r.select_match(r.search.selected, &new_layout);
+            if layout != new_layout {
+                r.place(r.anchor, &new_layout);
             }
             let record = &mut self.history.recent[0];
-            if record.position != r.position {
-                record.position = r.position;
+            let position = r.anchor.saved_position(r.position);
+            if record.position != position {
+                record.position = position;
                 self.dirty = true;
             }
         }
@@ -335,14 +362,21 @@ impl Desktop {
                     .chapter()
                     .saturating_add_signed(n as isize)
                     .min(r.book.chapters.len() - 1);
-                r.jump(r.book.chapters[i].offset);
+                r.move_to_row(r.book.chapters[i].offset);
             }
             Page(n) => lines = n.saturating_mul(layout.rows as i32),
             HalfPage(n) => lines = n.saturating_mul(layout.rows.div_ceil(2) as i32),
             Lines(n) => lines = n,
-            Home => r.jump(0),
-            End | Jump(1.) => r.jump(layout.backward(text, text.len(), layout.rows)),
-            Jump(f) => r.jump((f.clamp(0., 1.) * text.len() as f32) as usize),
+            Home => r.move_to_row(0),
+            End | Jump(1.) => {
+                self.scroll = None;
+                r.place(Anchor::End, &layout);
+            }
+            Jump(f) => {
+                let byte = (f.clamp(0., 1.) as f64 * text.len() as f64) as usize;
+                let target = text.floor_char_boundary(byte.min(text.len() - 1));
+                r.place(Anchor::Text(target), &layout);
+            }
             Search(query) => {
                 r.search = crate::search::Search::find(text, &query);
                 r.select_match(0, &layout);
@@ -386,9 +420,7 @@ impl Desktop {
                 Err(e) => self.notice = e.to_string(),
             },
             Auto => {
-                self.scroll = if self.scroll.is_some()
-                    || layout.forward(text, r.position, layout.rows) == text.len()
-                {
+                self.scroll = if self.scroll.is_some() || r.page_end(&layout) == text.len() {
                     None
                 } else {
                     Some(Instant::now())
@@ -410,21 +442,27 @@ impl Desktop {
             _ => return,
         }
         if lines != 0 {
-            let text = &r.book.text;
+            let len = r.book.text.len();
             let n = lines.unsigned_abs().min(1000) as usize;
             if lines < 0 {
-                r.jump(layout.backward(text, r.position, n));
+                r.move_to_row(r.lines(&layout).backward(r.position, n));
             } else {
-                if self.scroll.is_some()
-                    && layout.forward(text, r.position, layout.rows) == text.len()
-                {
+                let end = r.page_end(&layout);
+                if end == len {
                     self.scroll = None;
                     return;
                 }
-                let next = layout.forward(text, r.position, n);
-                if next < text.len() {
-                    r.jump(next);
+                let next = if n == layout.rows {
+                    end
                 } else {
+                    r.lines(&layout).forward(r.position, n)
+                };
+                if next < len {
+                    r.move_to_row(next);
+                } else {
+                    r.place(Anchor::End, &layout);
+                }
+                if self.scroll.is_some() && r.page_end(&layout) == len {
                     self.scroll = None;
                 }
             }
@@ -544,7 +582,7 @@ impl Desktop {
             screen.marked = self.current_bookmark().is_some();
             let page = self.cache.page.get_or_init(|| {
                 let layout = Layout::new(self.size, prefs);
-                let stop = layout.forward(text, r.position, layout.rows);
+                let stop = r.page_end(&layout);
                 let mut page = Page {
                     stop,
                     ..Page::default()

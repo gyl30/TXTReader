@@ -12,6 +12,7 @@ pub mod theme;
 
 pub use desktop::Desktop;
 pub use filename::display_name;
+pub use layout::{Anchor, block_starts};
 use serde::Serialize;
 use std::{ops::Range, path::PathBuf};
 

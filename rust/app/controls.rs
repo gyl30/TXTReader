@@ -21,7 +21,7 @@ impl App {
         }
     }
 
-    pub(super) fn shortcuts(&mut self, ctx: &egui::Context, height: f32) {
+    pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
         let pressed = |key| ctx.input(|i| i.key_pressed(key));
         if pressed(Key::Escape) {
             if self.confirm_clear {
@@ -70,13 +70,11 @@ impl App {
             self.rule_edit = Some(self.history.recent[0].rule.clone());
             return;
         }
-        let page = (height - if self.fullscreen { 20. } else { 100. }).max(1.);
-        let prefs = &mut self.history.preferences;
-        let line = prefs.font_size * prefs.line_spacing;
+        let prefs = &self.history.preferences;
         let reader = self.reader.as_mut().unwrap();
         for (key, dir) in [(Key::D, 0.5), (Key::U, -0.5), (Key::F, 1.), (Key::B, -1.)] {
             if command(key) {
-                reader.view.scroll(page * dir);
+                reader.view.scroll_pages(dir);
                 return;
             }
         }
@@ -91,13 +89,13 @@ impl App {
                     .retain(|event| !matches!(event,egui::Event::Text(s) if s=="/"))
             });
         } else if pressed(Key::ArrowDown) || pressed(Key::J) {
-            reader.view.scroll(line);
+            reader.view.scroll_lines(1.);
         } else if pressed(Key::ArrowUp) || pressed(Key::K) {
-            reader.view.scroll(-line);
+            reader.view.scroll_lines(-1.);
         } else if pressed(Key::PageDown) || pressed(Key::Space) {
-            reader.view.scroll(page);
+            reader.view.scroll_pages(1.);
         } else if pressed(Key::PageUp) {
-            reader.view.scroll(-page);
+            reader.view.scroll_pages(-1.);
         } else if pressed(Key::Home) {
             reader.view.jump(0);
         } else if pressed(Key::End) || (mods.shift && pressed(Key::G)) {
