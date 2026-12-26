@@ -42,6 +42,8 @@ class test_text : public QObject
         QTest::newRow("big5") << QByteArray() << QByteArray("BIG5");
         QTest::newRow("utf-16le") << QByteArray("\xFF\xFE") << QByteArray("UTF-16LE");
         QTest::newRow("utf-16be") << QByteArray("\xFE\xFF") << QByteArray("UTF-16BE");
+        QTest::newRow("utf-32le") << QByteArray("\xFF\xFE\x00\x00", 4) << QByteArray("UTF-32LE");
+        QTest::newRow("utf-32be") << QByteArray("\x00\x00\xFE\xFF", 4) << QByteArray("UTF-32BE");
     }
 
     void decodes_common_encodings()
@@ -50,6 +52,10 @@ class test_text : public QObject
         QFETCH(QByteArray, encoding);
         const QString text = "第一章 開始\n" + kSentence.repeated(30) + "第二章 繼續\n" + kSentence.repeated(30);
         const auto loaded = encoding::decode_text(prefix + encode(text, encoding.constData()));
+        if (!prefix.isEmpty())
+        {
+            QCOMPARE(QByteArray::fromStdString(loaded.encoding), encoding);
+        }
         QCOMPARE(loaded.text, text);
         QCOMPARE(titles(loaded.text), QStringList({"第一章 開始", "第二章 繼續"}));
     }

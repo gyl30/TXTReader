@@ -27,6 +27,10 @@ static std::string encoding_from_bom(const QByteArray& data)
     {
         return "UTF-32LE";
     }
+    if (data.startsWith(QByteArray("\x00\x00\xFE\xFF", 4)))
+    {
+        return "UTF-32BE";
+    }
     if (data.startsWith("\xFF\xFE"))
     {
         return "UTF-16LE";

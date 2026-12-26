@@ -9,3 +9,4 @@ endfunction()
 
 add_qt_test(test_text)
 add_qt_test(test_reader)
+add_qt_test(test_fuzz)
