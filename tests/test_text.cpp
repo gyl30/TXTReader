@@ -125,6 +125,25 @@ class test_text : public QObject
         QCOMPARE(encoding::decode_text(encode(text, encoding.constData()) + damage).text, text);
     }
 
+    void damaged_character_does_not_garble_the_rest_data()
+    {
+        QTest::addColumn<QByteArray>("encoding");
+        QTest::addColumn<QByteArray>("bom");
+        QTest::addColumn<QByteArray>("damage");
+        QTest::newRow("utf-16le") << QByteArray("UTF-16LE") << QByteArray("\xFF\xFE") << QByteArray("\x00\xD8", 2);
+        QTest::newRow("utf-16be") << QByteArray("UTF-16BE") << QByteArray("\xFE\xFF") << QByteArray("\xDC\x00", 2);
+        QTest::newRow("utf-32le") << QByteArray("UTF-32LE") << QByteArray("\xFF\xFE\x00\x00", 4) << QByteArray("\x00\x00\x11\x00", 4);
+    }
+
+    void damaged_character_does_not_garble_the_rest()
+    {
+        QFETCH(QByteArray, encoding);
+        QFETCH(QByteArray, bom);
+        QFETCH(QByteArray, damage);
+        const QByteArray sentence = encode(kSentence, encoding.constData());
+        QCOMPARE(encoding::decode_text(bom + sentence + damage + sentence).text, kSentence + kSentence);
+    }
+
     void detects_encoding_after_long_ascii_header_data()
     {
         QTest::addColumn<QByteArray>("encoding");
@@ -188,6 +207,12 @@ class test_text : public QObject
     {
         QCOMPARE(titles("第九十九章 甲\n正文第一百章 乙\n正文第一百零一章 丙\n正文第一百一十章 丁\n第一百一十一章 戊\n"),
                  QStringList({"第九十九章 甲", "第一百章 乙", "第一百零一章 丙", "第一百一十章 丁", "第一百一十一章 戊"}));
+    }
+
+    void indented_heading_line_is_one_chapter()
+    {
+        const QString heading = "第1章 " + QString("甲").repeated(31) + "第2章";
+        QCOMPARE(titles(QString(10, ' ') + heading + "\n" + body() + "第3章 丙\n" + body()), QStringList({heading, "第3章 丙"}));
     }
 
     void ignores_chapters_mentioned_in_text_data()
@@ -280,6 +305,13 @@ class test_text : public QObject
         QCOMPARE(parser::excerpt(text, sword, 100), QString("他握紧了手中的长剑"));
         QCOMPARE(parser::excerpt(text, text.size()), QString());
         QVERIFY(parser::excerpt(QString("长").repeated(1000), 0).size() < 100);
+    }
+
+    void excerpt_keeps_characters_whole()
+    {
+        const QString text = "字" + QString("😀").repeated(100);
+        QVERIFY(parser::excerpt(text, 0).isValidUtf16());
+        QVERIFY(parser::excerpt(text, 21, 3).isValidUtf16());
     }
 
     void former_default_rules_are_recognized()

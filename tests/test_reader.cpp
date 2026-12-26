@@ -427,6 +427,31 @@ class test_reader : public QObject
         }
     }
 
+    void selected_text_stays_readable_over_search_matches()
+    {
+        reader r;
+        r.open_and_wait(write_file("select-match.txt", QString("第1章 标题\n" + QString("竹林").repeated(400) + "\n").toUtf8()));
+        r.search("竹林");
+        auto* viewport = r.view->viewport();
+        QTest::mousePress(viewport, Qt::LeftButton, {}, QPoint(viewport->width() / 2, 5));
+        const QPoint end(viewport->width() / 2, viewport->height() - 5);
+        QMouseEvent move(QEvent::MouseMove, end, viewport->mapToGlobal(end), Qt::NoButton, Qt::LeftButton, {});
+        QApplication::sendEvent(viewport, &move);
+        QVERIFY(r.copy_selection().size() > 20);
+
+        const auto background = find_reading_background(settings_manager().get_background_id());
+        const QImage image = viewport->grab().toImage();
+        int unreadable = 0;
+        for (int y = viewport->height() / 3; y < viewport->height() / 2; ++y)
+        {
+            for (int x = 0; x < image.width(); ++x)
+            {
+                unreadable += image.pixelColor(x, y) == background.text ? 1 : 0;
+            }
+        }
+        QCOMPARE(unreadable, 0);
+    }
+
     void font_change_keeps_position()
     {
         reader r;
@@ -472,6 +497,26 @@ class test_reader : public QObject
         }
         QCOMPARE(previous, 0);
         QVERIFY2(most_loaded < 30, qPrintable(QString::number(most_loaded)));
+    }
+
+    void enlarging_window_fills_it_with_text()
+    {
+        reader r;
+        r.window->resize(900, 300);
+        r.open_and_wait(write_book("grow.txt", 60, 1));
+        r.window->resize(900, 1400);
+        QTRY_VERIFY(!r.view->needs_next_chapter());
+    }
+
+    void search_highlight_is_quick_in_a_book_without_line_breaks()
+    {
+        reader r;
+        r.open_and_wait(write_file("one-line.txt", kSentence.trimmed().repeated(600).toUtf8()));
+        r.view->set_search_highlight("的", {0, 0});
+        QElapsedTimer timer;
+        timer.start();
+        r.view->viewport()->grab();
+        QVERIFY2(timer.elapsed() < 1000, qPrintable(QString::number(timer.elapsed())));
     }
 
     void next_result_lands_on_each_match()
@@ -1208,6 +1253,19 @@ class test_reader : public QObject
         QCOMPARE(bookmarks->model()->rowCount(), 0);
         r.open_and_wait(write_book("bookmark-serial.txt", 15, 60));
         QCOMPARE(bookmarks->model()->rowCount(), 1);
+    }
+
+    void bookmark_past_the_end_of_a_shortened_book_is_not_listed()
+    {
+        reader r;
+        r.open_and_wait(write_book("shortened.txt", 10, 60));
+        emit r.window->book_end_triggered();
+        r.settle();
+        emit r.window->bookmark_toggled(r.view->top_line());
+        auto* bookmarks = sidebar_list(r, "bookmarkList");
+        QCOMPARE(bookmarks->model()->rowCount(), 1);
+        r.open_and_wait(write_book("shortened.txt", 5, 60));
+        QCOMPARE(bookmarks->model()->rowCount(), 0);
     }
 
     void typing_in_search_box_does_not_add_bookmark()

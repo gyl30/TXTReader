@@ -173,6 +173,10 @@ void novel_view::relayout_and_redraw()
     relayout_all_chapters();
     update_scrollbar();
     viewport()->update();
+    if (needs_next_chapter())    // 窗口变大或字号变小后，已加载的章节可能填不满
+    {
+        emit need_next_chapter();
+    }
 }
 
 const chapter_layout* novel_view::find_chapter(int chapter_index) const
@@ -267,6 +271,26 @@ bool novel_view::scroll_to_top(const ChapterPosition& position) { return scroll_
 
 bool novel_view::scroll_to_center(const ChapterPosition& position) { return scroll_to(line_top(position) - (viewport()->height() / 2.0)); }
 
+// 高度在 top 和 bottom 之间的各行文字。
+static text_range visible_text(const QTextLayout& layout, qreal top, qreal bottom)
+{
+    text_range range;
+    for (int i = 0; i < layout.lineCount(); ++i)
+    {
+        const QTextLine line = layout.lineAt(i);
+        if (line.y() > bottom)
+        {
+            break;
+        }
+        if (line.y() + line.height() < top)
+        {
+            range.start = line.textStart() + line.textLength();
+        }
+        range.end = line.textStart() + line.textLength();
+    }
+    return range;
+}
+
 void novel_view::paintEvent(QPaintEvent* event)
 {
     QPainter painter(viewport());
@@ -303,18 +327,20 @@ void novel_view::paintEvent(QPaintEvent* event)
                 continue;
             }
 
+            const text_range visible = visible_text(*para.text_layout, visible_rect.top() - para_top_y, visible_rect.bottom() - para_top_y);
             QPointF draw_position(column_left_, para_top_y);
             painter.setPen(para.is_heading ? background_.heading : background_.text);
             QVector<QTextLayout::FormatRange> formatting;
+            append_search_formats(chapter.chapter_index, para, visible, formatting);
 
-            if (selection_visible)
+            if (selection_visible)    // 选区放在最后，盖住搜索高亮，否则重叠处的文字看不清
             {
                 text_position para_start_pos = {chapter.chapter_index, para_idx, 0};
                 text_position para_end_pos = {chapter.chapter_index, para_idx, static_cast<int>(para.text_layout->text().length())};
                 if (!(selection_end_pos < para_start_pos || selection_start_pos > para_end_pos))
                 {
-                    int start = (selection_start_pos > para_start_pos) ? selection_start_pos.char_index : 0;
-                    int end = (selection_end_pos < para_end_pos) ? selection_end_pos.char_index : para_end_pos.char_index;
+                    const int start = std::max(visible.start, (selection_start_pos > para_start_pos) ? selection_start_pos.char_index : 0);
+                    const int end = std::min(visible.end, (selection_end_pos < para_end_pos) ? selection_end_pos.char_index : para_end_pos.char_index);
                     if (start < end)
                     {
                         QTextLayout::FormatRange selection_range;
@@ -327,70 +353,7 @@ void novel_view::paintEvent(QPaintEvent* event)
                 }
             }
 
-            append_search_formats(chapter.chapter_index, para, formatting);
-
-            if (!formatting.isEmpty())
-            {
-                para.text_layout->draw(&painter, draw_position, formatting);
-            }
-            else
-            {
-                int line_count = para.text_layout->lineCount();
-                if (line_count == 0)
-                {
-                    continue;
-                }
-
-                qreal para_start_y = draw_position.y();
-                int first_visible_line = 0;
-                int last_visible_line = line_count - 1;
-
-                int low = 0;
-                int high = line_count - 1;
-                while (low <= high)
-                {
-                    int mid = (low + high) / 2;
-                    const QTextLine& line = para.text_layout->lineAt(mid);
-                    qreal line_bottom = para_start_y + line.y() + line.height();
-                    if (line_bottom < visible_rect.top())
-                    {
-                        low = mid + 1;
-                    }
-                    else
-                    {
-                        high = mid - 1;
-                    }
-                }
-                first_visible_line = low;
-
-                low = 0;
-                high = line_count - 1;
-                while (low <= high)
-                {
-                    int mid = (low + high) / 2;
-                    const QTextLine& line = para.text_layout->lineAt(mid);
-                    qreal line_top = para_start_y + line.y();
-                    if (line_top > visible_rect.bottom())
-                    {
-                        high = mid - 1;
-                    }
-                    else
-                    {
-                        low = mid + 1;
-                    }
-                }
-                last_visible_line = high;
-
-                for (int i = first_visible_line; i <= last_visible_line; ++i)
-                {
-                    if (i < 0 || i >= line_count)
-                    {
-                        continue;
-                    }
-                    const QTextLine& line = para.text_layout->lineAt(i);
-                    line.draw(&painter, draw_position);
-                }
-            }
+            para.text_layout->draw(&painter, draw_position, formatting, visible_rect);
         }
     }
 }
@@ -458,7 +421,11 @@ void novel_view::set_search_highlight(const QString& keyword, const ChapterPosit
     viewport()->update();
 }
 
-void novel_view::append_search_formats(int chapter_index, const paragraph_layout& para, QVector<QTextLayout::FormatRange>& formatting) const
+// 只标出可见的匹配：排版引擎处理大量格式很慢，一段几万字时会卡住界面。
+void novel_view::append_search_formats(int chapter_index,
+                                       const paragraph_layout& para,
+                                       const text_range& visible,
+                                       QVector<QTextLayout::FormatRange>& formatting) const
 {
     if (search_keyword_.isEmpty())
     {
@@ -466,8 +433,13 @@ void novel_view::append_search_formats(int chapter_index, const paragraph_layout
     }
     const QString text = para.text_layout->text();
     qsizetype from = para.indent_length;
-    while ((from = text.indexOf(search_keyword_, from, Qt::CaseSensitive)) != -1)
+    while ((from = text.indexOf(search_keyword_, from, Qt::CaseSensitive)) != -1 && from < visible.end)
     {
+        if (from + search_keyword_.size() <= visible.start)
+        {
+            from += search_keyword_.size();
+            continue;
+        }
         const ChapterPosition match{chapter_index, para.source_offset + from - para.indent_length};
         QTextLayout::FormatRange range;
         range.start = static_cast<int>(from);

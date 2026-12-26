@@ -17,7 +17,16 @@ QString excerpt(const QString& text, qsizetype offset, qsizetype leading)
     {
         --start;
     }
-    const QStringView rest = QStringView(text).mid(start, kExcerptLength);
+    QStringView rest = QStringView(text).mid(start, kExcerptLength);
+    // 表情和生僻字占两个 QChar，两端都不能只留半个
+    if (!rest.isEmpty() && rest.front().isLowSurrogate())
+    {
+        rest = rest.mid(1);
+    }
+    if (!rest.isEmpty() && rest.back().isHighSurrogate())
+    {
+        rest.chop(1);
+    }
     const qsizetype newline = rest.indexOf(QChar('\n'));
     return rest.left(newline == -1 ? rest.size() : newline).trimmed().toString();
 }

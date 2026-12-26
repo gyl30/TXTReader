@@ -1,5 +1,6 @@
 #include "text_loader.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <exception>
 #include <memory>
@@ -19,6 +20,16 @@ namespace encoding
 {
 
 static constexpr const char* kUtf16Native = Q_BYTE_ORDER == Q_LITTLE_ENDIAN ? "UTF-16LE" : "UTF-16BE";
+
+// UTF-16 和 UTF-32 要整个字符跳过，否则后面的文字会错位。
+static size_t code_unit_size(const std::string& encoding)
+{
+    if (encoding.rfind("UTF-16", 0) == 0)
+    {
+        return 2;
+    }
+    return encoding.rfind("UTF-32", 0) == 0 ? 4 : 1;
+}
 
 // 整块转换，跳过无法识别的字节。编码不受支持时返回 null。
 static QString convert_with_iconv(const QByteArray& data, const std::string& encoding)
@@ -51,8 +62,9 @@ static QString convert_with_iconv(const QByteArray& data, const std::string& enc
         }
         else if (error == EILSEQ && input_left > 0)    // glibc 对个别 UHC 字节会先消费完输入再报错
         {
-            ++input;
-            --input_left;
+            const size_t skipped = std::min(input_left, code_unit_size(encoding));
+            input += skipped;
+            input_left -= skipped;
         }
         else
         {

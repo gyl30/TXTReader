@@ -154,7 +154,9 @@ void app_controller::on_file_loaded(quint64 request_id, const novel_load_result&
     settings_manager_->update_recent_files(app_state_->file_path(), result.content_id);
     app_state_->set_content_id(result.content_id);
     app_state_->set_chapters(result.chapters, result.text);
-    app_state_->set_bookmarks(settings_manager_->load_bookmarks(app_state_->file_path(), result.content_id));
+    QList<qsizetype> bookmarks = settings_manager_->load_bookmarks(app_state_->file_path(), result.content_id);
+    bookmarks.removeIf([&result](qsizetype offset) { return offset >= result.text.size(); });    // 文件变短后，有些书签的位置已不存在
+    app_state_->set_bookmarks(bookmarks);
     main_window_->show_transient_status_message(QString("找到 %1 个章节").arg(result.chapters.size()), 3000);
     settings_manager_->save_progress(app_state_->file_path(), result.content_id, start_offset);
     open_position({txtreader::parser::locate(result.chapters, start_offset), scroll_alignment::top});

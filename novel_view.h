@@ -38,6 +38,12 @@ struct text_position
     int char_index = -1;
 };
 
+struct text_range
+{
+    int start = 0;
+    int end = 0;
+};
+
 class novel_view : public QAbstractScrollArea
 {
     Q_OBJECT
@@ -97,7 +103,10 @@ class novel_view : public QAbstractScrollArea
     bool scroll_to(qreal y);
     void scroll_by(int distance);
     [[nodiscard]] bool has_selection() const;
-    void append_search_formats(int chapter_index, const paragraph_layout& para, QVector<QTextLayout::FormatRange>& formatting) const;
+    void append_search_formats(int chapter_index,
+                               const paragraph_layout& para,
+                               const text_range& visible,
+                               QVector<QTextLayout::FormatRange>& formatting) const;
     void update_scrollbar();
     [[nodiscard]] text_position map_point_to_text_position(const QPoint& point) const;
     [[nodiscard]] QString selected_text() const;

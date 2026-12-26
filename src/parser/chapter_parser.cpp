@@ -222,6 +222,15 @@ static QList<ChapterInfo> merge_short_chapters(const QString& text, const QList<
     return result;
 }
 
+static bool is_heading_line(const QString& text, qsizetype position)
+{
+    static const QRegularExpression heading = compile(default_chapter_regex());
+    const qsizetype line_start = text.lastIndexOf('\n', position) + 1;
+    const qsizetype newline = text.indexOf('\n', position);
+    const qsizetype line_end = newline == -1 ? text.size() : newline;
+    return heading.match(QStringView(text).mid(line_start, line_end - line_start)).hasMatch();    // 只传这一行，否则每次都会检查全文的编码
+}
+
 // 有些文件丢了换行，标题粘在上一段末尾。只在行首标题的章节号之间有空缺时，用它们填补。
 static QList<ChapterInfo> fill_with_glued_headings(const QString& text, const QList<ChapterInfo>& chapters)
 {
@@ -250,15 +259,11 @@ static QList<ChapterInfo> fill_with_glued_headings(const QString& text, const QL
         {
             const auto match = it.next();
             const qint64 number = parse_number(match.capturedView(1));
-            if (number > lower && (!bounded || number < anchors[i].number))
+            const bool fills_gap = number > lower && (!bounded || number < anchors[i].number);
+            if (fills_gap && !is_heading_line(text, match.capturedStart(0)))
             {
                 candidates.append({{match.captured(0).trimmed(), match.capturedStart(0)}, number});
             }
-        }
-        // 行首标题自己所在的那一行不参与
-        while (has_next && it.hasNext() && it.peekNext().capturedStart(0) < end + anchors[i].chapter.title.size() + 1)
-        {
-            it.next();
         }
         qint64 last = lower;
         for (const numbered_heading& heading : longest_increasing(candidates))
