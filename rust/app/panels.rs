@@ -4,7 +4,7 @@ use eframe::egui::{
     self, Button, Frame, Key, Label, Panel, RichText, ScrollArea, Slider, TextEdit, Ui, Window,
 };
 
-use super::{App, Tab, filename};
+use super::{App, Tab};
 use crate::{book, history::Preferences, reader::excerpt};
 use txtreader_core::{commands, theme::Theme};
 
@@ -18,12 +18,12 @@ impl App {
             if ui
                 .add_sized(
                     [ui.available_width(), 32.],
-                    Button::new(filename(&item.path)).truncate(),
+                    Button::new(item.display_name()).truncate(),
                 )
-                .on_hover_text(item.path.display().to_string())
+                .on_hover_text(item.path().display().to_string())
                 .clicked()
             {
-                selected = Some(item.path.clone());
+                selected = Some(item.path().to_owned());
             }
         }
         let count = self
@@ -135,14 +135,16 @@ impl App {
                 self.reveal = true;
             }
         }
-        let pos = reader.view.position();
-        let marked = self.history.recent[0].bookmarks.binary_search(&pos).is_ok();
+        let line = reader.view.top_line();
+        let marked = self.history.recent[0]
+            .bookmark_on_line(line.clone())
+            .is_some();
         if ui
             .selectable_label(marked, commands::mark_label(marked))
             .on_hover_text("切换书签  M")
             .clicked()
         {
-            self.toggle_mark(pos);
+            self.toggle_mark(line);
         }
         ui.separator();
         if ui
@@ -186,13 +188,18 @@ impl App {
 
     fn find_bar(&mut self, ui: &mut Ui) {
         ui.label("全文搜索");
-        let response = ui.add(
-            TextEdit::singleline(&mut self.input)
-                .desired_width((ui.available_width() - 375.).clamp(90., 440.))
-                .hint_text("输入关键词，按回车查找"),
-        );
+        let mut field = TextEdit::singleline(&mut self.input)
+            .desired_width((ui.available_width() - 375.).clamp(90., 440.))
+            .hint_text("输入关键词，按回车查找")
+            .show(ui);
+        let response = field.response;
         if std::mem::take(&mut self.focus_search) {
             response.request_focus();
+            field
+                .state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::select_all(&field.galley)));
+            field.state.store(ui.ctx(), response.id);
         }
         let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         if ui.button("查找").clicked() || submitted || (response.changed() && self.input.is_empty())
@@ -287,7 +294,7 @@ impl App {
             });
         });
         if let Some(encoding) = change {
-            self.load(ui.ctx(), self.history.recent[0].path.clone(), encoding);
+            self.load(ui.ctx(), self.history.recent[0].path().to_owned(), encoding);
         }
     }
 
@@ -319,7 +326,7 @@ impl App {
                     Tab::Chapters => (reader.book.chapters.len(), Some(reader.chapter())),
                     Tab::Marks => (
                         marks.len(),
-                        marks.binary_search(&reader.view.position()).ok(),
+                        self.history.recent[0].bookmark_on_line(reader.view.top_line()),
                     ),
                     Tab::Matches => (
                         reader.search.hits.len(),

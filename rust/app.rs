@@ -3,7 +3,7 @@ mod controls;
 mod panels;
 
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::mpsc::{self, Receiver, TryRecvError},
     time::{Duration, Instant},
 };
@@ -16,6 +16,7 @@ use crate::{
     book::Book,
     history::{History, Store},
     reader::Reader,
+    viewport::MenuAction,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -52,13 +53,6 @@ pub struct App {
     notice: Option<String>,
     store: Option<Store>,
     dirty_since: Option<Instant>,
-}
-
-fn filename(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
 }
 
 impl App {
@@ -135,7 +129,7 @@ impl App {
                     }
                     _ => Err(err),
                 })
-                .map_err(|err| format!("{} · {err}", filename(&path)))
+                .map_err(|err| format!("{} · {err}", txtreader_core::display_name(&path)))
                 .map(|book| Opened {
                     path,
                     book,
@@ -165,12 +159,12 @@ impl App {
                 return;
             }
         };
-        ctx.send_viewport_cmd(ViewportCommand::Title(format!(
-            "{} · TXTReader",
-            filename(&opened.path)
-        )));
         self.history
             .open(opened.path, &opened.book.text, opened.rule);
+        ctx.send_viewport_cmd(ViewportCommand::Title(format!(
+            "{} · TXTReader",
+            self.history.recent[0].display_name()
+        )));
         self.history.recent[0].encoding = opened.encoding.map(|enc| enc.name().to_owned());
         self.reader = Some(Reader::new(opened.book, self.history.recent[0].position));
         self.input.clear();
@@ -200,14 +194,14 @@ impl App {
         }
     }
 
-    fn toggle_mark(&mut self, pos: usize) {
-        let marks = &mut self.history.recent[0].bookmarks;
-        match marks.binary_search(&pos) {
-            Ok(i) => {
-                marks.remove(i);
-            }
-            Err(i) => marks.insert(i, pos),
-        }
+    fn show_bookmarks(&mut self) {
+        self.history.preferences.sidebar = true;
+        self.tab = Tab::Marks;
+        self.reveal = true;
+    }
+
+    fn toggle_mark(&mut self, line: std::ops::Range<usize>) {
+        self.history.recent[0].toggle_bookmark(line);
         self.changed();
     }
 
@@ -222,12 +216,12 @@ impl App {
             reader.view.scroll(prefs.speed * elapsed);
             ui.ctx().request_repaint();
         }
-        let mark = reader.view.show(
+        let action = reader.view.show(
             ui,
             &reader.book.text,
             prefs,
-            &reader.search.query,
-            reader.search.active(),
+            &reader.search,
+            &self.history.recent[0].bookmarks,
         );
         if reader.view.at_end() {
             reader.scrolling = false;
@@ -237,8 +231,10 @@ impl App {
             self.history.recent[0].position = pos;
             self.changed();
         }
-        if let Some(offset) = mark {
-            self.toggle_mark(offset);
+        match action {
+            Some(MenuAction::ToggleBookmark(line)) => self.toggle_mark(line),
+            Some(MenuAction::ShowBookmarks) => self.show_bookmarks(),
+            None => {}
         }
     }
 

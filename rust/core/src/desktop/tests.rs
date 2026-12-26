@@ -1,5 +1,7 @@
 mod fuzz;
 
+use std::path::Path;
+
 use super::*;
 use crate::Action::*;
 
@@ -32,13 +34,16 @@ fn navigation_search_bookmark_and_restart() {
     d.dispatch(Search("溪流".into()));
     assert!(d.key("n", false, false));
     let screen = d.screen();
-    assert!(screen.body.starts_with("溪流 2"));
+    let hit = screen.active_hit.unwrap();
+    assert!(screen.body[hit..].starts_with("溪流 2"));
+    assert!(hit > 0);
     assert_eq!(screen.highlights.len(), 1);
-    assert_eq!(screen.highlights[0], 0.."溪流".len());
+    assert_eq!(screen.highlights[0], hit..hit + "溪流".len());
     assert_eq!(screen.selected, Some(1));
     d.key("n", false, true);
     d.key("n", false, true);
-    assert!(d.screen().body.starts_with("溪流 6"));
+    let last = d.screen();
+    assert!(last.body[last.active_hit.unwrap()..].starts_with("溪流 6"));
     d.dispatch(Rule("^第[0-9]+章".into()));
     d.dispatch(Rule("(".into()));
     assert!(d.screen().status.contains("规则无效"));
@@ -46,7 +51,7 @@ fn navigation_search_bookmark_and_restart() {
     let mut d = session(dir.path());
     d.dispatch(Item(0));
     assert_eq!(d.screen().rule, "^第[0-9]+章");
-    assert!(d.screen().body.starts_with("溪流 6"));
+    assert_eq!(d.screen().body, last.body);
     d.key("'", false, false);
     assert_eq!(d.screen().items.len(), 1);
     d.dispatch(Item(0));
@@ -105,7 +110,8 @@ fn list_pages_resolve_absolute_offsets_and_invalid_items_are_ignored() {
     d.dispatch(Item(200));
     assert!(d.screen().body.starts_with("条目 0\n"));
     d.dispatch(Item(3));
-    assert!(d.screen().body.starts_with("条目 203\n"));
+    let page = d.screen();
+    assert!(page.body[page.active_hit.unwrap()..].starts_with("条目 203\n"));
     d.dispatch(ListPage(i32::MAX));
     assert_eq!(d.screen().items.len(), 7);
     d.dispatch(Item(6));
@@ -271,7 +277,7 @@ fn result_navigation_uses_hit_count_and_page_bounds() {
     assert!(!d.screen().enabled(&NextMatch(false)));
     d.dispatch(Search("山色".into()));
     let first = d.screen();
-    assert_eq!(first.active_hit, Some(0));
+    assert_eq!(first.active_hit, first.body.find("山色"));
     assert!(first.enabled(&NextMatch(false)));
     assert!(first.paged() && !first.can_prev_group && first.can_next_group);
     d.dispatch(ListPage(1));
@@ -279,4 +285,106 @@ fn result_navigation_uses_hit_count_and_page_bounds() {
     assert!(last.paged() && last.can_prev_group && !last.can_next_group);
     assert_eq!(first.body_revision, last.body_revision);
     assert_ne!(first.items_revision, last.items_revision);
+}
+
+#[test]
+fn wider_lines_reveal_existing_bookmarks_instead_of_duplicating_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("折行.txt");
+    std::fs::write(&path, "江河万里山川日月\n".repeat(20)).unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+    d.dispatch(Resize {
+        width: 70.,
+        height: 150.,
+    });
+    d.dispatch(Lines(1));
+    d.dispatch(ToggleMark);
+    let saved = d.history.recent[0].bookmarks[0];
+    assert!(saved > 0 && saved < "江河万里山川日月".len());
+    d.dispatch(Home);
+    assert!(!d.screen().marked);
+    d.dispatch(Resize {
+        width: 550.,
+        height: 150.,
+    });
+    assert!(d.screen().marked);
+    d.dispatch(Tab(crate::Tab::Marks));
+    assert_eq!(d.screen().selected, Some(0));
+    d.dispatch(ToggleMark);
+    assert!(d.screen().items.is_empty());
+    d.dispatch(ToggleMark);
+    d.dispatch(DeleteMark);
+    assert!(d.screen().items.is_empty());
+}
+
+#[test]
+fn search_centers_the_hit_and_resizing_stops_following_after_manual_navigation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("查找.txt");
+    std::fs::write(&path, "风\n".repeat(30)).unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+    let row = d.preferences().font_size * d.preferences().line_spacing;
+    d.dispatch(Resize {
+        width: 300.,
+        height: 5.1 * row,
+    });
+    d.dispatch(Search("风".into()));
+    d.dispatch(Item(14));
+    assert_eq!(d.screen().active_hit, Some(2 * "风\n".len()));
+    d.dispatch(Resize {
+        width: 300.,
+        height: 3.1 * row,
+    });
+    assert_eq!(d.screen().active_hit, Some("风\n".len()));
+    d.dispatch(Home);
+    d.dispatch(Resize {
+        width: 300.,
+        height: 5.1 * row,
+    });
+    assert_eq!(d.screen().active_hit, None);
+    assert_eq!(d.screen().progress, 0.);
+    d.dispatch(Item(29));
+    assert_eq!(d.screen().active_hit, Some(4 * "风\n".len()));
+}
+
+#[test]
+fn repaired_title_reopens_original_path_with_bookmarks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ÈýÌå.txt");
+    std::fs::rename(novel(dir.path()), &path).unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path.clone()));
+    assert_eq!(d.screen().title, "三体.txt · TXTReader");
+    d.dispatch(Chapter(2));
+    d.dispatch(ToggleMark);
+    let page = d.screen().body;
+    drop(d);
+
+    let mut d = session(dir.path());
+    assert_eq!(d.screen().items.as_slice(), ["三体.txt"]);
+    assert_eq!(d.history.recent[0].path(), path);
+    d.dispatch(Item(0));
+    assert_eq!(d.screen().body, page);
+    assert!(d.screen().marked);
+    assert!(!dir.path().join("三体.txt").exists());
+}
+
+#[test]
+fn font_family_can_be_changed_and_reset_without_losing_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    d.dispatch(Chapter(1));
+    let page = d.screen();
+    d.dispatch(FontFamily("Noto Serif CJK SC".into()));
+    assert_eq!(d.screen().body, page.body);
+    assert_eq!(d.screen().font_size, page.font_size);
+    drop(d);
+    let mut d = session(dir.path());
+    assert_eq!(d.screen().font_family, "Noto Serif CJK SC");
+    d.dispatch(FontFamily(String::new()));
+    drop(d);
+    assert!(session(dir.path()).screen().font_family.is_empty());
 }

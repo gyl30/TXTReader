@@ -91,8 +91,27 @@ fn decoded_text_chapters_and_search_offsets() {
             .map(|c| (c.offset, c.title))
             .collect();
         assert_eq!(actual, chapters, "seed={seed}");
-        let search = Search::find(&book.text, query);
+        let mut search = Search::find(&book.text, query);
         assert_eq!(search.hits, hits, "seed={seed}");
         assert_eq!(search.active(), hits.first().copied(), "seed={seed}");
+        if !hits.is_empty() {
+            search.selected = rng.usize(0..hits.len());
+            let pos = hits[search.selected];
+            let start = text.floor_char_boundary(rng.usize(0..pos + query.len()));
+            let end = text.ceil_char_boundary(rng.usize(pos + 1..=text.len()));
+            let expected: Vec<_> = hits
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &at)| {
+                    let part = at.max(start)..(at + query.len()).min(end);
+                    (!part.is_empty()).then_some((part, i == search.selected))
+                })
+                .collect();
+            assert_eq!(
+                search.visible(start..end).collect::<Vec<_>>(),
+                expected,
+                "seed={seed}"
+            );
+        }
     }
 }

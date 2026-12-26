@@ -2,6 +2,7 @@ pub mod background;
 pub mod book;
 pub mod commands;
 mod desktop;
+mod filename;
 #[cfg(test)]
 mod fuzz;
 pub mod history;
@@ -10,6 +11,7 @@ pub mod search;
 pub mod theme;
 
 pub use desktop::Desktop;
+pub use filename::display_name;
 use serde::Serialize;
 use std::{ops::Range, path::PathBuf};
 
@@ -41,6 +43,7 @@ pub enum Action {
     ToggleMark,
     DeleteMark,
     Rule(String),
+    FontFamily(String),
     Font(i32),
     Spacing(i32),
     LetterSpacing(i32),
@@ -76,6 +79,7 @@ pub struct Screen {
     pub selected: Option<usize>,
     pub tab: Tab,
     pub sidebar: bool,
+    pub font_family: String,
     pub font_size: f32,
     pub line_spacing: f32,
     pub letter_spacing: f32,

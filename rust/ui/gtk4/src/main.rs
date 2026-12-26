@@ -19,8 +19,10 @@ enum Message {
     Act(Action),
     Open,
     Rule,
+    ChooseFont,
     Key(String, bool, bool),
     SearchFocus,
+    HideSearch,
     CloseSearch,
     ReadFocus,
 }
@@ -49,6 +51,11 @@ fn command(row: &Row, tx: &Sender<Message>, cmd: commands::Command) -> Button {
 
 fn row() -> Row {
     Row::new(Horizontal, 5)
+}
+
+fn font_family(screen: &Screen) -> Option<&str> {
+    let family = screen.font_family.as_str();
+    (!family.is_empty() && !family.contains('\0')).then_some(family)
 }
 
 struct Ui {
@@ -166,6 +173,10 @@ impl Ui {
         }
         style.append(&layout);
         let appearance = row();
+        let font = tx.clone();
+        button(&appearance, "字体", move || {
+            let _ = font.send(Message::ChooseFont);
+        });
         let background = action(&appearance, tx, "阅读背景", Action::Background);
         action(&appearance, tx, "动态背景", Action::Dynamic);
         let rule = tx.clone();
@@ -249,7 +260,7 @@ impl Ui {
                 (true, Some('o'), _) => Message::Open,
                 (true, Some('r'), _) => Message::Rule,
                 (_, _, _) if k == gdk::Key::Escape && find_panel.is_visible() => {
-                    Message::CloseSearch
+                    Message::HideSearch
                 }
                 (_, _, true) => return Propagation::Proceed,
                 (false, Some('/'), _) => Message::SearchFocus,
@@ -381,6 +392,32 @@ impl Ui {
         chooser
     }
 
+    fn choose_font(&self, family: Option<&str>, tx: Sender<Message>) {
+        const RESET: gtk::ResponseType = gtk::ResponseType::Other(1);
+        let dialog = gtk::FontChooserDialog::new(Some("选择正文字体"), Some(&self.window));
+        dialog.set_modal(true);
+        dialog.set_level(gtk::FontChooserLevel::FAMILY);
+        dialog.set_preview_text("夜色渐深，风掠过山头。 Across the lake, moonlight.");
+        dialog.add_button("自动选择", RESET);
+        if let Some(family) = family {
+            let mut description = gtk::pango::FontDescription::new();
+            description.set_family(family);
+            dialog.set_font_desc(&description);
+        }
+        dialog.connect_response(move |dialog, response| {
+            let selected = match response {
+                gtk::ResponseType::Ok => dialog.font_family().map(|f| f.name().to_string()),
+                RESET => Some(String::new()),
+                _ => None,
+            };
+            if let Some(name) = selected {
+                let _ = tx.send(Message::Act(Action::FontFamily(name)));
+            }
+            dialog.close();
+        });
+        dialog.present();
+    }
+
     fn edit_rule(&self, rule: &str, tx: Sender<Message>) {
         let dialog = gtk::Dialog::with_buttons(
             Some("章节规则"),
@@ -476,6 +513,9 @@ impl Ui {
                 .and_then(|i| self.list.row_at_index(i as i32))
                 .as_ref(),
         );
+        if old.is_none_or(|p| p.font_family != s.font_family) {
+            self.tracking.set_family(font_family(s));
+        }
         if old.is_none_or(|p| p.letter_spacing != s.letter_spacing) {
             self.tracking
                 .set_letter_spacing((s.letter_spacing * gtk::pango::SCALE as f32).round() as i32);
@@ -556,6 +596,7 @@ impl Ui {
 }
 
 fn main() {
+    glib::set_prgname(Some("txtreader-gtk4"));
     gtk::init().expect("无法初始化 GTK4");
     let mut model = Desktop::new();
     let (tx, rx) = mpsc::channel();
@@ -585,15 +626,18 @@ fn main() {
                 }
                 Message::Open => chooser.get_or_init(|| ui.file_chooser(tx.clone())).show(),
                 Message::Rule => ui.edit_rule(&screen.rule, tx.clone()),
+                Message::ChooseFont => ui.choose_font(font_family(&screen), tx.clone()),
                 Message::SearchFocus => {
                     ui.find_bar.set_visible(true);
                     ui.search.grab_focus();
                     ui.search.select_region(0, -1);
                 }
-                Message::CloseSearch => {
+                Message::HideSearch | Message::CloseSearch => {
                     ui.find_bar.set_visible(false);
-                    ui.search.set_text("");
-                    model.dispatch(Action::Search(String::new()));
+                    if matches!(msg, Message::CloseSearch) {
+                        ui.search.set_text("");
+                        model.dispatch(Action::Search(String::new()));
+                    }
                     ui.body.grab_focus();
                 }
                 Message::ReadFocus => {

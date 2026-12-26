@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod page;
 use makepad_widgets::*;
+use page::ReadingText;
 use txtreader_core::{
     Action as Command, Desktop, Screen, commands as shared, theme::Theme as AppTheme,
 };
@@ -9,6 +11,12 @@ live_design! {
     use link::theme::*;
     use link::widgets::*;
     use link::shaders::*;
+
+    ReadingPage = {{ReadingText}} {
+        width:Fill, height:Fit,
+        draw_text:{text_style:<THEME_FONT_REGULAR>{font_size:16.0}}
+        mark:{color:#0000}
+    }
 
     App = {{App}} {
         ui: <Root> {
@@ -71,10 +79,7 @@ live_design! {
                             draw_bg:{color:#faf7ee}
                             padding:24,align:{x:0.5}
                             column=<ScrollYView>{
-                                body_text=<Label>{
-                                    width:Fill, height:Fit,
-                                    draw_text:{wrap:Word, color:#333333,text_style:{font_size:16.0}}
-                                }
+                                body_text=<ReadingPage>{}
                             }
                         }
                     }
@@ -104,7 +109,7 @@ pub struct App {
     #[rust]
     options: bool,
     #[rust]
-    focus_search: bool,
+    focus_input: Option<LiveId>,
     #[rust]
     searching: bool,
     #[rust]
@@ -288,7 +293,7 @@ impl App {
             .set_visible(cx, self.options && !state.fullscreen);
         self.ui
             .label(id!(status))
-            .set_text(cx, &format!("{}  {}", state.title, state.status));
+            .set_text(cx, &format!("{}  {}", state.status, state.title));
         self.ui.button(id!(play)).set_text(
             cx,
             if state.scrolling {
@@ -301,10 +306,6 @@ impl App {
             .button(id!(focus))
             .set_text(cx, if state.fullscreen { "恢复" } else { "专注" });
         let paper = color(state.paper);
-        let ink = color(state.ink);
-        let size = state.font_size * 0.75;
-        // Makepad scales the bundled font’s ascent and descent (1.2 em together).
-        let spacing = state.line_spacing / 1.2;
         self.ui
             .view(id!(sheet))
             .apply_over(cx, live! {draw_bg:{color:(paper)}});
@@ -314,17 +315,8 @@ impl App {
                 .view(id!(column))
                 .apply_over(cx, live! {width:(width)});
         }
-        let body = self.ui.label(id!(body_text));
-        body.apply_over(
-            cx,
-            live! {draw_text:{color:(ink),text_style:{font_size:(size),line_spacing:(spacing)}}},
-        );
-        if self
-            .snapshot
-            .as_ref()
-            .is_none_or(|s| s.body_revision != state.body_revision)
-        {
-            body.set_text(cx, &state.body);
+        if let Some(mut body) = self.ui.widget(id!(body_text)).borrow_mut::<ReadingText>() {
+            body.update(&state);
         }
         if self
             .snapshot
@@ -363,12 +355,13 @@ impl App {
             self.run(cx, Command::Fullscreen);
         }
         self.searching = true;
+        self.focus_input = Some(live_id!(query));
         self.refresh(cx);
     }
 
     fn close_search(&mut self, cx: &mut Cx) {
         self.searching = false;
-        self.focus_search = false;
+        self.focus_input = None;
         self.ui.text_input(id!(query)).set_text(cx, "");
         self.ui.view(id!(sheet)).set_key_focus(cx);
         self.run(cx, Command::Search(String::new()));
@@ -387,7 +380,6 @@ impl App {
         }
         if self.ui.button(id!(search)).clicked(a) {
             self.show_search(cx);
-            self.ui.text_input(id!(query)).set_key_focus(cx);
             return;
         }
         if self.ui.button(id!(close_search)).clicked(a) {
@@ -433,7 +425,9 @@ impl App {
                     .as_ref()
                     .is_some_and(|s| !s.fullscreen && !s.clear_pending)
             {
-                self.close_search(cx);
+                self.searching = false;
+                self.focus_input = None;
+                self.refresh(cx);
                 return;
             }
             self.options = false;
@@ -448,13 +442,16 @@ impl App {
                 return;
             }
             KeyR if ctrl => {
+                if self.snapshot.as_ref().is_some_and(|s| s.fullscreen) {
+                    self.run(cx, Command::Fullscreen);
+                }
                 self.options = true;
+                self.focus_input = Some(live_id!(rule));
                 self.refresh(cx);
                 return;
             }
             Slash => {
                 self.show_search(cx);
-                self.focus_search = true;
                 return;
             }
             KeyM => "m",
@@ -520,6 +517,14 @@ impl AppMain for App {
                         }
                     }
                 }
+                // A hidden field only receives its focusable area during the first visible draw.
+                if let Some(id) = self.focus_input.take() {
+                    let field = self.ui.text_input(&[id]);
+                    field.set_key_focus(cx);
+                    if let Some(mut input) = field.borrow_mut() {
+                        input.select_all(cx);
+                    }
+                }
                 let size = self.ui.view(id!(sheet)).area().rect(cx).size;
                 if size.x > 48. && size.y > 48. && size != self.paper_size {
                     self.paper_size = size;
@@ -535,10 +540,6 @@ impl AppMain for App {
             }
             Event::Actions(a) => self.actions(cx, a),
             Event::KeyDown(key) => self.key(cx, key),
-            Event::KeyUp(key) if self.focus_search && key.key_code == KeyCode::Slash => {
-                self.focus_search = false;
-                self.ui.text_input(id!(query)).set_key_focus(cx);
-            }
             Event::Scroll(e)
                 if e.scroll.y != 0. && self.ui.view(id!(sheet)).area().rect(cx).contains(e.abs) =>
             {

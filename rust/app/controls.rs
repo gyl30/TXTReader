@@ -108,19 +108,17 @@ impl App {
             reader.next_match(mods.shift);
             self.reveal = true;
         } else if pressed(Key::Quote) {
-            prefs.sidebar = true;
-            self.tab = Tab::Marks;
-            self.reveal = true;
+            self.show_bookmarks();
         } else if pressed(Key::M)
             || (pressed(Key::Delete)
                 && self.tab == Tab::Marks
                 && prefs.sidebar
                 && self.history.recent[0]
-                    .bookmarks
-                    .contains(&reader.view.position()))
+                    .bookmark_on_line(reader.view.top_line())
+                    .is_some())
         {
-            let pos = reader.view.position();
-            self.toggle_mark(pos);
+            let line = reader.view.top_line();
+            self.toggle_mark(line);
         } else if let Some(key) = [Key::G, Key::OpenBracket, Key::CloseBracket]
             .into_iter()
             .find(|&k| pressed(k))

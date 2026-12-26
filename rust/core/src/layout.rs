@@ -44,6 +44,17 @@ impl Layout {
         at
     }
 
+    /// Include the target's own line before counting back towards the top of the page.
+    pub fn centered(&self, text: &str, offset: usize) -> usize {
+        let after = text.ceil_char_boundary(offset + 1);
+        let start = self.backward(text, after, (self.rows - 1) / 2 + 1);
+        if self.forward(text, start, self.rows) == text.len() {
+            self.backward(text, text.len(), self.rows).min(start)
+        } else {
+            start
+        }
+    }
+
     pub fn backward(&self, text: &str, mut at: usize, mut rows: usize) -> usize {
         // Reflow from the paragraph start so a short final row doesn't shift all preceding rows.
         // Limit rescanning for books without paragraph breaks.

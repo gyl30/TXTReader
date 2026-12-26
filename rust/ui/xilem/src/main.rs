@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod events;
+mod page;
 use std::time::Duration;
 use txtreader_core::{Action, Desktop, Screen, Tab, commands, theme::Theme};
 use xilem::{
@@ -11,9 +12,7 @@ use xilem::{
         types::{AsUnit, CrossAxisAlignment},
     },
     style::Style,
-    view::{
-        FlexExt, button, flex_col, flex_row, label, portal, prose, sized_box, task, text_input,
-    },
+    view::{FlexExt, button, flex_col, flex_row, label, portal, sized_box, task, text_input},
 };
 
 struct State {
@@ -71,6 +70,7 @@ impl Controls {
             callback,
         )
         .disabled(!enabled)
+        .padding(6.)
         .background_color(color(fill))
         .active_background_color(color(if selected { p.accent } else { p.selected }))
         .border_color(color(p.border))
@@ -170,8 +170,9 @@ fn options(s: &State, screen: &Screen, c: Controls) -> impl WidgetView<State> + 
     flex_col((
         flex_row((
             c.group(screen, &commands::APPEARANCE[..4]),
-            c.group(screen, &commands::APPEARANCE[6..8]),
-        )),
+            c.group(screen, &commands::APPEARANCE[4..8]),
+        ))
+        .gap(3.px()),
         flex_row((
             c.group(screen, &commands::APPEARANCE[8..]),
             c.input(
@@ -245,9 +246,7 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
         .width(228.px())
         .background_color(color(p.sidebar))
     });
-    let body = prose(std::mem::take(&mut screen.body))
-        .text_size(screen.font_size)
-        .text_color(color(screen.ink));
+    let body = page::Page::take(&mut screen);
     let width = screen.width.min((state.size.0 - side - 74.).max(32.));
     let paper = sized_box(portal(sized_box(body).width(f64::from(width).px())))
         .expand()
@@ -263,8 +262,8 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
         content.flex(1.),
         label(format!(
             "{}   {}   {}",
-            screen.title,
             screen.status,
+            screen.title,
             screen.theme.name()
         ))
         .text_size(14.)

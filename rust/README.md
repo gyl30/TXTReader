@@ -22,7 +22,7 @@ cargo +stable run --locked -p txtreader-gpui -- "小说.txt"
 | windows-rs | `txtreader-windows` | 55 | 仅 Windows，原生 Win32 和 RichEdit，支持字距。已交叉链接，未做 Windows 桌面实测 |
 | libui | `txtreader-libui` | 72 | libclang、GTK 3 开发包。下拉列表导航，正文获得焦点后使用快捷键，搜索可用回车或按钮提交，规则用按钮提交，选取文本需切换模式 |
 | CXX-Qt | `txtreader-cxx-qt` | 74 | Qt 6 Widgets、Svg、qmake6 和 C++ 编译器。Rust 管理阅读状态，C++ 创建 Qt 控件，支持字距、字体选择和系统托盘 |
-| GTK4-rs | `txtreader-gtk4` | 95 | GTK 4 开发包。使用原生文本控件，支持字距 |
+| GTK4-rs | `txtreader-gtk4` | 95 | GTK 4 开发包。使用原生文本控件和字体选择器，支持字距 |
 | Makepad | `txtreader-makepad` | 133 | Linux 需要 X11、Xcursor、ALSA 和 PulseAudio 开发包。提供隐藏工具栏和侧栏的专注模式 |
 | winit 自绘 | `txtreader-winit` | 136 | softbuffer、tiny-skia 和 cosmic-text 软件绘制。支持字距，输入框仅有基本编辑操作，正文暂不支持拖选 |
 | Iced | `txtreader-iced` | 176 | tiny-skia 软件渲染。搜索高亮期间正文不能拖选复制 |
@@ -66,7 +66,7 @@ cargo tree --locked --target x86_64-unknown-linux-gnu -p txtreader-fltk \
 
 - 默认 egui 版在「打开」菜单中列出最近阅读，按 `/` 打开独立的查找栏。按 `F5` 开始滚动后会显示暂停按钮和速度滑块。
 - 其他目标使用共享的 [操作定义](core/src/commands.rs)。目录、书签和搜索结果每组最多 200 项。超过一组时显示分组导航，首尾不可用的方向会禁用。
-- 清空最近阅读会显示实际影响条数。使用内联确认的界面需要再次点击「确认清空」，可用 `Esc` 取消。「删除书签」只处理选中的书签。
+- 清空最近阅读会显示实际影响条数。使用内联确认的界面需要再次点击「确认清空」，可用 `Esc` 取消。书签列表中的删除操作只处理当前页选中的书签。egui 还可在正文右键菜单中添加或删除所在行的书签。
 - 正文和列表分别记录内容版本，翻页不会重建未变的列表，动态纸色变化也无需重新计算分页。各框架自行处理布局、键盘焦点和绘制。
 
 ## 与 C++ 版对照
@@ -74,7 +74,11 @@ cargo tree --locked --target x86_64-unknown-linux-gnu -p txtreader-fltk \
 所有 Rust 目标支持打开本地文件、自动识别编码、目录及自定义章节规则、全文查找和前后跳转、书签、最近阅读、恢复进度、字号、行距、正文宽度、自动滚动、10 种纸色和动态背景。快捷键见[主说明](../README.md#快捷键)。同一本书的进度以规范化文本中的 UTF-8 字节位置保存。清空最近阅读会保留当前书籍和已保存的进度与书签。
 
 - `core/` 负责文件读取、解码、分章、搜索和记录。默认 egui 使用 `viewport.rs` 中的实际字形测量做连续滚动。其余 14 个目标使用 `Desktop` 处理操作，按窗口大小、字宽和行高估算可见范围，再用各框架的控件或绘图接口渲染。各版换行、页尾留白、自动滚动步长和 C++ 存在差异。
-- Makepad 与 Xilem 显示搜索列表并跳转到匹配处，正文未单独标色。两者以及 FLTK、libui、Iced、Floem、GPUI 未提供独立字距调节。字体选择器目前在 egui 和 CXX-Qt 中提供，后者的字体由 Qt 单独保存。
+- 搜索跳转会尽量将当前匹配放在阅读区中间。分页界面按估算行高和字宽定位，实际换行可能影响居中效果。调整字号或窗口大小后，切换书签会检查整行内已有的书签。
+- 窗口标题和最近阅读尝试还原因 Latin-1、Windows-1252、CP437、CP850 或 GB18030 误读而显示乱码的中文书名。文件读取、进度和书签始终使用原路径。已经丢失的字符无法还原。
+- egui、GTK4、CXX-Qt、Makepad 和 Xilem 的正文区分别标出当前匹配和其他匹配，支持跨行高亮和拖选复制。按 `Esc` 收起查找栏后仍可用 `n` 和 `Shift+N` 前后跳转。点击查找栏的关闭按钮会清除结果。
+- egui 和 GTK4 共用正文字体偏好。在 GTK4 的「排版」中点击「字体」可预览并选择字体，点击「自动选择」恢复默认。字号单独调节。CXX-Qt 的字体由 Qt 单独保存。
+- Makepad、FLTK、libui、Iced、Floem、GPUI 未提供独立字距调节。
 - Rust 目标中只有 CXX-Qt 接入系统托盘。检测到托盘时关闭窗口会隐藏，使用托盘菜单退出。Rust 与 C++ 各自保存记录，Rust 不会导入 Qt 旧进度。
 - Linux 下的 14 个界面用虚拟 X11 桌面验证过四套主题、中文阅读和主要操作。不同平台的输入法、多屏缩放和窗口管理器行为仍需在对应系统验证。
 

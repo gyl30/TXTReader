@@ -7,7 +7,7 @@ use crate::{
 };
 use encoding_rs::Encoding;
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, OnceLock},
     time::Instant,
 };
@@ -18,6 +18,7 @@ struct Reading {
     book: Book,
     position: usize,
     search: Search,
+    centered: bool,
 }
 
 impl Reading {
@@ -28,15 +29,22 @@ impl Reading {
             .saturating_sub(1)
     }
 
+    fn top_line(&self, layout: &Layout) -> std::ops::Range<usize> {
+        self.position..layout.forward(&self.book.text, self.position, 1)
+    }
+
     fn jump(&mut self, pos: usize) {
+        self.centered = false;
         let text = &self.book.text;
         self.position = text.floor_char_boundary(pos.min(text.len() - 1));
     }
 
-    fn select_match(&mut self, i: usize) {
+    fn select_match(&mut self, i: usize, layout: &Layout) {
+        self.centered = false;
         if let Some(&pos) = self.search.hits.get(i) {
             self.search.selected = i;
-            self.jump(pos);
+            self.position = layout.centered(&self.book.text, pos);
+            self.centered = true;
         }
     }
 }
@@ -44,6 +52,7 @@ impl Reading {
 #[derive(Default)]
 struct Page {
     stop: usize,
+    active_hit: Option<usize>,
     highlights: Vec<std::ops::Range<usize>>,
 }
 
@@ -72,13 +81,6 @@ pub struct Desktop {
     prefix: Option<(char, Instant)>,
     dirty: bool,
     last_save: Instant,
-}
-
-fn name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
 }
 
 impl Default for Desktop {
@@ -138,7 +140,7 @@ impl Desktop {
         let book = match result {
             Ok(book) => book,
             Err(e) => {
-                self.notice = format!("{} · {e}", name(&path));
+                self.notice = format!("{} · {e}", crate::display_name(&path));
                 return;
             }
         };
@@ -149,6 +151,7 @@ impl Desktop {
             book,
             position: record.position,
             search: Search::default(),
+            centered: false,
         });
         self.tab = Tab::Chapters;
         self.scroll = None;
@@ -157,15 +160,22 @@ impl Desktop {
         self.reveal();
     }
 
+    fn current_bookmark(&self) -> Option<usize> {
+        let reading = self.reading.as_ref()?;
+        let record = &self.history.recent[0];
+        if record.bookmarks.is_empty() {
+            return None;
+        }
+        let layout = Layout::new(self.size, self.preferences());
+        record.bookmark_on_line(reading.top_line(&layout))
+    }
+
     fn selection(&self) -> Option<usize> {
         let reading = self.reading.as_ref()?;
         match self.tab {
             Tab::Chapters => Some(reading.chapter()),
             Tab::Matches => reading.search.active().map(|_| reading.search.selected),
-            Tab::Marks => self.history.recent[0]
-                .bookmarks
-                .binary_search(&reading.position)
-                .ok(),
+            Tab::Marks => self.current_bookmark(),
             Tab::Recent => Some(0),
         }
     }
@@ -187,19 +197,19 @@ impl Desktop {
         self.list_base = self.selection().unwrap_or(0) / LIST_SIZE * LIST_SIZE;
     }
 
-    fn item(&mut self, i: usize) {
+    fn item(&mut self, i: usize, layout: &Layout) {
         if i >= LIST_SIZE || self.list_base + i >= self.count() {
             return;
         }
         let i = i + self.list_base;
         if self.tab == Tab::Recent {
-            self.open(self.history.recent[i].path.clone());
+            self.open(self.history.recent[i].path().to_owned());
             return;
         }
         let Some(r) = &mut self.reading else { return };
         match self.tab {
             Tab::Chapters => r.jump(r.book.chapters[i].offset),
-            Tab::Matches => r.select_match(i),
+            Tab::Matches => r.select_match(i, layout),
             Tab::Marks => r.jump(self.history.recent[0].bookmarks[i]),
             Tab::Recent => unreachable!(),
         }
@@ -244,8 +254,9 @@ impl Desktop {
                     .min(last)
                     * LIST_SIZE;
             }
-            Item(i) => self.item(i),
+            Item(i) => self.item(i, &layout),
             ToggleSidebar => prefs.sidebar = !prefs.sidebar,
+            FontFamily(name) => prefs.font_family = name,
             Font(n) => prefs.font_size = (prefs.font_size + n as f32).clamp(12., 48.),
             Spacing(n) => prefs.line_spacing = (prefs.line_spacing + n as f32 * 0.1).clamp(1., 3.),
             LetterSpacing(n) => {
@@ -277,7 +288,11 @@ impl Desktop {
             }
             _ => self.read_action(action),
         }
-        if let Some(r) = &self.reading {
+        let new_layout = Layout::new(self.size, &self.history.preferences);
+        if let Some(r) = &mut self.reading {
+            if layout != new_layout && r.centered {
+                r.select_match(r.search.selected, &new_layout);
+            }
             let record = &mut self.history.recent[0];
             if record.position != r.position {
                 record.position = r.position;
@@ -295,7 +310,7 @@ impl Desktop {
                     .reading
                     .as_ref()
                     .map(|r| (r.position, r.search.active()))
-            || layout != Layout::new(self.size, &self.history.preferences)
+            || layout != new_layout
         {
             self.cache.page.take();
             self.cache.body_revision += 1;
@@ -330,7 +345,7 @@ impl Desktop {
             Jump(f) => r.jump((f.clamp(0., 1.) * text.len() as f32) as usize),
             Search(query) => {
                 r.search = crate::search::Search::find(text, &query);
-                r.select_match(0);
+                r.select_match(0, &layout);
                 self.tab = if query.is_empty() {
                     crate::Tab::Chapters
                 } else {
@@ -340,19 +355,24 @@ impl Desktop {
             NextMatch(back) => {
                 let len = r.search.hits.len();
                 if len > 0 {
-                    r.select_match((r.search.selected + if back { len - 1 } else { 1 }) % len);
+                    r.select_match(
+                        (r.search.selected + if back { len - 1 } else { 1 }) % len,
+                        &layout,
+                    );
                 }
             }
-            ToggleMark | DeleteMark => {
-                match record.bookmarks.binary_search(&r.position) {
-                    Ok(i) => {
-                        record.bookmarks.remove(i);
-                    }
-                    Err(i) if matches!(action, ToggleMark) => {
-                        record.bookmarks.insert(i, r.position)
-                    }
-                    _ => return,
+            ToggleMark => {
+                record.toggle_bookmark(r.top_line(&layout));
+                self.dirty = true;
+            }
+            DeleteMark if self.tab == crate::Tab::Marks => {
+                let Some(i) = record.bookmark_on_line(r.top_line(&layout)) else {
+                    return;
+                };
+                if !(self.list_base..self.list_base + LIST_SIZE).contains(&i) {
+                    return;
                 }
+                record.bookmarks.remove(i);
                 self.dirty = true;
             }
             Rule(rule) => match book::chapters(text, &rule) {
@@ -448,7 +468,7 @@ impl Desktop {
                     self.history
                         .recent
                         .iter()
-                        .map(|record| name(&record.path))
+                        .map(|record| record.display_name().to_owned())
                         .collect()
                 } else if let Some(r) = &self.reading {
                     let text = &r.book.text;
@@ -495,6 +515,7 @@ impl Desktop {
                 .map(|i| i - self.list_base),
             tab: self.tab,
             sidebar: prefs.sidebar || self.reading.is_none(),
+            font_family: prefs.font_family.clone(),
             font_size: prefs.font_size,
             line_spacing: prefs.line_spacing,
             letter_spacing: prefs.letter_spacing,
@@ -516,31 +537,30 @@ impl Desktop {
             let record = &self.history.recent[0];
             let text = &r.book.text;
             let chapter = r.chapter();
-            screen.title = format!("{} · TXTReader", name(&record.path));
+            screen.title = format!("{} · TXTReader", record.display_name());
             screen.rule = record.rule.clone();
             screen.query = r.search.query.clone();
             screen.has_matches = !r.search.hits.is_empty();
-            screen.marked = record.bookmarks.binary_search(&r.position).is_ok();
+            screen.marked = self.current_bookmark().is_some();
             let page = self.cache.page.get_or_init(|| {
                 let layout = Layout::new(self.size, prefs);
                 let stop = layout.forward(text, r.position, layout.rows);
-                let highlights = if r.search.query.is_empty() {
-                    Vec::new()
-                } else {
-                    text[r.position..stop]
-                        .match_indices(&r.search.query)
-                        .map(|(i, s)| i..i + s.len())
-                        .collect()
+                let mut page = Page {
+                    stop,
+                    ..Page::default()
                 };
-                Page { stop, highlights }
+                for (hit, active) in r.search.visible(r.position..stop) {
+                    let local = hit.start - r.position..hit.end - r.position;
+                    if active {
+                        page.active_hit = Some(local.start);
+                    }
+                    page.highlights.push(local);
+                }
+                page
             });
             let stop = page.stop;
             screen.highlights.clone_from(&page.highlights);
-            screen.active_hit = r
-                .search
-                .active()
-                .filter(|&i| i >= r.position && i + r.search.query.len() <= stop)
-                .map(|i| i - r.position);
+            screen.active_hit = page.active_hit;
             screen.body = text[r.position..stop].to_owned();
             screen.progress = if stop == text.len() {
                 1.
@@ -548,12 +568,11 @@ impl Desktop {
                 r.position as f32 / text.len() as f32
             };
             screen.status = format!(
-                "{:.1}%   {}   {}/{}  {}",
+                "{:.1}%   {}   {}/{}",
                 screen.progress * 100.,
                 r.book.encoding,
                 chapter + 1,
-                r.book.chapters.len(),
-                r.book.chapters[chapter].title
+                r.book.chapters.len()
             );
             if !screen.query.is_empty() {
                 let n = r.search.hits.len();
@@ -564,6 +583,8 @@ impl Desktop {
                     if r.search.truncated { "+" } else { "" }
                 ));
             }
+            screen.status.push_str("  ");
+            screen.status.push_str(&r.book.chapters[chapter].title);
         }
         if !self.notice.is_empty() {
             screen.status.clone_from(&self.notice);

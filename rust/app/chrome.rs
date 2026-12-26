@@ -108,10 +108,7 @@ impl App {
                     ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
                 }
                 let title = if self.reader.is_some() {
-                    format!(
-                        "{} · TXTReader",
-                        super::filename(&self.history.recent[0].path)
-                    )
+                    format!("{} · TXTReader", self.history.recent[0].display_name())
                 } else {
                     "TXTReader".to_owned()
                 };

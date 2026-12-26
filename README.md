@@ -28,6 +28,7 @@ cargo +stable run --release --locked -p txtreader-gpui -- "小说.txt"
 可执行文件位于 `target/release/`，名称与包名相同，Windows 下带 `.exe`。详见 [全部目标、系统依赖和功能差异](rust/README.md)。
 
 - 读取不超过 128 MiB 的本地文本。默认 egui 界面支持拖放文件。若短文出现乱码，点击底部编码名称可手动指定编码。
+- Rust 各界面会尝试修复窗口标题和最近阅读中的中文文件名乱码。打开文件和保存进度仍使用原路径，磁盘上的文件名不会改变。
 - 章节规则使用 Rust `regex` 逐行匹配，留空恢复自动识别。目录候选和搜索列表各限 10 万项。
 - 默认 egui 版可在「排版」中选择亮色、暗色、Windows XP 和 Mac OS X。每套主题分别记住阅读纸色，各界面的标题栏和控件差异见[主题对照](rust/README.md#主题)。
 - 所有 Rust 目标共用系统配置目录中的 `txtreader-rust/history.json`，Linux 默认为 `~/.config/txtreader-rust/history.json`。只有获得写锁的第一个实例保存记录。比较界面时，可退出当前版本再用另一版本打开同一本书，验证进度与书签。
@@ -46,7 +47,9 @@ ctest --test-dir build -C Release --output-on-failure
 
 ### 阅读界面
 
-C++ 和默认 egui 版都可以按 `/` 展开查找栏，回车查找，按 `Esc` 收起。收起后仍可用 `n` 和 `Shift+N` 跳转，点击「关闭查找」可清除结果。
+C++、egui、GTK4、CXX-Qt、Makepad 和 Xilem 版都可以按 `/` 展开查找栏，回车查找，按 `Esc` 收起。收起后仍可用 `n` 和 `Shift+N` 跳转。点击查找栏的关闭按钮可清除结果。
+
+在 egui 版中，右键点击正文可为所在行添加或删除书签，也可以打开书签列表。先拖选文字，再右键可复制选区。
 
 「排版」集中管理字体、间距、主题和阅读背景。「更多」提供章节规则和全屏操作。按 `F5` 开始自动滚动后，工具栏会显示调速控件。
 

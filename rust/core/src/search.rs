@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 #[derive(Default)]
 pub struct Search {
     pub query: String,
@@ -22,6 +24,23 @@ impl Search {
         }
     }
 
+    /// Return the visible part of each indexed hit in absolute UTF-8 byte offsets.
+    /// Page boundaries must not change which occurrence a repeated pattern belongs to.
+    pub fn visible(&self, page: Range<usize>) -> impl Iterator<Item = (Range<usize>, bool)> + '_ {
+        let len = self.query.len();
+        let first = self
+            .hits
+            .partition_point(|&start| start + len <= page.start);
+        self.hits[first..]
+            .iter()
+            .take_while(move |&&start| start < page.end && page.start < page.end)
+            .enumerate()
+            .map(move |(index, &start)| {
+                let bytes = start.max(page.start)..(start + len).min(page.end);
+                (bytes, first + index == self.selected)
+            })
+    }
+
     pub fn active(&self) -> Option<usize> {
         self.hits.get(self.selected).copied()
     }
@@ -41,4 +60,23 @@ pub fn excerpt(text: &str, offset: usize) -> String {
         .take(45)
         .map(|c| if c == '\n' { ' ' } else { c })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_edges_clip_utf8_hits_without_restarting_the_search() {
+        let mut search = Search::find("月月月月月", "月月");
+        search.selected = 1;
+        assert_eq!(
+            search.visible(3..9).collect::<Vec<_>>(),
+            [(3..6, false), (6..9, true)]
+        );
+        assert_eq!(search.visible(9..15).collect::<Vec<_>>(), [(9..12, true)]);
+        assert_eq!(search.visible(0..6).collect::<Vec<_>>(), [(0..6, false)]);
+        assert_eq!(search.visible(3..3).count(), 0);
+        assert_eq!(search.visible(12..15).count(), 0);
+    }
 }

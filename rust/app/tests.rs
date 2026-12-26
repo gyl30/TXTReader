@@ -54,11 +54,14 @@ fn search_input_does_not_bookmark_and_return_selects_only_first_match() {
     press(&mut app, &ctx, Key::Escape, "");
     assert!(!app.search_open);
     assert!(app.history.recent[0].bookmarks.is_empty());
-    assert_eq!(app.history.recent[0].position, first);
+    assert_eq!(app.reader.as_ref().unwrap().search.active(), Some(first));
+    assert!(app.history.recent[0].position < first);
     press(&mut app, &ctx, Key::N, "n");
-    assert_eq!(app.history.recent[0].position, second);
+    assert_eq!(app.reader.as_ref().unwrap().search.active(), Some(second));
+    let top = app.reader.as_ref().unwrap().view.top_line().start;
+    assert!(top < second);
     press(&mut app, &ctx, Key::M, "m");
-    assert_eq!(app.history.recent[0].bookmarks, [second]);
+    assert_eq!(app.history.recent[0].bookmarks, [top]);
     press(&mut app, &ctx, Key::Quote, "'");
     press(&mut app, &ctx, Key::Delete, "");
     assert!(app.history.recent[0].bookmarks.is_empty());

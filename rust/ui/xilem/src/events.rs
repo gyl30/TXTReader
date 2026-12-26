@@ -63,7 +63,7 @@ pub fn handle(s: &mut State, input: Input) {
         Input::Key(k, ctrl, shift) => {
             if !s.desktop.key(&k, ctrl, shift) && k == "escape" {
                 if s.searching {
-                    s.close_search();
+                    s.searching = false;
                 } else {
                     s.settings = false;
                 }
@@ -129,7 +129,14 @@ impl<D: AppDriver> AppDriver for Driver<D> {
             let root = ctx.render_root(id);
             let mut inputs = Vec::new();
             fields(root.get_layer_root(0), &mut inputs);
-            root.focus_on(inputs.get(index).copied());
+            if let Some(&id) = inputs.get(index) {
+                root.focus_on(Some(id));
+                root.edit_widget(id, |mut field| {
+                    let mut area = field.downcast::<TextArea<true>>();
+                    let end = area.widget.text().into_iter().map(str::len).sum();
+                    TextArea::select_byte_range(&mut area, 0, end);
+                });
+            }
         }
     }
     fn on_start(&mut self, state: &mut MasonryState<'_>) {

@@ -2,6 +2,7 @@ use crate::{background::PAPERS, theme::Theme};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
@@ -112,7 +113,9 @@ mod native_path {
 #[derive(Serialize, Deserialize)]
 pub struct Record {
     #[serde(with = "native_path")]
-    pub path: PathBuf,
+    path: PathBuf,
+    #[serde(skip)]
+    display_name: std::sync::OnceLock<String>,
     pub position: usize,
     pub bookmarks: Vec<usize>,
     pub rule: String,
@@ -121,7 +124,44 @@ pub struct Record {
     length: usize,
 }
 
+/// Like binary search, return the first bookmark on this visual line, or its insertion point.
+/// An empty line owns its start offset, but never that of the following line.
+pub fn bookmark_slot(bookmarks: &[usize], line: Range<usize>) -> Result<usize, usize> {
+    let i = bookmarks.partition_point(|&offset| offset < line.start);
+    if bookmarks
+        .get(i)
+        .is_some_and(|&offset| offset == line.start || offset < line.end)
+    {
+        Ok(i)
+    } else {
+        Err(i)
+    }
+}
+
 impl Record {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn display_name(&self) -> &str {
+        self.display_name
+            .get_or_init(|| crate::display_name(&self.path))
+    }
+
+    pub fn bookmark_on_line(&self, line: Range<usize>) -> Option<usize> {
+        bookmark_slot(&self.bookmarks, line).ok()
+    }
+
+    pub fn toggle_bookmark(&mut self, line: Range<usize>) {
+        let start = line.start;
+        match bookmark_slot(&self.bookmarks, line) {
+            Ok(i) => {
+                self.bookmarks.remove(i);
+            }
+            Err(i) => self.bookmarks.insert(i, start),
+        }
+    }
+
     fn has_state(&self) -> bool {
         self.position != 0
             || !self.bookmarks.is_empty()
@@ -262,6 +302,7 @@ impl History {
             0,
             Record {
                 path,
+                display_name: Default::default(),
                 position,
                 bookmarks,
                 rule,
@@ -289,6 +330,16 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bookmark_lookup_handles_blank_lines_and_reflowed_anchors() {
+        let marks = [3, 6, 9];
+        assert_eq!(bookmark_slot(&marks, 0..3), Err(0));
+        assert_eq!(bookmark_slot(&marks, 0..9), Ok(0));
+        assert_eq!(bookmark_slot(&marks, 6..6), Ok(1));
+        assert_eq!(bookmark_slot(&marks, 7..7), Err(2));
+        assert_eq!(bookmark_slot(&marks, 10..12), Err(3));
+    }
 
     #[test]
     fn rename_and_append_keep_progress_but_replacement_does_not() {

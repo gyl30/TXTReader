@@ -67,10 +67,15 @@ class Window final : public QMainWindow
         search->selectAll();
     }
 
-    void closeFind()
+    void hideFind()
     {
         findBar->hide();
         text->setFocus();
+    }
+
+    void closeFind()
+    {
+        hideFind();
         search->clear();
         send(Command::Search);
     }
@@ -309,7 +314,7 @@ class Window final : public QMainWindow
             }
             if (findBar->isVisible() && key->key() == Qt::Key_Escape)
             {
-                closeFind();
+                hideFind();
                 return true;
             }
             if (search->hasFocus())

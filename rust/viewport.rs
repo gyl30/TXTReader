@@ -6,16 +6,23 @@ use eframe::egui::{
 };
 
 use crate::history::Preferences;
+use txtreader_core::search::Search;
+
+pub enum MenuAction {
+    ToggleBookmark(Range<usize>),
+    ShowBookmarks,
+}
 
 pub struct Viewport {
     blocks: Vec<usize>,
     anchor: usize,
-    top: usize,
+    top: Range<usize>,
     pixels: f32,
     delta: f32,
+    center_pending: bool,
     at_end: bool,
     selection: Option<(usize, usize)>,
-    menu_line: usize,
+    menu_line: Range<usize>,
 }
 
 impl Viewport {
@@ -33,12 +40,13 @@ impl Viewport {
         Self {
             blocks,
             anchor: position,
-            top: position,
+            top: position..position,
             pixels: 0.,
             delta: 0.,
+            center_pending: false,
             at_end: false,
             selection: None,
-            menu_line: 0,
+            menu_line: 0..0,
         }
     }
 
@@ -46,17 +54,27 @@ impl Viewport {
         self.anchor
     }
 
+    pub fn top_line(&self) -> Range<usize> {
+        self.top.clone()
+    }
+
     pub fn at_end(&self) -> bool {
         self.at_end
     }
 
     pub fn jump(&mut self, offset: usize) {
+        self.center_pending = false;
         self.anchor = offset;
-        self.top = offset;
+        self.top = offset..offset;
         self.pixels = 0.;
         self.delta = 0.;
         self.at_end = false;
         self.selection = None;
+    }
+
+    pub fn center_on(&mut self, offset: usize) {
+        self.jump(offset);
+        self.center_pending = true;
     }
 
     pub fn scroll(&mut self, pixels: f32) {
@@ -70,9 +88,9 @@ impl Viewport {
         ui: &mut Ui,
         text: &str,
         style: &Preferences,
-        query: &str,
-        active: Option<usize>,
-    ) -> Option<usize> {
+        search: &Search,
+        bookmarks: &[usize],
+    ) -> Option<MenuAction> {
         let (id, area) = ui.allocate_space(ui.available_size());
         let mut body = area;
         body.max.x -= 16.;
@@ -127,27 +145,42 @@ impl Viewport {
         let paper = ui.visuals().panel_fill;
         let paper = u32::from_be_bytes([0, paper.r(), paper.g(), paper.b()]);
         let colors = txtreader_core::background::highlights(style.background(), paper);
-        page.paint(ui, text, query, active, selected.as_ref(), &colors);
-        let mut toggle = None;
+        page.paint(ui, text, search, selected.as_ref(), &colors);
+        let mut action = None;
         if response.secondary_clicked() {
             self.menu_line = response
                 .interact_pointer_pos()
                 .and_then(|p| page.hit(text, p))
-                .map_or(self.top, |(line, _)| line);
+                .map_or_else(|| self.top_line(), |(line, _)| line);
         }
         response.context_menu(|ui| {
-            if ui.button("添加或移除书签").clicked() {
-                toggle = Some(self.menu_line);
-                ui.close();
-            }
-            if let Some(range) = selected
-                && ui.button("复制").clicked()
+            if ui
+                .add_enabled(selected.is_some(), egui::Button::new("复制"))
+                .clicked()
+                && let Some(range) = selected
             {
                 ui.ctx().copy_text(text[range].to_owned());
                 ui.close();
             }
+            ui.separator();
+            let marked = crate::history::bookmark_slot(bookmarks, self.menu_line.clone()).is_ok();
+            if ui
+                .button(if marked {
+                    "删除书签"
+                } else {
+                    "添加书签"
+                })
+                .clicked()
+            {
+                action = Some(MenuAction::ToggleBookmark(self.menu_line.clone()));
+                ui.close();
+            }
+            if ui.button("书签列表").clicked() {
+                action = Some(MenuAction::ShowBookmarks);
+                ui.close();
+            }
         });
-        toggle
+        action
     }
 
     fn scrollbar(&mut self, ui: &mut Ui, track: Rect, len: usize) {
@@ -213,7 +246,7 @@ impl Viewport {
         };
         let delta = std::mem::take(&mut self.delta);
         if delta != 0. {
-            self.anchor = self.top;
+            self.anchor = self.top.start;
         }
         self.anchor = text.floor_char_boundary(self.anchor);
         let mut index = self.blocks.partition_point(|&start| start <= self.anchor) - 1;
@@ -223,12 +256,16 @@ impl Viewport {
             .partition_point(|range| range.start <= self.anchor)
             - 1;
         let stride = current.galley.rows[row].height();
-        let pixels = if self.anchor == self.top {
+        let pixels = if self.anchor == self.top.start {
             self.pixels
         } else {
             0.
         };
         current.y = -current.galley.rows[row].min_y() - pixels - delta * (stride / line);
+        let center = std::mem::take(&mut self.center_pending);
+        if center {
+            current.y += ((height - stride) * 0.5).max(0.);
+        }
         if index == 0 {
             current.y = current.y.min(0.);
         }
@@ -256,9 +293,9 @@ impl Viewport {
         }
         let block = page.iter().find(|b| b.bottom() > 0.).unwrap();
         let row = block.row_at(0.);
-        self.top = block.lines[row].start;
-        if delta != 0. || self.anchor == text.len() {
-            self.anchor = self.top;
+        self.top = block.lines[row].clone();
+        if center || delta != 0. || self.anchor == text.len() {
+            self.anchor = self.top.start;
         }
         self.pixels = -(block.y + block.galley.rows[row].min_y());
         page
@@ -272,7 +309,7 @@ struct Page {
 }
 
 impl Page {
-    fn hit(&self, text: &str, point: Pos2) -> Option<(usize, usize)> {
+    fn hit(&self, text: &str, point: Pos2) -> Option<(Range<usize>, usize)> {
         let mut local = self.body.clamp(point) - self.origin;
         local.y = local.y.min(self.body.height() - 0.5);
         let block = self.blocks.iter().find(|b| b.bottom() > local.y)?;
@@ -284,41 +321,42 @@ impl Page {
             .char_indices()
             .nth(column)
             .map_or(range.end, |(i, _)| range.start + i);
-        Some((range.start, offset))
+        Some((range.clone(), offset))
     }
     fn paint(
         &self,
         ui: &Ui,
         text: &str,
-        query: &str,
-        active: Option<usize>,
+        search: &Search,
         selected: Option<&Range<usize>>,
         colors: &txtreader_core::background::Highlights,
     ) {
         let painter = ui.painter_at(self.body);
         for block in &self.blocks {
             let start = self.origin + egui::vec2(0., block.y);
-            let highlight = |range, color| block.mark(&painter, start, text, range, color, None);
-            if !query.is_empty() {
-                let left =
-                    text.floor_char_boundary(block.lines[0].start.saturating_sub(query.len()));
-                let right = text.ceil_char_boundary(block.lines.last().unwrap().end + query.len());
-                for (i, _) in text[left..right].match_indices(query) {
-                    let i = i + left;
-                    if Some(i) != active {
-                        highlight(i..i + query.len(), crate::appearance::rgb(colors.tint));
-                    }
+            let visible = block.lines[0].start..block.lines.last().unwrap().end;
+            let mut current = None;
+            for (range, active) in search.visible(visible) {
+                if active {
+                    current = Some(range);
+                } else {
+                    block.mark(
+                        &painter,
+                        start,
+                        text,
+                        range,
+                        crate::appearance::rgb(colors.tint),
+                        None,
+                    );
                 }
             }
             painter.galley(start, Arc::clone(&block.galley), ui.visuals().text_color());
-            if let Some(i) = active
-                && !query.is_empty()
-            {
+            if let Some(range) = current {
                 block.mark(
                     &painter,
                     start,
                     text,
-                    i..i + query.len(),
+                    range,
                     crate::appearance::rgb(colors.background),
                     Some(crate::appearance::rgb(colors.foreground)),
                 );
@@ -427,7 +465,7 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run_ui(raw, |ui| {
-            view.show(ui, text, prefs, "句", text.find("句"));
+            view.show(ui, text, prefs, &Search::find(text, "句"), &[]);
         });
     }
 
@@ -496,7 +534,7 @@ mod tests {
                 ..Default::default()
             };
             ctx.run_ui(raw, |ui| {
-                view.show(ui, text, &prefs, "江", text.find("江"));
+                view.show(ui, text, &prefs, &Search::find(text, "江"), &[]);
             })
         };
         let press = |pos, pressed| egui::Event::PointerButton {
