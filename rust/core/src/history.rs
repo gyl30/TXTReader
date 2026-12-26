@@ -1,0 +1,414 @@
+use crate::{background::PAPERS, theme::Theme};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
+
+const RECENT_LIMIT: usize = 10;
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    pub font_size: f32,
+    pub font_family: String,
+    pub line_spacing: f32,
+    pub letter_spacing: f32,
+    pub width: f32,
+    #[serde(deserialize_with = "read_theme")]
+    pub theme: Theme,
+    #[serde(rename = "background", skip_serializing)]
+    legacy_background: Option<usize>,
+    backgrounds: BTreeMap<Theme, usize>,
+    pub dynamic: bool,
+    pub speed: f32,
+    pub sidebar: bool,
+    pub sidebar_width: f32,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            font_size: 21.0,
+            font_family: String::new(),
+            line_spacing: 1.65,
+            letter_spacing: 1.5,
+            width: 800.0,
+            theme: Theme::Light,
+            legacy_background: None,
+            backgrounds: BTreeMap::new(),
+            dynamic: false,
+            speed: 32.0,
+            sidebar: true,
+            sidebar_width: 240.0,
+        }
+    }
+}
+
+// Older Rust builds saved 0 (warm), 1 (bright) or 2 (night) and a single paper.
+fn read_theme<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Theme, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Current(Theme),
+        Legacy(usize),
+        Unknown(String),
+    }
+    Ok(match Stored::deserialize(deserializer)? {
+        Stored::Current(t) => t,
+        Stored::Legacy(2) => Theme::Dark,
+        Stored::Legacy(_) => Theme::Light,
+        Stored::Unknown(_id) => Theme::Light,
+    })
+}
+
+impl Preferences {
+    pub fn background(&self) -> usize {
+        self.backgrounds
+            .get(&self.theme)
+            .copied()
+            .filter(|&i| i < PAPERS.len())
+            .unwrap_or_else(|| self.theme.default_background())
+    }
+    pub fn set_background(&mut self, index: usize) {
+        if index < PAPERS.len() {
+            self.backgrounds.insert(self.theme, index);
+        }
+    }
+}
+
+mod native_path {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::{
+        ffi::OsString,
+        path::{Path, PathBuf},
+    };
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Unicode(String),
+        Native(OsString),
+    }
+
+    pub fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+        match path.to_str() {
+            Some(name) => serializer.serialize_str(name),
+            None => path.as_os_str().serialize(serializer),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
+        Ok(match Stored::deserialize(deserializer)? {
+            Stored::Unicode(s) => s.into(),
+            Stored::Native(path) => path.into(),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Record {
+    #[serde(with = "native_path")]
+    pub path: PathBuf,
+    pub position: usize,
+    pub bookmarks: Vec<usize>,
+    pub rule: String,
+    pub encoding: Option<String>,
+    digest: String,
+    length: usize,
+}
+
+impl Record {
+    fn has_state(&self) -> bool {
+        self.position != 0
+            || !self.bookmarks.is_empty()
+            || !self.rule.is_empty()
+            || self.encoding.is_some()
+    }
+
+    fn was_extended(&self, path: &Path, text: &str) -> bool {
+        self.path == path
+            && self.length > 0
+            && self.length < text.len()
+            && blake3::hash(&text.as_bytes()[..self.length])
+                .to_hex()
+                .as_str()
+                == self.digest
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct History {
+    pub preferences: Preferences,
+    pub recent: Vec<Record>,
+    #[serde(default)]
+    archive: Vec<Record>,
+}
+
+pub struct Store {
+    path: PathBuf,
+    _lock: fs::File,
+}
+
+impl Store {
+    pub fn load() -> io::Result<(History, Option<Self>)> {
+        let dirs = ProjectDirs::from("", "", "txtreader-rust")
+            .ok_or_else(|| io::Error::other("找不到用户配置目录"))?;
+        Self::load_from(dirs.config_dir())
+    }
+
+    pub(crate) fn load_from(dir: &Path) -> io::Result<(History, Option<Self>)> {
+        fs::create_dir_all(dir)?;
+        let path = dir.join("history.json");
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("history.lock"))?;
+        let writer = match lock.try_lock() {
+            Ok(()) => Some(Self {
+                path: path.clone(),
+                _lock: lock,
+            }),
+            Err(fs::TryLockError::WouldBlock) => None,
+            Err(fs::TryLockError::Error(e)) => return Err(e),
+        };
+        Ok((History::read_from(&path)?, writer))
+    }
+
+    pub fn save(&self, history: &History) -> io::Result<()> {
+        history.write_to(&self.path)
+    }
+}
+
+impl History {
+    fn read_from(path: &Path) -> io::Result<Self> {
+        let data = match fs::read(path) {
+            Ok(data) => data,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
+        let mut history: Self = serde_json::from_slice(&data)?;
+        let prefs = &mut history.preferences;
+        prefs.font_size = prefs.font_size.clamp(12.0, 48.0);
+        prefs.line_spacing = prefs.line_spacing.clamp(1.0, 3.0);
+        prefs.letter_spacing = prefs.letter_spacing.clamp(0., 12.);
+        prefs.width = prefs.width.clamp(320.0, 1600.0);
+        if let Some(index) = prefs.legacy_background.take() {
+            prefs.set_background(index);
+        }
+        prefs.speed = prefs.speed.clamp(1.0, 300.0);
+        prefs.sidebar_width = prefs.sidebar_width.clamp(120.0, 600.0);
+        history.limit_recent();
+        Ok(history)
+    }
+
+    fn write_to(&self, path: &Path) -> io::Result<()> {
+        let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        fs::create_dir_all(dir)?;
+        let mut file = NamedTempFile::new_in(dir)?;
+        file.write_all(&serde_json::to_vec_pretty(self)?)?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    }
+
+    pub fn lookup(&self, path: &Path) -> Option<&Record> {
+        self.recent
+            .iter()
+            .chain(self.archive.iter().rev())
+            .find(|r| r.path == path)
+    }
+
+    pub fn open(&mut self, path: PathBuf, text: &str, rule: String) {
+        let digest = blake3::hash(text.as_bytes()).to_hex().to_string();
+        let previous = self
+            .recent
+            .iter()
+            .chain(self.archive.iter().rev())
+            .find(|record| record.digest == digest)
+            .or_else(|| {
+                self.lookup(&path)
+                    .filter(|record| record.was_extended(&path, text))
+            });
+        let mut position = 0;
+        let mut bookmarks = Vec::new();
+        if let Some(record) = previous {
+            position = text.floor_char_boundary(record.position.min(text.len().saturating_sub(1)));
+            bookmarks.clone_from(&record.bookmarks);
+            bookmarks.retain(|&offset| offset < text.len() && text.is_char_boundary(offset));
+            bookmarks.sort_unstable();
+            bookmarks.dedup();
+        }
+        self.archive
+            .retain(|record| record.digest != digest && !record.was_extended(&path, text));
+        if let Some(i) = self.recent.iter().position(|record| record.path == path) {
+            let displaced = self.recent.remove(i);
+            if displaced.digest != digest
+                && displaced.has_state()
+                && !displaced.was_extended(&path, text)
+            {
+                self.archive.push(displaced);
+            }
+        }
+        self.recent.retain(|record| {
+            record.digest != digest || !matches!(record.path.try_exists(), Ok(false))
+        });
+        self.recent.insert(
+            0,
+            Record {
+                path,
+                position,
+                bookmarks,
+                rule,
+                encoding: None,
+                digest,
+                length: text.len(),
+            },
+        );
+        self.limit_recent();
+    }
+
+    pub fn clear_recent(&mut self, keep_current: bool) {
+        let keep = usize::from(keep_current).min(self.recent.len());
+        self.archive
+            .extend(self.recent.drain(keep..).filter(Record::has_state));
+    }
+
+    fn limit_recent(&mut self) {
+        let keep = self.recent.len().min(RECENT_LIMIT);
+        self.archive
+            .extend(self.recent.drain(keep..).filter(Record::has_state));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_and_append_keep_progress_but_replacement_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("旧名.txt");
+        let new = dir.path().join("新名.txt");
+        let mut history = History::default();
+        history.open(old, "一二", String::new());
+        history.recent[0].position = 3;
+        history.recent[0].bookmarks.push(3);
+        history.open(new.clone(), "一二", String::new());
+        assert_eq!(history.recent.len(), 1);
+        history.open(new.clone(), "一二三", String::new());
+        assert_eq!(history.recent[0].position, 3);
+        assert_eq!(history.recent[0].bookmarks, [3]);
+        history.open(new, "一三三", String::new());
+        assert_eq!(history.recent[0].position, 0);
+        assert!(history.recent[0].bookmarks.is_empty());
+    }
+
+    #[test]
+    fn keeps_existing_copies_and_distinguishes_books_with_a_shared_opening() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("原书.txt");
+        fs::write(&original, "第一卷").unwrap();
+        let mut history = History::default();
+        history.open(original.clone(), "第一卷", String::new());
+        history.recent[0].position = 3;
+        history.open(dir.path().join("副本.txt"), "第一卷", String::new());
+        assert_eq!(history.recent[0].position, 3);
+        assert_eq!(history.recent[1].path, original);
+        history.open(dir.path().join("另一册.txt"), "第一卷 开篇", String::new());
+        assert_eq!(history.recent[0].position, 0);
+    }
+
+    #[test]
+    fn recent_limit_does_not_erase_bookmarks_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("history.json");
+        let mut history = History::read_from(&file).unwrap();
+        history.open("book".into(), "原书", String::new());
+        history.recent[0].bookmarks.push(3);
+        history.write_to(&file).unwrap();
+        for i in 0..12 {
+            history.open(i.to_string().into(), &i.to_string(), String::new());
+        }
+        history.preferences.theme = Theme::Dark;
+        history.write_to(&file).unwrap();
+        let mut loaded = History::read_from(&file).unwrap();
+        assert_eq!(loaded.recent.len(), 10);
+        assert_eq!(loaded.preferences.theme, Theme::Dark);
+        loaded.open("book".into(), "原书", String::new());
+        assert_eq!(loaded.recent[0].bookmarks, [3]);
+    }
+
+    #[test]
+    fn invalid_offsets_are_repaired_before_display() {
+        let mut history = History::default();
+        history.open("book".into(), "一二", String::new());
+        history.recent[0].position = 4;
+        history.recent[0].bookmarks = vec![1, 3, 3, 0, 6, usize::MAX];
+        history.open("book".into(), "一二", String::new());
+        assert_eq!(history.recent[0].position, 3);
+        assert_eq!(history.recent[0].bookmarks, [0, 3]);
+    }
+
+    #[test]
+    fn changing_decoding_and_back_keeps_the_original_bookmarks() {
+        let mut history = History::default();
+        history.open("book".into(), "你好", String::new());
+        history.recent[0].bookmarks.push(3);
+        history.open("book".into(), "乱码", String::new());
+        assert!(history.recent[0].bookmarks.is_empty());
+        history.open("book".into(), "你好", String::new());
+        assert_eq!(history.recent[0].bookmarks, [3]);
+    }
+
+    #[test]
+    fn a_shorter_prefix_does_not_hide_the_original_book() {
+        let mut history = History::default();
+        history.open("book".into(), "第一章\n第二章", String::new());
+        history.recent[0].bookmarks.push(10);
+        history.open("book".into(), "第一章", String::new());
+        history.open("book".into(), "第一章\n第二章", String::new());
+        assert_eq!(history.recent[0].bookmarks, [10]);
+    }
+
+    #[test]
+    fn second_window_reads_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut history, writer) = Store::load_from(dir.path()).unwrap();
+        let writer = writer.unwrap();
+        history.open("book".into(), "正文", String::new());
+        writer.save(&history).unwrap();
+        let (second, other_writer) = Store::load_from(dir.path()).unwrap();
+        assert!(other_writer.is_none());
+        assert_eq!(second.recent[0].path, Path::new("book"));
+        drop(writer);
+        assert!(Store::load_from(dir.path()).unwrap().1.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_unicode_paths_round_trip() {
+        use std::os::unix::ffi::OsStringExt;
+        let path = PathBuf::from(std::ffi::OsString::from_vec(vec![0xfe, 0xee]));
+        let dir = tempfile::tempdir().unwrap();
+        let (mut history, writer) = Store::load_from(dir.path()).unwrap();
+        history.open(path.clone(), "正文", String::new());
+        writer.unwrap().save(&history).unwrap();
+        let (loaded, _) = Store::load_from(dir.path()).unwrap();
+        assert_eq!(loaded.recent[0].path, path);
+    }
+
+    #[test]
+    fn broken_file_is_reported_and_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("history.json");
+        fs::write(&file, b"{").unwrap();
+        assert!(History::read_from(&file).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"{");
+    }
+}

@@ -1,0 +1,28 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod app;
+mod appearance;
+use txtreader_core::{book, history};
+mod reader;
+mod viewport;
+
+use eframe::egui;
+
+fn main() -> eframe::Result {
+    let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_decorations(false)
+            .with_inner_size([1080.0, 760.0])
+            .with_min_inner_size([660.0, 430.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "TXTReader",
+        options,
+        Box::new(move |cc| {
+            appearance::setup(&cc.egui_ctx);
+            Ok(Box::new(app::App::new(&cc.egui_ctx, path)))
+        }),
+    )
+}

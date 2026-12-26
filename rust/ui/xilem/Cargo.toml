@@ -1,0 +1,12 @@
+[package]
+name = "txtreader-xilem"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+txtreader-core.workspace = true
+rfd.workspace = true
+xilem = "0.4"
+masonry_winit = "0.4"

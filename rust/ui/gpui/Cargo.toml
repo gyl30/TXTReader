@@ -1,0 +1,11 @@
+[package]
+name = "txtreader-gpui"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.100"
+publish.workspace = true
+
+[dependencies]
+txtreader-core.workspace = true
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["x11", "wayland"] }

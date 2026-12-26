@@ -1,0 +1,10 @@
+[package]
+name = "txtreader-gtk4"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+txtreader-core.workspace = true
+gtk4 = "0.10"

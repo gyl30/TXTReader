@@ -1,0 +1,201 @@
+"use strict";
+const $ = selector => document.querySelector(selector);
+const body = $("#body"), article = $("article"), query = $("#query"), dialog = $("dialog");
+let state, timer, pending = Promise.resolve();
+function update(op, arg) {
+    const request = arg === undefined ? op : { [op]: arg };
+    pending = pending.then(() => window.__TAURI__.core.invoke("update", {
+        request, known: state ? [state.body_revision, state.items_revision] : null
+    }))
+        .then(render).catch(error => { $("#status").textContent = String(error); });
+}
+window.refresh = () => update("Refresh");
+function windowAction(action) {
+    window.__TAURI__.core.invoke("window_action", { action })
+        .catch(error => { $("#status").textContent = String(error); });
+}
+$(".caption").onmousedown = event => {
+    if (event.button === 0) windowAction(event.detail === 2 ? "Maximize" : "Drag");
+};
+$(".minimize").onclick = () => windowAction("Minimize");
+$(".maximize").onclick = () => windowAction("Maximize");
+$(".close").onclick = () => windowAction("Close");
+for (const direction of ["North", "South", "East", "West", "NorthEast", "NorthWest", "SouthEast", "SouthWest"]) {
+    const edge = document.createElement("i");
+    edge.className = "edge " + direction;
+    edge.onmousedown = event => {
+        if (event.button === 0) windowAction({ Resize: direction });
+    };
+    document.body.append(edge);
+}
+function setTheme({ theme, theme_name, palette }) {
+    document.body.dataset.theme = theme;
+    $(".theme").textContent = "主题 · " + theme_name;
+    for (const [key, value] of Object.entries(palette)) {
+        const css = key === "frame_width" ? value + "px" : "#" + value.toString(16).padStart(6, "0");
+        document.body.style.setProperty("--" + key, css);
+    }
+    window.__TAURI__.core.invoke("app_icon", { theme }).then(svg => {
+        if (state.theme === theme) $(".caption img").src = "data:image/svg+xml," + encodeURIComponent(svg);
+    });
+}
+function render(screen) {
+    const old = state;
+    document.body.classList.toggle("full", screen.fullscreen);
+    if (screen.theme !== old?.theme) setTheme(screen);
+    if (screen.title !== old?.title) $(".caption strong").textContent = screen.title;
+    if (screen.fullscreen !== old?.fullscreen && old) showPanel();
+    if (screen.loaded !== old?.loaded) {
+        for (const button of document.querySelectorAll('[data-op="Chapter"], [data-op="Mark"], #rule, #auto')) {
+            button.disabled = !screen.loaded;
+        }
+    }
+    if (screen.marked !== old?.marked) {
+        const mark = $('[data-op="Mark"]');
+        mark.textContent = screen.mark_label;
+        mark.setAttribute("aria-pressed", screen.marked);
+    }
+    $('[data-op="Background"]').disabled = screen.dynamic;
+    $('[data-op="Dynamic"]').classList.toggle("active", screen.dynamic);
+    $("aside").hidden = !screen.sidebar;
+    $('[data-op="Dynamic"]').setAttribute("aria-pressed", screen.dynamic);
+    $('[data-op="Sidebar"]').setAttribute("aria-pressed", screen.sidebar);
+    if (screen.scrolling !== old?.scrolling) {
+        $("#auto").textContent = screen.scrolling ? "暂停" : "自动滚动";
+        for (const button of document.querySelectorAll('[data-op="Speed"]')) button.hidden = !screen.scrolling;
+    }
+    $("#prev").disabled = $("#next").disabled = !screen.has_matches;
+    if (screen.status !== old?.status) $("#status").textContent = screen.status;
+    $("#progress").value = Math.round(screen.progress * 10000);
+    for (const prop of ["paper", "ink", "match_bg", "match_fg", "match_tint"]) {
+        if (screen[prop] !== old?.[prop]) article.style.setProperty("--" + prop, "#" + screen[prop].toString(16).padStart(6, "0"));
+    }
+    body.style.fontSize = screen.font_size + "px";
+    body.style.lineHeight = screen.line_spacing;
+    body.style.letterSpacing = screen.letter_spacing + "px";
+    body.style.maxWidth = screen.width + "px";
+    if (screen.body_revision !== old?.body_revision) {
+        body.replaceChildren();
+        const bytes = new TextEncoder().encode(screen.body);
+        const decoder = new TextDecoder();
+        let pos = 0;
+        for (const { start, end } of screen.highlights) {
+            const mark = document.createElement("mark");
+            if (start === screen.active_hit) mark.className = "current";
+            mark.textContent = decoder.decode(bytes.subarray(start, end));
+            body.append(decoder.decode(bytes.subarray(pos, start)), mark);
+            pos = end;
+        }
+        body.append(decoder.decode(bytes.subarray(pos)));
+        article.scrollTop = 0;
+    }
+    if (query !== document.activeElement && old?.query !== screen.query) query.value = screen.query;
+    for (const button of document.querySelectorAll("section [data-op]")) {
+        button.classList.toggle("active", screen.tab === button.dataset.op);
+        button.setAttribute("aria-pressed", screen.tab === button.dataset.op);
+    }
+    const paged = screen.can_prev_group || screen.can_next_group;
+    const clear = $('[data-op="ClearRecent"]'), remove = $('[data-op="Delete"]');
+    clear.hidden = screen.tab !== "Recent" || !screen.clear_count;
+    if (clear.textContent !== screen.clear_label) clear.textContent = screen.clear_label;
+    remove.hidden = screen.tab !== "Marks";
+    remove.disabled = screen.selected === null;
+    $("#actions").hidden = !paged && clear.hidden && remove.hidden;
+    $("#back").hidden = $("#forward").hidden = !paged;
+    $("#back").disabled = !screen.can_prev_group;
+    $("#forward").disabled = !screen.can_next_group;
+    const list = $("#list");
+    const replaced = screen.items_revision !== old?.items_revision;
+    if (replaced) {
+        list.replaceChildren(...screen.items.map((text, index) => {
+            const button = document.createElement("button");
+            button.textContent = button.title = text;
+            button.tabIndex = -1;
+            button.onclick = () => update("Item", index);
+            return button;
+        }));
+    }
+    if (replaced || screen.selected !== old?.selected) {
+        const previous = list.querySelector('[tabindex="0"]');
+        if (previous) previous.tabIndex = -1;
+        previous?.classList.remove("active");
+        previous?.removeAttribute("aria-current");
+        const selected = list.children[screen.selected];
+        const entry = selected ?? list.firstElementChild;
+        if (entry) entry.tabIndex = 0;
+        selected?.classList.add("active");
+        selected?.setAttribute("aria-current", "true");
+        selected?.scrollIntoView({block: "nearest"});
+    }
+    state = screen;
+    clearTimeout(timer);
+    if (screen.scrolling || screen.dynamic) timer = setTimeout(() => update("Tick"), 100);
+}
+for (const [name, op] of [["字号","Font"],["行距","Spacing"],["字距","LetterSpacing"],["行宽","Width"]]) {
+    const pair = document.createElement("div");
+    pair.className = "group";
+    for (const n of [-1,1]) {
+        const button = document.createElement("button");
+        button.textContent = name + (n === -1 ? "−" : "+");
+        button.onclick = () => update(op, n);
+        pair.append(button);
+    }
+    $("nav").insertBefore(pair, $('[data-op="Background"]'));
+}
+document.querySelectorAll("[data-op]").forEach(button => {
+    button.onclick = () => update(button.dataset.op, button.dataset.n ? Number(button.dataset.n) : undefined);
+});
+$("#searchbar").onsubmit = event => { event.preventDefault(); article.focus(); update("Search", query.value); };
+$("#prev").onclick = () => update("NextMatch", true);
+$("#next").onclick = () => update("NextMatch", false);
+
+$("#progress").oninput = event => update("Jump", Number(event.target.value) / 10000);
+function showPanel(panel) {
+    $("#searchbar").hidden = panel !== "search";
+    $("#settings").hidden = panel !== "settings";
+    $("#find").setAttribute("aria-expanded", panel === "search");
+    $("#options").setAttribute("aria-expanded", panel === "settings");
+    if (panel === "search") { query.focus(); query.select(); }
+    if (!panel) article.focus();
+}
+$("#options").onclick = () => showPanel($("#settings").hidden ? "settings" : null);
+$("#find").onclick = () => showPanel($("#searchbar").hidden ? "search" : null);
+$("#dismiss").onclick = () => showPanel();
+$("#rule").onclick = () => {
+    if (!state?.loaded) return;
+    $("#regex").value = state.rule;
+    dialog.returnValue = "";
+    dialog.showModal();
+};
+dialog.onclose = () => { if (dialog.returnValue === "apply") update("Rule", $("#regex").value); };
+query.oninput = () => { if (!query.value) update("Search", ""); };
+document.onkeydown = event => {
+    if (dialog.open || event.isComposing) return;
+    const key = event.key.toLowerCase(), ctrl = event.ctrlKey || event.metaKey;
+    if (key === "escape" && !state?.clear_pending && (!$("#searchbar").hidden || !$("#settings").hidden)) {
+        showPanel(); event.preventDefault(); return;
+    }
+    if (event.target === query) return;
+    if (key === " " && event.target.closest("button")) return;
+    if (event.target.id === "progress" && /^(arrow|home|end|page)/.test(key)) return;
+    if (ctrl && key === "o") update("Open");
+    else if (ctrl && key === "r") $("#rule").click();
+    else if (key === "/") {
+        showPanel("search");
+    } else if (ctrl ? ["d","u","f","b","p"].includes(key) :
+        ["j","k","g","[","]","n","m","'","delete","escape","f5","f11","pageup","pagedown","home","end","arrowup","arrowdown"," "].includes(key)) {
+        update("Key",[key.replace(/^arrow/,""),ctrl,event.shiftKey]);
+    } else return;
+    event.preventDefault();
+};
+article.oncontextmenu = event => {
+    if (!window.getSelection().toString()) { event.preventDefault(); update("Mark"); }
+};
+article.onwheel = event => {
+    if (!event.deltaY || event.ctrlKey) return;
+    if (event.deltaY > 0 ? article.scrollTop + article.clientHeight >= article.scrollHeight - 1 : article.scrollTop <= 0) {
+        event.preventDefault(); update("Lines", Math.sign(event.deltaY)*3);
+    }
+};
+new ResizeObserver(() => update("Resize",[article.clientWidth - 48,article.clientHeight - 32])).observe(article);
+window.refresh();

@@ -1,0 +1,11 @@
+[package]
+name = "txtreader-slint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+txtreader-core.workspace = true
+slint = { version = "1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
+rfd.workspace = true

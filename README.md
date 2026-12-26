@@ -5,9 +5,74 @@
 
 <img width="2560" height="1540" alt="image" src="https://github.com/user-attachments/assets/6edf0409-e91b-42eb-8ddf-1aa1dedcc814" />
 
+## 构建与运行
+
+两个版本都从仓库根目录构建。它们使用独立的可执行文件和阅读记录，可以同时安装。
+
+### Rust 版
+
+默认构建 egui 阅读器。需要 Rust 1.94 或更新的稳定版和中文字体，Linux 桌面还需 OpenGL、X11 或 Wayland。省略文件路径会进入最近阅读页。
+
+```sh
+cargo build --release --locked
+cargo run --release --locked -- "小说.txt"
+```
+
+仓库内有 15 个独立的 Rust 可执行目标。用 `-p` 指定要比较的界面，Cargo 只编译选中目标的依赖。例如分别构建 FLTK 和 GPUI，后者需要 Rust 1.100 或更新版本。
+
+```sh
+cargo build --release --locked -p txtreader-fltk
+cargo +stable run --release --locked -p txtreader-gpui -- "小说.txt"
+```
+
+可执行文件位于 `target/release/`，名称与包名相同，Windows 下带 `.exe`。详见 [全部目标、系统依赖和功能差异](rust/README.md)。
+
+- 读取不超过 128 MiB 的本地文本。默认 egui 界面支持拖放文件。若短文出现乱码，点击底部编码名称可手动指定编码。
+- 章节规则使用 Rust `regex` 逐行匹配，留空恢复自动识别。目录候选和搜索列表各限 10 万项。
+- 默认 egui 版可在「排版」中选择亮色、暗色、Windows XP 和 Mac OS X。每套主题分别记住阅读纸色，各界面的标题栏和控件差异见[主题对照](rust/README.md#主题)。
+- 所有 Rust 目标共用系统配置目录中的 `txtreader-rust/history.json`，Linux 默认为 `~/.config/txtreader-rust/history.json`。只有获得写锁的第一个实例保存记录。比较界面时，可退出当前版本再用另一版本打开同一本书，验证进度与书签。
+
+### C++ 版
+
+准备支持 C++17 的编译器、CMake、Qt 6（Widgets、Core、Svg 和 Test）、Boost.Locale 1.83 或更新版本、Iconv 和 uchardet。已有 CMake 构建不依赖 Rust。
+
+```sh
+cmake -S . -B build -DTXTREADER_BUILD_TESTS=ON
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+单配置构建的程序位于 `build/TXTReader`。使用 Visual Studio 多配置生成器时，程序位于 `build/Release/TXTReader.exe`。
+
+### 阅读界面
+
+C++ 和默认 egui 版都可以按 `/` 展开查找栏，回车查找，按 `Esc` 收起。收起后仍可用 `n` 和 `Shift+N` 跳转，点击「关闭查找」可清除结果。
+
+「排版」集中管理字体、间距、主题和阅读背景。「更多」提供章节规则和全屏操作。按 `F5` 开始自动滚动后，工具栏会显示调速控件。
+
+清空最近阅读前会提示影响条数。C++ 清空列表，Rust 保留当前打开的书。两版都保留原文件、阅读进度和书签。
+
+## 模糊测试
+
+`cargo test --locked` 和启用 `TXTREADER_BUILD_TESTS` 的 CTest 默认各跑 64 个种子，从 0 开始。两版独立生成合法的多语种文本，核对带 BOM 的 UTF-8、UTF-16 和 UTF-32 解码、换行、章节标题及位置。相同种子只在同一版本的同一测试中复现相同输入。
+
+Rust 还会核对搜索位置。每个种子另生成 32 步阅读操作，在临时目录中保存并重启一次，检查四套主题的纸色、动态背景、阅读进度和书签。
+
+按上文构建 C++ 测试后，可在仓库根目录用以下命令扩大测试范围。只测一个版本时，执行对应的测试命令即可。
+
+```sh
+export TXTREADER_FUZZ_SEED=0
+export TXTREADER_FUZZ_CASES=4096
+cargo test --locked --release -p txtreader-core fuzz
+ctest --test-dir build -C Release -R '^test_fuzz$' --no-tests=error --output-on-failure
+unset TXTREADER_FUZZ_SEED TXTREADER_FUZZ_CASES
+```
+
+复现单个失败时，将 `TXTREADER_FUZZ_SEED` 设为日志中的种子，将 `TXTREADER_FUZZ_CASES` 设为 `1`。两项参数都接受十进制 32 位无符号整数。样本数必须大于零，种子递增到 4294967295 后回到 0。
+
 ## 快捷键
 
-移动和搜索与 vim 一致。
+以下为 C++ 和默认 egui 版的快捷键。其他 Rust 界面的差异见 [界面对照表](rust/README.md)。
 
 | 按键 | 功能 |
 |---|---|

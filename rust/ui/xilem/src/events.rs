@@ -1,0 +1,232 @@
+// Xilem 0.4 exposes widget actions. Use its Masonry driver for window shortcuts and file drops.
+use super::{State, Theme};
+use masonry_winit::app::{AppDriver, DriverCtx, MasonryState, MasonryUserEvent, WindowId};
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+use txtreader_core::Action;
+use xilem::{
+    core::MessageProxy,
+    masonry::{
+        core::{ErasedAction, Widget, WidgetId, WidgetRef},
+        widgets::{TextArea, TextInput},
+    },
+    winit::{
+        application::ApplicationHandler,
+        event::{KeyEvent, WindowEvent},
+        event_loop::ActiveEventLoop,
+        keyboard::{Key, ModifiersState, NamedKey},
+        window::{Fullscreen, Icon, WindowId as HandleId},
+    },
+};
+
+#[derive(Debug)]
+pub enum Input {
+    Key(String, bool, bool),
+    Choose,
+    Open(std::path::PathBuf),
+    EditRule,
+    Search,
+    Resize(f32, f32),
+}
+
+#[derive(Default, Clone)]
+pub struct Events(Arc<Connection>);
+#[derive(Default)]
+struct Connection {
+    proxy: OnceLock<MessageProxy<Input>>,
+    fullscreen: AtomicBool,
+    field: Mutex<Option<usize>>,
+    theme: Mutex<Theme>,
+}
+
+impl Events {
+    pub fn bind(&self, proxy: MessageProxy<Input>) {
+        let _ = self.0.proxy.set(proxy);
+    }
+    pub fn fullscreen(&self, value: bool) {
+        self.0.fullscreen.store(value, Ordering::Relaxed);
+    }
+    pub fn theme(&self, value: Theme) {
+        *self.0.theme.lock().unwrap() = value;
+    }
+    fn send(&self, input: Input) {
+        if let Some(proxy) = self.0.proxy.get() {
+            let _ = proxy.message(input);
+        }
+    }
+}
+
+pub fn handle(s: &mut State, input: Input) {
+    match input {
+        Input::Key(k, ctrl, shift) => {
+            if !s.desktop.key(&k, ctrl, shift) && k == "escape" {
+                if s.searching {
+                    s.close_search();
+                } else {
+                    s.settings = false;
+                }
+            }
+        }
+        Input::Choose => s.choose(),
+        Input::Open(path) => s.open(path),
+        Input::EditRule | Input::Search => {
+            if s.events.0.fullscreen.load(Ordering::Relaxed) {
+                s.desktop.dispatch(Action::Fullscreen);
+            }
+            let rule = matches!(input, Input::EditRule);
+            if rule {
+                s.settings = true;
+            } else {
+                s.searching = true;
+            }
+            *s.events.0.field.lock().unwrap() = Some(usize::from(rule && s.searching));
+        }
+        Input::Resize(width, height) => s.size = (width, height),
+    }
+}
+
+fn fields(node: WidgetRef<'_, dyn Widget>, result: &mut Vec<WidgetId>) {
+    if let Some(input) = node.downcast::<TextInput>() {
+        result.push(input.inner().area_pod().id());
+    } else {
+        for child in node.children() {
+            fields(child, result);
+        }
+    }
+}
+
+pub fn icon(theme: Theme) -> Option<Icon> {
+    Icon::from_rgba(theme.app_icon().to_vec(), 32, 32).ok()
+}
+
+pub struct Driver<D> {
+    pub theme: Theme,
+    pub inner: D,
+    pub events: Events,
+}
+impl<D: AppDriver> AppDriver for Driver<D> {
+    fn on_action(
+        &mut self,
+        id: WindowId,
+        ctx: &mut DriverCtx<'_, '_>,
+        widget: WidgetId,
+        action: ErasedAction,
+    ) {
+        self.inner.on_action(id, ctx, widget, action);
+        let window = ctx.window(id).handle();
+        let theme = *self.events.0.theme.lock().unwrap();
+        if self.theme != theme {
+            window.set_window_icon(icon(theme));
+            self.theme = theme;
+        }
+        let fullscreen = self.events.0.fullscreen.load(Ordering::Relaxed);
+        if window.fullscreen().is_some() != fullscreen {
+            window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
+        }
+        if let Some(index) = self.events.0.field.lock().unwrap().take() {
+            let root = ctx.render_root(id);
+            let mut inputs = Vec::new();
+            fields(root.get_layer_root(0), &mut inputs);
+            root.focus_on(inputs.get(index).copied());
+        }
+    }
+    fn on_start(&mut self, state: &mut MasonryState<'_>) {
+        self.inner.on_start(state);
+    }
+    fn on_close_requested(&mut self, id: WindowId, ctx: &mut DriverCtx<'_, '_>) {
+        self.inner.on_close_requested(id, ctx);
+    }
+}
+
+pub struct Window<D> {
+    pub masonry: MasonryState<'static>,
+    pub driver: Driver<D>,
+    pub mods: ModifiersState,
+    pub scale: f64,
+}
+
+impl<D> Window<D> {
+    fn shortcut(&mut self, event: &KeyEvent) -> bool {
+        let Some(root) = self.masonry.roots().next() else {
+            return false;
+        };
+        if root
+            .focused_widget()
+            .and_then(|id| root.get_widget(id))
+            .is_some_and(|w| w.downcast::<TextArea<true>>().is_some())
+        {
+            if event.logical_key == Key::Named(NamedKey::Escape) {
+                root.focus_on(None);
+                self.driver
+                    .events
+                    .send(Input::Key("escape".into(), false, false));
+                return true;
+            }
+            return false;
+        }
+        let ctrl = self.mods.control_key() || self.mods.super_key();
+        let key = match &event.logical_key {
+            Key::Character(text) => text.to_lowercase(),
+            Key::Named(NamedKey::Space) => " ".to_string(),
+            Key::Named(name) => format!("{name:?}")
+                .to_ascii_lowercase()
+                .trim_start_matches("arrow")
+                .to_string(),
+            _ => return false,
+        };
+        let input = match (ctrl, key.as_str()) {
+            (true, "o") => Input::Choose,
+            (true, "r") => Input::EditRule,
+            (false, "/") => Input::Search,
+            (true, "d" | "u" | "f" | "b" | "p")
+            | (
+                false,
+                "g" | "[" | "]" | "m" | "'" | "n" | "j" | "k" | "up" | "down" | "f5" | "f11"
+                | "delete" | "escape" | "home" | "end" | "pageup" | "pagedown" | " ",
+            ) => Input::Key(key, ctrl, self.mods.shift_key()),
+            _ => return false,
+        };
+        self.driver.events.send(input);
+        true
+    }
+}
+
+impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for Window<D> {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        self.masonry.handle_resumed(el, &mut self.driver);
+    }
+    fn suspended(&mut self, el: &ActiveEventLoop) {
+        self.masonry.handle_suspended(el);
+    }
+    fn window_event(&mut self, el: &ActiveEventLoop, id: HandleId, event: WindowEvent) {
+        let mut blur = false;
+        match &event {
+            WindowEvent::KeyboardInput { event: key, .. } if key.state.is_pressed() => {
+                if self.shortcut(key) {
+                    return;
+                }
+                blur = key.logical_key == Key::Named(NamedKey::Enter);
+            }
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::DroppedFile(path) => self.driver.events.send(Input::Open(path.clone())),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => self.scale = *scale_factor,
+            WindowEvent::Resized(size) => {
+                let logical = size.to_logical(self.scale);
+                self.driver
+                    .events
+                    .send(Input::Resize(logical.width, logical.height));
+            }
+            _ => {}
+        }
+        self.masonry
+            .handle_window_event(el, id, event, &mut self.driver);
+        if blur && let Some(root) = self.masonry.roots().next() {
+            root.focus_on(None);
+        }
+    }
+    fn user_event(&mut self, el: &ActiveEventLoop, event: MasonryUserEvent) {
+        self.masonry.handle_user_event(el, event, &mut self.driver);
+    }
+}

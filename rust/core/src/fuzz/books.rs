@@ -1,0 +1,98 @@
+use crate::{book::Book, search::Search};
+use tempfile::NamedTempFile;
+
+fn encode(text: &str, rng: &mut fastrand::Rng) -> (&'static str, Vec<u8>) {
+    let newline = rng.choice(["\n", "\r", "\r\n"]).unwrap();
+    let source = format!("\u{feff}{}", text.replace('\n', newline));
+    match rng.u8(0..5) {
+        0 => ("UTF-8", source.into_bytes()),
+        1 => (
+            "UTF-16LE",
+            source.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        ),
+        2 => (
+            "UTF-16BE",
+            source.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+        ),
+        3 => (
+            "UTF-32LE",
+            source
+                .chars()
+                .map(u32::from)
+                .flat_map(u32::to_le_bytes)
+                .collect(),
+        ),
+        _ => (
+            "UTF-32BE",
+            source
+                .chars()
+                .map(u32::from)
+                .flat_map(u32::to_be_bytes)
+                .collect(),
+        ),
+    }
+}
+
+#[test]
+fn decoded_text_chapters_and_search_offsets() {
+    let file = NamedTempFile::new().unwrap();
+    for (seed, mut rng) in super::cases() {
+        let rule = if rng.bool() { "" } else { r"^卷[0-9]+ .+$" };
+        let query = rng.choice(["星🌉", "𠮷野", "e\u{301}té", "ناي"]).unwrap();
+        let mut text = String::new();
+        let mut chapters = Vec::new();
+        let mut hits = Vec::new();
+
+        // 在生成正文时记下 UTF-8 偏移，换行转换和编码都在记录之后。
+        let count = rng.usize(0..=8);
+        if count == 0 {
+            chapters.push((0, "[全文]".to_owned()));
+        } else if rng.bool() {
+            chapters.push((0, "[前言]".to_owned()));
+            text.push_str("远行札记 · 旅の日記 📖\n\n");
+        }
+        for n in 1..=count.max(1) {
+            if count > 0 {
+                let label = if rule.is_empty() {
+                    format!("第{n}章")
+                } else {
+                    format!("卷{n}")
+                };
+                let place = rng.choice(["山间", "海辺", "Zürich", "🌅"]).unwrap();
+                let title = format!("{label} {place}");
+                chapters.push((text.len(), title.clone()));
+                text.push_str(&title);
+                text.push('\n');
+            }
+            for _ in 0..rng.usize(2..=4) {
+                text.push_str("山水 🌊 · ");
+                for _ in 0..rng.usize(4..=10) {
+                    text.push(rng.choice(['风', '空', 'Δ', '길', '🍂', 'ß']).unwrap());
+                }
+                if rng.bool() {
+                    hits.push(text.len());
+                    text.push_str(query);
+                }
+                text.push_str("。\n");
+            }
+        }
+        if rng.bool() {
+            text.pop();
+        }
+        let (encoding, bytes) = encode(&text, &mut rng);
+        std::fs::write(file.path(), bytes).unwrap_or_else(|error| panic!("seed={seed} {error}"));
+        let book = Book::open(file.path(), rule, None)
+            .unwrap_or_else(|error| panic!("seed={seed} {error}"));
+        assert_eq!(book.encoding, encoding, "seed={seed}");
+        assert_eq!(book.text, text, "seed={seed}");
+        let actual: Vec<_> = book
+            .chapters
+            .into_iter()
+            .map(|c| (c.offset, c.title))
+            .collect();
+        assert_eq!(actual, chapters, "seed={seed}");
+        let search = Search::find(&book.text, query);
+        assert_eq!(search.hits, hits, "seed={seed}");
+        assert_eq!(search.active(), hits.first().copied(), "seed={seed}");
+    }
+}

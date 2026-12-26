@@ -1,0 +1,10 @@
+[package]
+name = "txtreader-fltk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+txtreader-core.workspace = true
+fltk = { version = "1.5", features = ["no-images"] }

@@ -1,0 +1,193 @@
+//! Linux 下 libui 的原生控件是 GTK 3 控件。使用它已链接的样式接口，
+//! 其它平台仍保留系统控件，并由跨平台的阅读画布显示主题颜色。
+use libui::controls::{Area, Button, Combobox, Label, SearchEntry};
+use std::ffi::{CString, c_char, c_void};
+use txtreader_core::theme::Theme;
+
+type Handle = *mut c_void;
+
+#[link(name = "gtk-3")]
+unsafe extern "C" {
+    fn gtk_css_provider_new() -> Handle;
+    fn gtk_css_provider_load_from_data(
+        provider: Handle,
+        data: *const c_char,
+        len: isize,
+        error: *mut Handle,
+    ) -> i32;
+    fn gtk_style_context_add_provider_for_screen(screen: Handle, provider: Handle, priority: u32);
+    fn gtk_style_context_remove_provider_for_screen(screen: Handle, provider: Handle);
+    fn gtk_widget_set_name(widget: Handle, name: *const c_char);
+}
+
+#[link(name = "gdk-3")]
+unsafe extern "C" {
+    fn gdk_screen_get_default() -> Handle;
+}
+
+#[link(name = "gobject-2.0")]
+unsafe extern "C" {
+    fn g_object_unref(object: Handle);
+}
+
+pub struct Style {
+    screen: Handle,
+    provider: Handle,
+}
+
+impl Style {
+    pub fn new(theme_button: &Button) -> Self {
+        // SAFETY: libui 已在主线程初始化。uiUnixControlDefaultHandle 为 GtkWidget*，
+        // GTK 复制控件名。样式对象由此处持有，到 UI 结束之前释放。
+        unsafe {
+            let widget = libui_ffi::uiControlHandle(theme_button.ptr().cast()) as Handle;
+            gtk_widget_set_name(widget, c"reader-theme".as_ptr());
+            let screen = gdk_screen_get_default();
+            let provider = gtk_css_provider_new();
+            const GTK_STYLE_PROVIDER_PRIORITY_APPLICATION: u32 = 600;
+            gtk_style_context_add_provider_for_screen(
+                screen,
+                provider,
+                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            Self { screen, provider }
+        }
+    }
+
+    pub fn apply(&self, theme: Theme) {
+        let p = theme.palette();
+        let buttons = match theme {
+            Theme::Xp => {
+                "background: linear-gradient(#fff,#ece9d8); border: 1px solid #466090; border-radius: 3px;"
+            }
+            Theme::MacOs => {
+                "background: linear-gradient(#fff,#ddd); border: 1px solid #aaa; border-radius: 8px;"
+            }
+            _ => "background: @chrome; border: 1px solid @edge; border-radius: 4px;",
+        };
+        let css=format!("
+            @define-color chrome #{:06x};
+            @define-color base #{:06x};
+            @define-color ink #{:06x};
+            @define-color accent #{:06x};
+            @define-color contrast #{:06x};
+            @define-color hover #{:06x};
+            @define-color edge #{:06x};
+            window, dialog, menu, popover {{ background: @chrome; color: @ink; }}
+            window {{ border: {}px solid #{:06x}; }}
+            button {{ {buttons} color: @ink; box-shadow: none; text-shadow: none; min-width: 18px; padding: 1px 10px; }}
+            button:hover, menuitem:hover {{ background: @hover; color: @ink; }}
+            button:disabled {{ color: #{:06x}; }}
+            button#reader-theme, menuitem:selected, selection {{ color: @contrast; background: @accent; }}
+            button#reader-theme:hover {{ box-shadow: inset 0 0 0 1px @contrast; }}
+            entry, textview, textview text {{ background: @base; color: @ink; border-color: @edge; }}
+            combobox button {{ background: #{:06x}; color: @ink; }}
+            scale trough {{ background: @edge; border: none; }}
+            scale slider, scale highlight {{ background: @accent; border-color: @accent; }}
+        ",p.window,p.base,p.text,p.accent,p.accent_text,p.hover,p.border,p.frame_width,p.frame,p.muted,p.sidebar);
+        // SAFETY: 缓冲区长度以字节计，GTK 在此调用内完成解析，不持有 css。
+        unsafe {
+            gtk_css_provider_load_from_data(
+                self.provider,
+                css.as_ptr().cast(),
+                css.len() as isize,
+                std::ptr::null_mut(),
+            );
+        }
+    }
+}
+
+impl Drop for Style {
+    fn drop(&mut self) {
+        // SAFETY: 先撤销屏幕对样式的引用，再释放构造函数获得的引用。
+        unsafe {
+            gtk_style_context_remove_provider_for_screen(self.screen, self.provider);
+            g_object_unref(self.provider);
+        }
+    }
+}
+
+unsafe extern "C" {
+    fn gtk_widget_grab_focus(widget: Handle);
+    fn gtk_button_clicked(button: Handle);
+    fn g_signal_connect_object(
+        object: Handle,
+        signal: *const c_char,
+        callback: unsafe extern "C" fn(Handle, Handle),
+        target: Handle,
+        flags: i32,
+    ) -> std::ffi::c_ulong;
+    fn gtk_widget_set_tooltip_text(widget: Handle, text: *const c_char);
+    fn gtk_label_set_ellipsize(label: Handle, mode: i32);
+    fn gtk_cell_layout_get_cells(layout: Handle) -> Handle;
+    fn g_object_set(object: Handle, name: *const c_char, ...);
+}
+
+#[link(name = "glib-2.0")]
+unsafe extern "C" {
+    fn g_list_nth_data(list: Handle, index: u32) -> Handle;
+    fn g_list_free(list: Handle);
+}
+
+pub fn ellipsize(label: &Label, list: &Combobox) {
+    // SAFETY: libui 的 Unix 后端使用 GtkLabel 和 GtkComboBoxText。后者实现
+    // GtkCellLayout，返回的链表归调用方所有，文本渲染器仍由组合框持有。
+    unsafe {
+        const PANGO_ELLIPSIZE_END: i32 = 3;
+        gtk_label_set_ellipsize(
+            libui_ffi::uiControlHandle(label.ptr().cast()) as Handle,
+            PANGO_ELLIPSIZE_END,
+        );
+        let cells =
+            gtk_cell_layout_get_cells(libui_ffi::uiControlHandle(list.ptr().cast()) as Handle);
+        let text = g_list_nth_data(cells, 0);
+        if !text.is_null() {
+            g_object_set(
+                text,
+                c"ellipsize".as_ptr(),
+                PANGO_ELLIPSIZE_END,
+                std::ptr::null::<c_char>(),
+            );
+        }
+        g_list_free(cells);
+    }
+}
+
+pub fn tooltip(list: &Combobox, title: Option<&String>) {
+    let title = title.and_then(|s| CString::new(s.replace('\0', " ")).ok());
+    // SAFETY: GTK 复制传入的字符串，空指针清除旧提示。
+    unsafe {
+        gtk_widget_set_tooltip_text(
+            libui_ffi::uiControlHandle(list.ptr().cast()) as Handle,
+            title.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+        );
+    }
+}
+
+pub fn focus(input: &SearchEntry) {
+    // SAFETY: 在 libui 主线程操作已显示的搜索框。
+    unsafe { gtk_widget_grab_focus(libui_ffi::uiControlHandle(input.ptr().cast()) as Handle) }
+}
+
+pub fn read_focus(area: &Area) {
+    // SAFETY: 仅在主线程操作已创建的阅读画布。
+    unsafe { gtk_widget_grab_focus(libui_ffi::uiControlHandle(area.ptr().cast()) as Handle) }
+}
+
+pub fn search_actions(input: &SearchEntry, search: &Button, close: &Button) {
+    // SAFETY: 两个信号都无额外参数。G_CONNECT_SWAPPED 将目标按钮放在首位，
+    // g_signal_connect_object 在按钮销毁时自动断开连接。
+    unsafe extern "C" fn click(button: Handle, _input: Handle) {
+        unsafe {
+            gtk_button_clicked(button);
+        }
+    }
+    unsafe {
+        const G_CONNECT_SWAPPED: i32 = 2;
+        let input = libui_ffi::uiControlHandle(input.ptr().cast()) as Handle;
+        for (signal, b) in [(c"activate", search), (c"stop-search", close)] {
+            let target = libui_ffi::uiControlHandle(b.ptr().cast()) as Handle;
+            g_signal_connect_object(input, signal.as_ptr(), click, target, G_CONNECT_SWAPPED);
+        }
+    }
+}

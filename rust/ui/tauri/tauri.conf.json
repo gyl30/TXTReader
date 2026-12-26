@@ -1,0 +1,16 @@
+{
+  "productName": "TXTReader",
+  "version": "0.1.0",
+  "identifier": "org.txtreader.tauri",
+  "build": { "frontendDist": "web" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      { "title": "TXTReader", "decorations": false, "width": 1080, "height": 760, "minWidth": 640, "minHeight": 410 }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.png", "icons/icon.ico"] }
+}

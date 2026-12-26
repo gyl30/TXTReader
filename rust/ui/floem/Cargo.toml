@@ -1,0 +1,11 @@
+[package]
+name = "txtreader-floem"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+txtreader-core.workspace = true
+floem = { version = "0.2", default-features = false, features = ["vger"] }
+rfd.workspace = true

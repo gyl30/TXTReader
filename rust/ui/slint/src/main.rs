@@ -1,0 +1,609 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+use txtreader_core::{Action, Desktop, Screen, Tab, commands};
+
+slint::slint! {
+    import { Palette, LineEdit, ScrollView, Slider } from "std-widgets.slint";
+
+    export struct Cursor { x:float, y:float }
+    export struct Tint { x:float, y:float, width:float, height:float }
+    export enum Command {
+        open, recent, sidebar, prev, next, mark, auto, slower, faster, fullscreen, theme,
+        paper, dynamic, chapters, marks, matches, prev-group, next-group, delete-mark,
+        clear-recent, page-up, page-down, up, down, tick, prev-hit, next-hit
+    }
+    export global Skin {
+        in property <string> mode;
+        in property <string> name;
+        in property <color> window;
+        in property <color> base;
+        in property <color> text;
+        in property <color> muted;
+        in property <color> border;
+        in property <color> hover;
+        in property <color> accent;
+        in property <color> accent-text;
+        in property <color> sidebar;
+        in property <color> frame;
+        in property <float> frame-width;
+        out property <bool> xp: mode == "xp";
+        out property <bool> mac: mode == "macos";
+        out property <brush> toolbar: xp ? @linear-gradient(180deg, #faf9f5, #e3dfcb) :
+            mac ? @linear-gradient(180deg, #cdcdcd, #b4b4b4) : window;
+    }
+    component Button inherits Rectangle {
+        in property <string> text;
+        in property <bool> primary;
+        in property <bool> enabled: true;
+        callback clicked;
+        accessible-role: button;
+        accessible-label: text;
+        accessible-enabled: enabled;
+        forward-focus: focus;
+        focus:=FocusScope {
+            width:0;
+            enabled:root.enabled;
+            key-pressed(e)=>{
+                if e.text==Key.Return || e.text==Key.Space {root.clicked();return accept;}
+                return reject;
+            }
+        }
+        accessible-action-default => { if root.enabled { root.clicked(); } }
+        min-width: label.preferred-width + 12px;
+        height: 30px;
+        border-width: focus.has-focus ? 2px : 1px;
+        border-radius: Skin.xp ? 3px : 5px;
+        border-color: focus.has-focus ? Skin.accent : Skin.xp ? (hit.has-hover || primary ? #e5971e : #003c74)
+            : hit.has-hover || primary ? Skin.accent : Skin.border;
+        opacity: enabled ? 1 : 0.55;
+        background: hit.pressed ? Skin.hover :
+            Skin.xp ? (hit.has-hover ? @linear-gradient(180deg,#fff6dc,#f6f5f0,#fcd38a) :
+                                        @linear-gradient(180deg,#fff,#ecebe5 85%,#d8d0c4)) :
+            Skin.mac ? (primary ? @linear-gradient(180deg,#d3e6fa,#9cc5f2 50%,#7fb4ee 51%,#c3e2fc) :
+                                    @linear-gradient(180deg,#fff,#f4f4f4 50%,#e9e9e9 51%,#fbfbfb)) :
+            hit.has-hover ? Skin.hover : primary ? Skin.accent : Skin.base;
+        label:=Text {
+            text:root.text;
+            color:root.primary && !Skin.mac && !Skin.xp && !hit.has-hover ? Skin.accent-text : Skin.text;
+            horizontal-alignment:center;
+            vertical-alignment:center;
+        }
+        hit:=TouchArea {
+            enabled: root.enabled;
+            mouse-cursor:pointer;
+            clicked=>{root.clicked();}
+        }
+    }
+    export component Reader inherits Window {
+        in property <string> title-text;
+        in property <image> app-icon;
+        icon:app-icon;
+        in property <string> content;
+        in property <string> status;
+        in property <[string]> items;
+        in property <int> selected;
+        in property <[string]> tools;
+        in property <string> mark-label;
+        in property <string> clear-label;
+        in property <bool> show-clear;
+        in property <Command> current-tab;
+        in property <bool> prev-group;
+        in property <bool> next-group;
+        in property <bool> loaded;
+        in property <bool> scrolling;
+        in property <color> match-bg;
+        in property <color> match-fg;
+        in property <color> match-tint;
+        in property <[Tint]> tints;
+        property <Cursor> caret;
+        out property <float> text-width:body.width / 1px;
+        property <bool> settings;
+        property <bool> searching;
+        in property <bool> sidebar;
+        in property <bool> fullscreen;
+        in property <bool> ticking;
+        in property <bool> dynamic;
+        init => { Palette.color-scheme = Skin.mode == "dark" ? ColorScheme.dark : ColorScheme.light; }
+        property <string> theme-id: Skin.mode;
+        changed theme-id => { Palette.color-scheme = Skin.mode == "dark" ? ColorScheme.dark : ColorScheme.light; }
+        in property <color> paper;
+        in property <color> ink;
+        in property <float> size;
+        in property <float> spacing;
+        in property <float> letter-spacing;
+        in property <float> measure;
+        in property <float> progress;
+        in property <string> rule;
+        in-out property <string> query;
+        property <bool> editing-rule;
+        property <bool> chrome: !fullscreen || edit.has-focus || editing-rule;
+
+        public function cursor-at(offset:int)->Cursor {
+            body.set-selection-offsets(offset,offset);
+            return caret;
+        }
+        public function select-match(start:int, end:int) {
+            body.set-selection-offsets(start,end);
+        }
+        callback command(Command);
+        callback tool(int);
+        callback select-row(int);
+        callback jump(float);
+        callback key(string,bool,bool);
+        callback resize-body(float,float);
+        callback search(string);
+        callback pattern(string);
+        preferred-width: 1120px;
+        preferred-height: 760px;
+        title: title-text;
+        default-font-size: 15px;
+        background: Skin.window;
+        Rectangle {
+            visible:root.chrome;
+            border-width:Skin.frame-width * 1px;
+            border-color:Skin.frame;
+        }
+        forward-focus: keys;
+
+        function apply-query(){
+            if editing-rule {
+                root.pattern(edit.text);
+                editing-rule=false;
+                searching=root.query!="";
+                edit.text=root.query;
+            } else {
+                root.query=edit.text;
+                root.search(edit.text);
+            }
+            keys.focus();
+        }
+        function focus-query(is-rule:bool){
+            searching=!is-rule;
+            editing-rule=is-rule;
+            edit.text=is-rule?root.rule:root.query;
+            edit.focus();
+            edit.select-all();
+        }
+
+        function close-query() {
+            if !editing-rule {root.search("");}
+            reset-query();
+        }
+        public function reset-query() {
+            editing-rule=false;
+            searching=root.query!="";
+            edit.text=root.query;
+            keys.focus();
+        }
+        Timer {running:root.ticking;interval:100ms;triggered=>{root.command(Command.tick);}}
+        keys:=FocusScope {
+            key-pressed(e)=>{
+                if e.text==Key.Tab || e.text==Key.Backtab {return reject;}
+                if e.text==Key.Escape && (root.searching || root.editing-rule) {root.close-query();return accept;}
+                if e.text=="/" {root.focus-query(false);return accept;}
+                if e.modifiers.control && e.text=="o" {root.command(Command.open);return accept;}
+                if e.modifiers.control && e.text=="r" {root.focus-query(true);return accept;}
+                root.key(e.text,e.modifiers.control,e.modifiers.shift);
+                accept
+            }
+            VerticalLayout{
+                padding:root.chrome?8px:0px;
+                spacing:6px;
+                Rectangle{
+                    visible: root.chrome;
+                    height:root.chrome ? toolbar.preferred-height : 0px;
+                    background:Skin.toolbar;
+                    toolbar:=VerticalLayout{
+                        padding:4px;
+                        spacing:5px;
+                        HorizontalLayout{
+                            spacing:4px;
+                            Image{source:root.app-icon;width:28px;height:28px;image-fit:contain;}
+                            Button{text:"打开";primary:true;clicked=>{root.command(Command.open);keys.focus();}}
+                            Button{text:"最近";primary:root.current-tab==Command.recent;clicked=>{root.command(Command.recent);keys.focus();}}
+                            Button{text:"侧栏";clicked=>{root.command(Command.sidebar);keys.focus();}}
+                            Button{text:"上章";enabled:root.loaded;clicked=>{root.command(Command.prev);keys.focus();}}
+                            Button{text:"下章";enabled:root.loaded;clicked=>{root.command(Command.next);keys.focus();}}
+                            Button{text:root.mark-label;enabled:root.loaded;clicked=>{root.command(Command.mark);keys.focus();}}
+                            Rectangle{horizontal-stretch:1;}
+                            Button{text:"查找 /";primary:root.searching;clicked=>{root.focus-query(false);}}
+                            Button{text:"排版";primary:root.settings;clicked=>{root.settings=!root.settings;keys.focus();}}
+                            Button{text:root.scrolling?"暂停":"自动滚动";enabled:root.loaded;clicked=>{root.command(Command.auto);keys.focus();}}
+                            Button{text:"全屏";clicked=>{root.command(Command.fullscreen);keys.focus();}}
+                        }
+                        Rectangle{
+                            visible:root.searching || root.editing-rule;
+                            height:self.visible ? 33px : 0px;
+                            HorizontalLayout{
+                                spacing:4px;
+                                edit:=LineEdit{
+                                    placeholder-text:root.editing-rule?"章节正则，留空恢复默认":"搜索全文   /";
+                                    horizontal-stretch:1;
+                                    accepted(value)=>{root.apply-query();}
+                                    key-pressed(e)=>{
+                                        if e.text==Key.Escape {root.close-query();return accept;}
+                                        reject
+                                    }
+                                }
+                                Button{text:root.editing-rule?"应用":"查找";clicked=>{root.apply-query();}}
+                                if !root.editing-rule && root.query!="":Button{text:"上一条";clicked=>{root.command(Command.prev-hit);keys.focus();}}
+                                if !root.editing-rule && root.query!="":Button{text:"下一条";clicked=>{root.command(Command.next-hit);keys.focus();}}
+                                Button{text:root.editing-rule?"取消":"关闭查找";clicked=>{root.close-query();}}
+                            }
+                        }
+                        if root.settings:HorizontalLayout{
+                            spacing:4px;
+                            for name[i] in root.tools:Button{text:name;clicked=>{root.tool(i);keys.focus();}}
+                        }
+                        if root.settings:HorizontalLayout{
+                            spacing:4px;
+                            Button{text:"主题 · "+Skin.name;primary:true;clicked=>{root.command(Command.theme);keys.focus();}}
+                            Button{text:"纸色";enabled:!root.dynamic;clicked=>{root.command(Command.paper);keys.focus();}}
+                            Button{text:root.dynamic?"关闭动态背景":"开启动态背景";clicked=>{root.command(Command.dynamic);keys.focus();}}
+                            Button{text:"章节规则";clicked=>{root.focus-query(true);}}
+                        }
+                    }
+                }
+                HorizontalLayout{
+                    spacing:6px;
+                    if root.chrome && root.sidebar:VerticalLayout{
+                        width:260px;
+                        spacing:5px;
+                        HorizontalLayout{
+                            Button{text:"目录";primary:root.current-tab==Command.chapters;clicked=>{root.command(Command.chapters);keys.focus();}}
+                            Button{text:"书签";primary:root.current-tab==Command.marks;clicked=>{root.command(Command.marks);keys.focus();}}
+                            Button{text:"结果";primary:root.current-tab==Command.matches;clicked=>{root.command(Command.matches);keys.focus();}}
+                        }
+                        Rectangle {
+                            background: Skin.sidebar;
+                            vertical-stretch:1;
+                            ScrollView{
+                                content-width: self.visible-width;
+                                VerticalLayout{
+                                    spacing:2px;
+                                    for item[i] in root.items:Rectangle{
+                                        height:max(34px,item-label.preferred-height + 10px);
+                                        accessible-role:button;
+                                        accessible-label:item;
+                                        accessible-action-default=>{root.select-row(i);keys.focus();}
+                                        background:i==root.selected ? (Skin.mac ? @linear-gradient(180deg,#4a83cb,#2459a8) : Skin.accent) : touch.has-hover?Skin.hover:transparent;
+                                        item-label:=Text{text:item;x:6px;width:parent.width - 12px;horizontal-alignment:left;wrap:word-wrap;color:i==root.selected ? Skin.accent-text : Skin.xp ? #1c4ba0 : Skin.text;}
+                                        touch:=TouchArea{clicked=>{root.select-row(i);keys.focus();}}
+                                    }
+                                    Rectangle{vertical-stretch:1;}
+                                }
+                            }
+                        }
+                        if root.prev-group || root.next-group:HorizontalLayout{
+                            Button{enabled:root.prev-group;text:"上一组";clicked=>{root.command(Command.prev-group);keys.focus();}}
+                            Button{enabled:root.next-group;text:"下一组";clicked=>{root.command(Command.next-group);keys.focus();}}
+                        }
+                        if root.current-tab==Command.marks:Button{enabled:root.selected>=0;text:"删除书签";clicked=>{root.command(Command.delete-mark);keys.focus();}}
+                        if root.show-clear:Button{text:root.clear-label;clicked=>{root.command(Command.clear-recent);keys.focus();}}
+                    }
+                    page:=Rectangle{
+                        background:root.paper;
+                        horizontal-stretch:1;
+                        vertical-stretch:1;
+                        clip:true;
+                        changed width=>{root.resize-body(self.width/1px,self.height/1px);}
+                        changed height=>{root.resize-body(self.width/1px,self.height/1px);}
+                        TouchArea{
+                            scroll-event(e)=>{root.command(e.delta-y<0?Command.down:Command.up);accept}
+                            pointer-event(e)=>{if e.button==PointerEventButton.right && e.kind==PointerEventKind.down {root.command(Command.mark);}}
+                        }
+                        for tint in root.tints:Rectangle{
+                            x:body.x + tint.x * 1px;
+                            y:body.y + tint.y * 1px;
+                            width:tint.width * 1px;
+                            height:tint.height * 1px;
+                            background:root.match-tint;
+                        }
+                        body:=TextInput{
+                            cursor-position-changed(pos)=>{root.caret={x:pos.x / 1px,y:pos.y / 1px};}
+                            single-line:false;
+                            selection-background-color:root.match-bg;
+                            selection-foreground-color:root.match-fg;
+                            width:min(page.width - 44px,root.measure * 1px);
+                            x:(page.width - self.width)/2;
+                            y:14px;
+                            height:page.height - 28px;
+                            read-only:true;
+                            text:root.content;
+                            color:root.ink;
+                            font-size:root.size * 1px;
+                            line-height-factor:root.spacing * 0.84;
+                            letter-spacing:root.letter-spacing * 1px;
+                            wrap:word-wrap;
+                            vertical-alignment:top;
+                        }
+                    }
+                }
+                if root.chrome:HorizontalLayout{
+                    Button{text:"上页";clicked=>{root.command(Command.page-up);keys.focus();}}
+                    if root.scrolling:Button{text:"减速";clicked=>{root.command(Command.slower);keys.focus();}}
+                    if root.scrolling:Button{text:"加速";clicked=>{root.command(Command.faster);keys.focus();}}
+                    Slider{maximum:1;value:root.progress;changed(value)=>{root.jump(value);}}
+                    Button{text:"下页";clicked=>{root.command(Command.page-down);keys.focus();}}
+                }
+                if root.chrome:Text{text:root.status;color:Skin.text;overflow:elide;}
+            }
+        }
+    }
+}
+
+fn command(command: Command) -> Option<Action> {
+    Some(match command {
+        Command::Theme => Action::Theme,
+        Command::Open => Action::Open(rfd::FileDialog::new().pick_file()?),
+        Command::PrevHit => Action::NextMatch(true),
+        Command::NextHit => Action::NextMatch(false),
+        Command::Recent => Action::Tab(Tab::Recent),
+        Command::Chapters => Action::Tab(Tab::Chapters),
+        Command::Matches => Action::Tab(Tab::Matches),
+        Command::Marks => Action::Tab(Tab::Marks),
+        Command::Sidebar => Action::ToggleSidebar,
+        Command::Mark => Action::ToggleMark,
+        Command::Prev => Action::Chapter(-1),
+        Command::Next => Action::Chapter(1),
+        Command::Fullscreen => Action::Fullscreen,
+        Command::PageUp => Action::Page(-1),
+        Command::PageDown => Action::Page(1),
+        Command::PrevGroup => Action::ListPage(-1),
+        Command::NextGroup => Action::ListPage(1),
+        Command::DeleteMark => Action::DeleteMark,
+        Command::ClearRecent => Action::ClearRecent,
+        Command::Up => Action::Lines(-3),
+        Command::Down => Action::Lines(3),
+        Command::Tick => Action::Tick,
+        Command::Paper => Action::Background,
+        Command::Dynamic => Action::Dynamic,
+        Command::Auto => Action::Auto,
+        Command::Slower => Action::Speed(-1),
+        Command::Faster => Action::Speed(1),
+    })
+}
+
+fn strings(values: impl Iterator<Item = SharedString>) -> ModelRc<SharedString> {
+    Rc::new(VecModel::from(values.collect::<Vec<_>>())).into()
+}
+
+#[derive(Default)]
+struct Revisions {
+    body: Cell<Option<u64>>,
+    items: Cell<Option<u64>>,
+}
+
+// TextInput exposes one selection. Use its own shaped cursor coordinates for
+// the other matches so that CJK wrapping, fonts and tracking stay in sync.
+fn tint_matches(
+    ui: &Reader,
+    highlights: &[std::ops::Range<usize>],
+    active: Option<usize>,
+    line: f32,
+) {
+    let mut tints = Vec::new();
+    let mut ranges = highlights
+        .iter()
+        .filter(|r| Some(r.start) != active)
+        .peekable();
+    while let Some(hit) = ranges.next() {
+        let mut end = hit.end;
+        while let Some(next) = ranges.next_if(|r| r.start == end) {
+            end = next.end;
+        }
+        let start = ui.invoke_cursor_at(hit.start as i32);
+        let stop = ui.invoke_cursor_at(end as i32);
+        if start.y == stop.y {
+            tints.push(Tint {
+                x: start.x.min(stop.x),
+                y: start.y,
+                width: (stop.x - start.x).abs(),
+                height: line,
+            });
+        } else {
+            let width = ui.get_text_width();
+            tints.push(Tint {
+                x: start.x,
+                y: start.y,
+                width: (width - start.x).max(0.),
+                height: line,
+            });
+            if stop.y - start.y > line + 1. {
+                tints.push(Tint {
+                    x: 0.,
+                    y: start.y + line,
+                    width,
+                    height: stop.y - start.y - line,
+                });
+            }
+            tints.push(Tint {
+                x: 0.,
+                y: stop.y,
+                width: stop.x,
+                height: line,
+            });
+        }
+    }
+    ui.set_tints(Rc::new(VecModel::from(tints)).into());
+}
+
+fn render(ui: &Reader, s: Screen, revisions: &Revisions) {
+    ui.set_title_text(format!("{} · Slint", s.title).into());
+    ui.set_mark_label(s.mark_label().into());
+    ui.set_show_clear(s.enabled(&Action::ClearRecent));
+    ui.set_clear_label(s.clear_label().into());
+    ui.set_current_tab(match s.tab {
+        Tab::Recent => Command::Recent,
+        Tab::Chapters => Command::Chapters,
+        Tab::Marks => Command::Marks,
+        Tab::Matches => Command::Matches,
+    });
+    ui.set_prev_group(s.can_prev_group);
+    ui.set_next_group(s.can_next_group);
+    ui.set_loaded(s.loaded);
+    ui.set_scrolling(s.scrolling);
+    ui.set_match_bg(Color::from_argb_encoded(0xff000000 | s.match_bg));
+    ui.set_match_fg(Color::from_argb_encoded(0xff000000 | s.match_fg));
+    ui.set_size(s.font_size);
+    ui.set_spacing(s.line_spacing);
+    ui.set_letter_spacing(s.letter_spacing);
+    ui.set_measure(s.width);
+    ui.set_match_tint(Color::from_argb_encoded(0xff000000 | s.match_tint));
+    if revisions.body.replace(Some(s.body_revision)) != Some(s.body_revision) {
+        ui.set_content(s.body.into());
+        if !s.highlights.is_empty() || ui.get_tints().row_count() > 0 {
+            tint_matches(
+                ui,
+                &s.highlights,
+                s.active_hit,
+                s.font_size * s.line_spacing,
+            );
+        }
+        let hit = s
+            .highlights
+            .iter()
+            .find(|r| Some(r.start) == s.active_hit)
+            .cloned()
+            .unwrap_or_default();
+        ui.invoke_select_match(hit.start as i32, hit.end as i32);
+    }
+    ui.set_status(s.status.into());
+    if revisions.items.replace(Some(s.items_revision)) != Some(s.items_revision) {
+        ui.set_items(strings(s.items.iter().map(|v| v.as_str().into())));
+    }
+    ui.set_selected(s.selected.map_or(-1, |v| v as i32));
+    ui.set_sidebar(s.sidebar);
+    ui.set_fullscreen(s.fullscreen);
+    if ui.window().is_fullscreen() != s.fullscreen {
+        ui.window().set_fullscreen(s.fullscreen);
+    }
+    ui.set_ticking(s.scrolling || s.dynamic);
+    ui.set_dynamic(s.dynamic);
+    let skin = ui.global::<Skin>();
+    if skin.get_mode().as_str() != s.theme.id() {
+        let p = s.theme.palette();
+        let image = slint::Image::from_rgba8(
+            slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                s.theme.app_icon(),
+                32,
+                32,
+            ),
+        );
+        ui.set_app_icon(image);
+        let rgb = |value| Color::from_argb_encoded(0xff000000 | value);
+        skin.set_mode(s.theme.id().into());
+        skin.set_name(s.theme.name().into());
+        skin.set_window(rgb(p.window));
+        skin.set_text(rgb(p.text));
+        skin.set_base(rgb(p.base));
+        skin.set_muted(rgb(p.muted));
+        skin.set_border(rgb(p.border));
+        skin.set_hover(rgb(p.hover));
+        skin.set_accent(rgb(p.accent));
+        skin.set_accent_text(rgb(p.accent_text));
+        skin.set_frame(rgb(p.frame));
+        skin.set_frame_width(p.frame_width as f32);
+        skin.set_sidebar(rgb(p.sidebar));
+    }
+    ui.set_paper(Color::from_argb_encoded(0xff000000 | s.paper));
+    ui.set_ink(Color::from_argb_encoded(0xff000000 | s.ink));
+    ui.set_progress(s.progress);
+    ui.set_rule(s.rule.into());
+    ui.set_query(s.query.into());
+}
+
+fn main() -> Result<(), slint::PlatformError> {
+    let ui = Reader::new()?;
+    let state = Rc::new(RefCell::new(Desktop::new()));
+    let tools = commands::APPEARANCE
+        .into_iter()
+        .filter(|c| {
+            matches!(
+                c.action,
+                Action::Font(_) | Action::LetterSpacing(_) | Action::Spacing(_) | Action::Width(_)
+            )
+        })
+        .collect::<Vec<_>>();
+    ui.set_tools(strings(tools.iter().map(|p| p.label.into())));
+    let revisions = Rc::new(Revisions::default());
+    render(&ui, state.borrow().screen(), &revisions);
+    let cache = revisions.clone();
+    let weak = ui.as_weak();
+    let model = state.clone();
+    let dispatch = move |a| {
+        let mut desktop = model.borrow_mut();
+        let opening = matches!(a, Action::Open(_))
+            || matches!(a, Action::Item(_)) && desktop.tab() == Tab::Recent;
+        desktop.dispatch(a);
+        let s = desktop.screen();
+        drop(desktop);
+        let ui = weak.unwrap();
+        render(&ui, s, &cache);
+        if opening {
+            ui.invoke_reset_query();
+        }
+    };
+    let send = dispatch.clone();
+    ui.on_select_row(move |i| send(Action::Item(i as usize)));
+    let send = dispatch.clone();
+    ui.on_jump(move |f| send(Action::Jump(f)));
+    let send = dispatch.clone();
+    ui.on_search(move |s| send(Action::Search(s.to_string())));
+    let send = dispatch.clone();
+    ui.on_pattern(move |s| send(Action::Rule(s.to_string())));
+    let send = dispatch.clone();
+    ui.on_resize_body(move |w, h| {
+        if w > 80. && h > 100. {
+            send(Action::Resize {
+                width: w - 44.,
+                height: h - 28.,
+            });
+        }
+    });
+    let send = dispatch.clone();
+    ui.on_tool(move |i| send(tools[i as usize].action.clone()));
+    ui.on_command(move |name| {
+        if let Some(a) = command(name) {
+            dispatch(a);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_key(move |k, ctrl, shift| {
+        use slint::platform::Key;
+        let mut desktop = state.borrow_mut();
+        let mut key = k.to_lowercase();
+        for name in [
+            Key::F5,
+            Key::F11,
+            Key::Escape,
+            Key::PageUp,
+            Key::PageDown,
+            Key::Home,
+            Key::End,
+            Key::Delete,
+            Key::UpArrow,
+            Key::DownArrow,
+        ] {
+            if k.starts_with(char::from(name)) {
+                key = match name {
+                    Key::UpArrow => "up".to_owned(),
+                    Key::DownArrow => "down".to_owned(),
+                    _ => format!("{name:?}").to_lowercase(),
+                };
+                break;
+            }
+        }
+        if desktop.key(&key, ctrl, shift) {
+            let s = desktop.screen();
+            drop(desktop);
+            render(&weak.unwrap(), s, &revisions);
+        }
+    });
+    ui.run()
+}
