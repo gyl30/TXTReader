@@ -10,3 +10,6 @@ txtreader-core.workspace = true
 rfd.workspace = true
 xilem = "0.4"
 masonry_winit = "0.4"
+
+[features]
+tray = ["txtreader-core/tray"]

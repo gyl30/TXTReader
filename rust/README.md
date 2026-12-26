@@ -13,25 +13,25 @@ cargo +stable run --locked -p txtreader-gpui -- "小说.txt"
 
 ## 目标和依赖
 
-表中统计本次锁文件下直接、传递和构建依赖的外部 Rust 包，用包名和版本去重，包含共享核心的 44 个包。Win32 统计 Windows GNU x64，其余统计 Linux x64。系统库、内嵌的 C/C++ 代码和资源不计入数量。包数不能用来推算安装体积或内存占用。
+表中统计本次锁文件下直接、传递和构建依赖的外部 Rust 包，用包名和版本去重，按默认特性统计，包含共享核心的 48 个包。Win32 统计 Windows GNU x64，其余统计 Linux x64。系统库、内嵌的 C/C++ 代码和资源不计入数量。包数不能用来推算安装体积或内存占用。
 
 | 界面 | `cargo build --locked -p` 后的包名 | 外部包 | 主要要求或差异 |
 |---|---|---:|---|
-| egui / eframe | `txtreader` | 203 | 默认使用 OpenGL。支持连续滚动、字体选择、字距、拖选复制和手动编码 |
-| FLTK-rs | `txtreader-fltk` | 50 | CMake ≥ 3.28、C++ 编译器、X11、Xft、Xinerama、Xcursor 和 Fontconfig 开发包。行距影响分页，控件自行决定行高 |
-| windows-rs | `txtreader-windows` | 55 | 仅 Windows，原生 Win32 和 RichEdit，支持字距。已交叉链接，未做 Windows 桌面实测 |
-| libui | `txtreader-libui` | 72 | libclang、GTK 3 开发包。下拉列表导航，正文获得焦点后使用快捷键，搜索可用回车或按钮提交，规则用按钮提交，选取文本需切换模式 |
-| CXX-Qt | `txtreader-cxx-qt` | 74 | Qt 6 Widgets、Svg、qmake6 和 C++ 编译器。Rust 管理阅读状态，C++ 创建 Qt 控件，支持字距、字体选择和系统托盘 |
-| GTK4-rs | `txtreader-gtk4` | 95 | GTK 4 开发包。使用原生文本控件和字体选择器，支持字距 |
-| Makepad | `txtreader-makepad` | 133 | Linux 需要 X11、Xcursor、ALSA 和 PulseAudio 开发包。提供隐藏工具栏和侧栏的专注模式 |
-| winit 自绘 | `txtreader-winit` | 136 | softbuffer、tiny-skia 和 cosmic-text 软件绘制。支持字距，输入框仅有基本编辑操作，正文暂不支持拖选 |
-| Iced | `txtreader-iced` | 176 | tiny-skia 软件渲染。搜索高亮期间正文不能拖选复制 |
-| Floem | `txtreader-floem` | 277 | 使用 Vger，关闭默认代码编辑器功能。全屏用最大化和隐藏工具栏实现，高亮期间正文不能拖选复制 |
-| Xilem | `txtreader-xilem` | 277 | Masonry 和 Vello，需要可用的 wgpu 图形后端。通过窗口事件处理阅读快捷键和拖放 |
-| Slint | `txtreader-slint` | 332 | winit 后端和软件渲染器，支持字距，无需 Qt |
-| Tauri | `txtreader-tauri` | 332 | Linux 需要 WebKitGTK 4.1 和 GTK 3 开发包。使用仓库内的 HTML、CSS、JS，支持字距，无需 Node 构建 |
-| Dioxus | `txtreader-dioxus` | 362 | Linux 需要 WebKitGTK 4.1、GTK 3 和 libxdo 开发包。使用桌面 WebView，支持字距 |
-| GPUI | `txtreader-gpui` | 444 | Linux 需要 Vulkan、XCB、xkbcommon 和 xkbcommon-x11。文件对话框使用 GPUI 自带接口 |
+| egui / eframe | `txtreader` | 206 | 默认使用 OpenGL。支持连续滚动、字体选择、字距、拖选复制和手动编码 |
+| FLTK-rs | `txtreader-fltk` | 54 | CMake ≥ 3.28、C++ 编译器、X11、Xft、Xinerama、Xcursor 和 Fontconfig 开发包。行距影响分页，控件自行决定行高 |
+| windows-rs | `txtreader-windows` | 59 | 仅 Windows，原生 Win32 和 RichEdit，支持字距、系统字体对话框和原生托盘。已交叉链接，未做 Windows 桌面实测 |
+| libui | `txtreader-libui` | 76 | libclang、GTK 3 开发包。下拉列表导航，正文获得焦点后使用快捷键，搜索可用回车或按钮提交，可用 Ctrl+R 编辑规则，右键操作显示在底栏 |
+| CXX-Qt | `txtreader-cxx-qt` | 77 | Qt 6 Widgets、Svg、qmake6 和 C++ 编译器。Rust 管理阅读状态，C++ 创建 Qt 控件，支持字距、字体选择和系统托盘 |
+| GTK4-rs | `txtreader-gtk4` | 99 | GTK 4 开发包。使用原生文本控件和字体选择器，支持字距 |
+| Makepad | `txtreader-makepad` | 145 | Linux 需要 X11、Xcursor、ALSA 和 PulseAudio 开发包。提供隐藏工具栏和侧栏的专注模式 |
+| winit 自绘 | `txtreader-winit` | 143 | softbuffer、tiny-skia 和 cosmic-text 软件绘制。支持字距，输入框仅有基本编辑操作，正文支持拖选和复制 |
+| Iced | `txtreader-iced` | 179 | tiny-skia 软件渲染。按排版位置识别右键点击行 |
+| Floem | `txtreader-floem` | 280 | 使用 Vger，关闭默认代码编辑器功能。全屏用最大化和隐藏工具栏实现，支持拖选复制 |
+| Xilem | `txtreader-xilem` | 279 | Masonry 和 Vello，需要可用的 wgpu 图形后端。通过窗口事件处理阅读快捷键和拖放 |
+| Slint | `txtreader-slint` | 335 | winit 后端和软件渲染器，支持字距，无需 Qt |
+| Tauri | `txtreader-tauri` | 335 | Linux 需要 WebKitGTK 4.1 和 GTK 3 开发包。使用仓库内的 HTML、CSS、JS，支持字距，无需 Node 构建 |
+| Dioxus | `txtreader-dioxus` | 365 | Linux 需要 WebKitGTK 4.1、GTK 3 和 libxdo 开发包。使用桌面 WebView，支持字距 |
+| GPUI | `txtreader-gpui` | 447 | Linux 需要 Vulkan、XCB、xkbcommon 和 xkbcommon-x11。文件对话框使用 GPUI 自带接口 |
 
 若只考虑 Linux 下的 Rust 包数，FLTK 最少。已有 Qt 6 环境且希望使用托盘和原生字体对话框时，可优先体验 CXX-Qt。只需要默认阅读器时，无需安装 Qt、GTK 或 WebKit 的开发包。
 
@@ -66,23 +66,34 @@ cargo tree --locked --target x86_64-unknown-linux-gnu -p txtreader-fltk \
 
 - 默认 egui 版在「打开」菜单中列出最近阅读，按 `/` 打开独立的查找栏。按 `F5` 开始滚动后会显示暂停按钮和速度滑块。
 - 其他目标使用共享的 [操作定义](core/src/commands.rs)。目录、书签和搜索结果每组最多 200 项。超过一组时显示分组导航，首尾不可用的方向会禁用。
-- 清空最近阅读会显示实际影响条数。使用内联确认的界面需要再次点击「确认清空」，可用 `Esc` 取消。书签列表中的删除操作只处理当前页选中的书签。egui 还可在正文右键菜单中添加或删除所在行的书签。
+- 清空最近阅读会显示实际影响条数。使用内联确认的界面需要再次点击「确认清空」，可用 `Esc` 取消。按单引号显示书签列表。只有列表可见并拥有焦点时才处理删除快捷键。右键书签操作使用点击行，`M` 使用阅读区顶行。
 - 正文和列表分别记录内容版本，翻页不会重建未变的列表，动态纸色变化也无需重新计算分页。各框架自行处理布局、键盘焦点和绘制。
 
 ## 与 C++ 版对照
 
-所有 Rust 目标支持打开本地文件、自动识别编码、目录及自定义章节规则、全文查找和前后跳转、书签、最近阅读、恢复进度、字号、行距、正文宽度、自动滚动、10 种纸色和动态背景。快捷键见[主说明](../README.md#快捷键)。同一本书的进度以规范化文本中的 UTF-8 字节位置保存。清空最近阅读会保留当前书籍和已保存的进度与书签。
+所有 Rust 目标支持打开本地文件、自动识别编码、目录及自定义章节规则、全文查找和前后跳转、书签、最近阅读、恢复进度、字号、行距、正文宽度、自动滚动、10 种纸色和动态背景。快捷键见[主说明](../README.md#快捷键)。同一本书的进度以规范化文本中的 UTF-8 字节位置保存。确认清空后移除列表中全部条目，当前书可以继续阅读。再次打开会恢复进度和书签。打开已不存在的文件时会移除对应条目，其他读取错误不会移除条目。
 
-- `core/` 负责文件读取、解码、分章、搜索和记录。默认 egui 使用 `viewport.rs` 中的实际字形测量做连续滚动。其余 14 个目标使用 `Desktop` 处理操作，按窗口大小、字宽和行高估算可见范围，再用各框架的控件或绘图接口渲染。各版换行、页尾留白、自动滚动步长和 C++ 存在差异。
+- `core/` 负责文件读取、解码、分章、搜索和记录。默认 egui 使用 `viewport.rs` 中的实际字形测量做连续滚动。其余 14 个目标使用 `Desktop` 处理操作，按窗口大小、字宽和行高估算可见范围，再用各框架的控件或绘图接口渲染。自动滚动按像素移动，跨行时更新正文。不同框架的实际字形测量、换行和页尾留白仍有差异。
 - egui 按正文区实际高度和排版行高翻页。若页尾只显示了一行的一部分，下一页从这一行开始。滚轮、触摸和自动滚动按像素移动。
 - 翻页和回翻使用相同的 UTF-8 分段边界。改变窗口宽度或字号时，原来定位的文字会保留在顶部行内。按 `End` 或拖动进度条到末尾后，调整窗口大小仍能看到书尾。手动向上滚动后解除书尾定位。
 - 搜索跳转会尽量将当前匹配放在阅读区中间。分页界面按估算行高和字宽定位，实际换行可能影响居中效果。调整字号或窗口大小后，切换书签会检查整行内已有的书签。
 - 窗口标题和最近阅读尝试还原因 Latin-1、Windows-1252、CP437、CP850 或 GB18030 误读而显示乱码的中文书名。文件读取、进度和书签始终使用原路径。已经丢失的字符无法还原。
-- egui、GTK4、CXX-Qt、Makepad 和 Xilem 的正文区分别标出当前匹配和其他匹配，支持跨行高亮和拖选复制。按 `Esc` 收起查找栏后仍可用 `n` 和 `Shift+N` 前后跳转。点击查找栏的关闭按钮会清除结果。
-- egui 和 GTK4 共用正文字体偏好。在 GTK4 的「排版」中点击「字体」可预览并选择字体，点击「自动选择」恢复默认。字号单独调节。CXX-Qt 的字体由 Qt 单独保存。
-- Makepad、FLTK、libui、Iced、Floem、GPUI 未提供独立字距调节。
-- Rust 目标中只有 CXX-Qt 接入系统托盘。检测到托盘时关闭窗口会隐藏，使用托盘菜单退出。Rust 与 C++ 各自保存记录，Rust 不会导入 Qt 旧进度。
-- Linux 下的 14 个界面用虚拟 X11 桌面验证过四套主题、中文阅读和主要操作。不同平台的输入法、多屏缩放和窗口管理器行为仍需在对应系统验证。
+- 进度百分比保留两位小数，按顶行之前的 UTF-16 代码单元数计算。翻至末页后进度条到达末端，百分比仍反映顶行的位置。
+- 打开文件在后台解码和分章。正文达到 256 KiB 时，全文查找也在后台执行。连续提交只采用最后一次请求的结果。按 `Esc` 收起查找后仍可用 `n` 和 `Shift+N` 前后跳转，点击关闭按钮清除结果。
+- 新书继承上次成功应用的章节规则，读过的书优先沿用自身规则。支持同一行多次匹配、跨行匹配、近邻去重和前后查找。Rust 保留匹配次数和回溯上限，部分 Qt 正则扩展语法不可用。
+- 书籍、书签和进度仍以规范化正文的 UTF-8 字节偏移存储。Rust 不会导入 Qt 旧记录。短文本和无 BOM 的 UTF-16 可能存在编码歧义，默认 egui 版可点击底栏的编码名称重新选择。
+- 各目标可调整字体和字距。没有原生字距属性的控件在显示时按字素簇插入间隔，宽度为近似值。阅读记录和复制操作使用原文偏移。
+
+## 系统托盘
+
+CXX-Qt 和 Win32 使用各自的原生托盘接口。Linux 上的 egui、GTK4、FLTK、libui、Iced、Slint、Xilem、winit、GPUI、Tauri、Dioxus 提供可选的 `tray` 特性。默认构建不会引入 `ksni`。例如可运行以下命令。
+
+```sh
+cargo run --locked -p txtreader --features tray -- "小说.txt"
+cargo run --locked -p txtreader-gtk4 --features tray
+```
+
+检测到托盘服务时关闭窗口会隐藏，点击图标恢复，菜单中的「退出」结束程序。未检测到服务时正常关闭。使用 winit 隐藏窗口的目标在 Wayland 会话中禁用此功能。Makepad 和 Floem 当前版本缺少可靠的窗口隐藏或关闭拦截接口，仍正常退出。
 
 ## 验证
 
@@ -95,3 +106,15 @@ cargo +stable test --locked -p txtreader-gpui
 ```
 
 默认测试覆盖共享核心和 egui。仓库的 Rust 工作流支持手动触发所有界面分组构建。按包单独构建可以检查各目标是否遗漏依赖。Tauri 和 Dioxus 需选择兼容同一 Wry 版本的依赖，更新锁文件后应分别验证两个目标。
+
+
+### Linux 桌面回归
+
+`tests/desktop.py` 需要 Xvfb、xdotool、dbus-run-session，以及安装了 Xlib、dbus 和 PyGObject 的 Python 3。每次使用独立的显示环境、会话总线和临时阅读记录。普通模式检查章节边界、隐藏列表防误删、恢复后正常删除和无托盘时退出。托盘模式会模拟 StatusNotifierWatcher。
+
+```sh
+cargo build --locked -p txtreader --features tray
+python3 rust/tests/desktop.py target/debug/txtreader
+python3 rust/tests/desktop.py target/debug/txtreader --tray
+python3 rust/tests/desktop.py target/debug/txtreader --tray-loss
+```

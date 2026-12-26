@@ -26,11 +26,7 @@ impl App {
                 selected = Some(item.path().to_owned());
             }
         }
-        let count = self
-            .history
-            .recent
-            .len()
-            .saturating_sub(usize::from(self.reader.is_some()));
+        let count = self.history.recent.len();
         if count > 0
             && ui
                 .button(commands::clear_label(count, false))
@@ -136,7 +132,9 @@ impl App {
             }
         }
         let line = reader.view.top_line();
-        let marked = self.history.recent[0]
+        let marked = self
+            .history
+            .current()
             .bookmark_on_line(line.clone())
             .is_some();
         if ui
@@ -176,7 +174,7 @@ impl App {
                 ui.close();
             }
             if ui.button("章节规则    Ctrl+R").clicked() {
-                self.rule_edit = Some(self.history.recent[0].rule.clone());
+                self.rule_edit = Some(self.history.current().rule.clone());
                 ui.close();
             }
             if ui.button("全屏    Ctrl+P").clicked() {
@@ -237,12 +235,16 @@ impl App {
     }
 
     pub(super) fn notifications(&mut self, ui: &mut Ui) {
-        if self.notice.is_some() || self.opening.is_some() {
+        if self.notice.is_some() || (self.opening.busy() || self.searches.busy()) {
             Panel::top("notice").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if self.opening.is_some() {
+                    if self.opening.busy() || self.searches.busy() {
                         ui.spinner();
-                        ui.label("正在读取…");
+                        ui.label(if self.opening.busy() {
+                            "正在读取…"
+                        } else {
+                            "正在查找…"
+                        });
                     }
                     if let Some(message) = &self.notice {
                         if ui.button("关闭").clicked() {
@@ -260,15 +262,11 @@ impl App {
         let reader = self.reader.as_ref().unwrap();
         let index = reader.chapter();
         let chapters = &reader.book.chapters;
-        let progress = if reader.view.at_end() {
-            100.
-        } else {
-            100. * reader.view.position() as f64 / reader.book.text.len() as f64
-        };
+        let progress = reader.book.percent(reader.view.top_line().start);
         let mut change = None;
         Panel::bottom("progress").show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.strong(format!("{progress:.1}%"));
+                ui.strong(format!("{progress:.2}%"));
                 ui.separator();
                 ui.menu_button(reader.book.encoding, |ui| {
                     for encoding in [
@@ -294,13 +292,14 @@ impl App {
             });
         });
         if let Some(encoding) = change {
-            self.load(ui.ctx(), self.history.recent[0].path().to_owned(), encoding);
+            self.load(ui.ctx(), self.history.current().path().to_owned(), encoding);
         }
     }
 
     pub(super) fn sidebar(&mut self, ui: &mut Ui) {
         let reader = self.reader.as_mut().unwrap();
-        let marks = &self.history.recent[0].bookmarks;
+        let marks = &self.history.current().bookmarks;
+        let mut remove = None;
         let max = (ui.available_width() - 320.).clamp(200., 600.);
         let sidebar = crate::appearance::rgb(self.history.preferences.theme.palette().sidebar);
         let panel = Panel::left("sidebar")
@@ -326,7 +325,9 @@ impl App {
                     Tab::Chapters => (reader.book.chapters.len(), Some(reader.chapter())),
                     Tab::Marks => (
                         marks.len(),
-                        self.history.recent[0].bookmark_on_line(reader.view.top_line()),
+                        self.history
+                            .current()
+                            .bookmark_in_view(reader.view.top_line(), reader.view.position()),
                     ),
                     Tab::Matches => (
                         reader.search.hits.len(),
@@ -342,6 +343,7 @@ impl App {
                 }
                 let mut scroll = ScrollArea::vertical().id_salt(tab);
                 let row_height = 30.;
+                let focus_mark = self.reveal && tab == Tab::Marks;
                 if self.reveal {
                     let y = selected.unwrap_or_default() as f32
                         * (row_height + ui.spacing().item_spacing.y);
@@ -362,14 +364,39 @@ impl App {
                                 (offset, excerpt(&reader.book.text, offset))
                             }
                         };
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), row_height],
-                                Button::selectable(selected == Some(i), &label).truncate(),
-                            )
-                            .on_hover_text(&label)
-                            .clicked()
-                        {
+                        let row = ui
+                            .push_id((tab, offset), |ui| {
+                                ui.add_sized(
+                                    [ui.available_width(), row_height],
+                                    Button::selectable(selected == Some(i), &label).truncate(),
+                                )
+                                .on_hover_text(&label)
+                            })
+                            .inner;
+                        if tab == Tab::Marks && ui.is_rect_visible(row.rect) {
+                            if row.clicked() || (focus_mark && selected == Some(i)) {
+                                row.request_focus();
+                            }
+                            if row.has_focus()
+                                && selected == Some(i)
+                                && !self.fullscreen
+                                && !self.confirm_clear
+                                && self.rule_edit.is_none()
+                                && !self.settings
+                                && ui.input_mut(|input| {
+                                    input.consume_key(egui::Modifiers::NONE, Key::Delete)
+                                })
+                            {
+                                remove = Some(i);
+                            }
+                            row.context_menu(|ui| {
+                                if ui.button("删除书签").clicked() {
+                                    remove = Some(i);
+                                    ui.close();
+                                }
+                            });
+                        }
+                        if row.clicked() {
                             if tab == Tab::Matches {
                                 reader.select_match(i);
                             } else {
@@ -380,12 +407,16 @@ impl App {
                 });
             });
         self.history.preferences.sidebar_width = panel.response.rect.width();
+        if let Some(i) = remove {
+            self.history.current_mut().bookmarks.remove(i);
+            self.changed();
+        }
     }
 
     pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
         if self.confirm_clear {
             let keep = self.reader.is_some();
-            let count = self.history.recent.len().saturating_sub(usize::from(keep));
+            let count = self.history.recent.len();
             let dialog = egui::Modal::new(egui::Id::new("confirm_clear")).show(ctx, |ui| {
                 ui.heading(format!("清空 {count} 条最近阅读记录？"));
                 ui.label(if keep {
@@ -422,7 +453,7 @@ impl App {
                 .open(&mut open)
                 .collapsible(false)
                 .show(ctx, |ui| {
-                    ui.label("按行匹配标题，留空使用默认规则");
+                    ui.label("匹配章节标题，留空使用默认规则");
                     ui.add(
                         TextEdit::singleline(&mut rule)
                             .desired_width(360.)
@@ -437,7 +468,8 @@ impl App {
                             match book::chapters(&reader.book.text, &rule) {
                                 Ok(chapters) => {
                                     reader.book.chapters = chapters;
-                                    self.history.recent[0].rule = rule.clone();
+                                    self.history.default_rule.clone_from(&rule);
+                                    self.history.current_mut().rule = rule.clone();
                                     self.tab = Tab::Chapters;
                                     self.reveal = true;
                                     applied = true;

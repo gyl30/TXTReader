@@ -5,11 +5,13 @@ use floem::{
     Application, ViewId, action,
     event::{Event, EventListener, EventPropagation},
     keyboard::{Key, KeyEventExtModifierSupplement, NamedKey},
+    menu::{Menu, MenuItem},
     prelude::*,
-    text::{Attrs, AttrsList, Cursor, LineHeightValue, TextLayout},
+    text::{Attrs, AttrsList, Cursor, FamilyOwned, LineHeightValue, TextLayout},
     window::WindowConfig,
 };
-use std::time::Duration;
+use std::{ops::Range, rc::Rc, time::Duration};
+use txtreader_core::tracking::TrackedText;
 use txtreader_core::{Action, Desktop, Screen, Tab, commands};
 
 fn main() {
@@ -30,16 +32,19 @@ struct Model {
     core: RwSignal<Desktop>,
     screen: RwSignal<Screen>,
     input: RwSignal<String>,
+    selected_input: RwSignal<Option<String>>,
     rule: RwSignal<bool>,
     typing: RwSignal<bool>,
     settings: RwSignal<bool>,
     searching: RwSignal<bool>,
     page: ViewId,
+    list: RwSignal<Option<ViewId>>,
     edit: ViewId,
 }
 
 impl Model {
     fn dispatch(self, action: Action) {
+        let show_marks = matches!(action, Action::Tab(Tab::Marks));
         if matches!(action, Action::Open(_))
             || matches!(action, Action::Item(_))
                 && self.screen.with_untracked(|s| s.tab == Tab::Recent)
@@ -50,6 +55,9 @@ impl Model {
         }
         self.core.update(|d| d.dispatch(action));
         self.refresh();
+        if show_marks && let Some(list) = self.list.get_untracked() {
+            action::exec_after(Duration::ZERO, move |_| list.request_focus());
+        }
     }
     fn refresh(self) {
         let s = self.core.with_untracked(Desktop::screen);
@@ -58,6 +66,15 @@ impl Model {
             .with_untracked(|prev| prev.fullscreen != s.fullscreen)
         {
             action::set_window_maximized(s.fullscreen);
+        }
+        if self
+            .screen
+            .with_untracked(|prev| prev.book_revision != s.book_revision)
+        {
+            self.rule.set(false);
+            self.searching.set(false);
+            self.input.set(s.query.clone());
+            self.page.request_focus();
         }
         self.screen.set(s);
     }
@@ -69,16 +86,25 @@ impl Model {
     fn focus(self, rule: bool) {
         self.rule.set(rule);
         self.searching.set(true);
-        self.input.set(self.screen.with_untracked(|s| {
+        let text = self.screen.with_untracked(|s| {
             if rule {
                 s.rule.clone()
             } else {
                 s.query.clone()
             }
-        }));
+        });
+        self.input.set(String::new());
+        self.selected_input.set((!text.is_empty()).then_some(text));
         action::exec_after(Duration::ZERO, move |_| self.edit.request_focus());
     }
+    fn restore_selection(self) {
+        if let Some(text) = self.selected_input.get_untracked() {
+            self.selected_input.set(None);
+            self.input.set(text);
+        }
+    }
     fn submit(self) {
+        self.restore_selection();
         let s = self.input.get_untracked();
         self.dispatch(if self.rule.get_untracked() {
             Action::Rule(s)
@@ -96,11 +122,15 @@ impl Model {
         if !self.rule.get_untracked() {
             self.dispatch(Action::Search(String::new()));
         }
+        self.hide_search();
+    }
+    fn hide_search(self) {
+        self.selected_input.set(None);
+        self.searching
+            .set(self.rule.get_untracked() && self.screen.with_untracked(|s| !s.query.is_empty()));
         self.rule.set(false);
         self.input
             .set(self.screen.with_untracked(|s| s.query.clone()));
-        self.searching
-            .set(self.input.with_untracked(|s| !s.is_empty()));
         self.page.request_focus();
     }
     fn key(self, event: &Event) -> EventPropagation {
@@ -124,10 +154,16 @@ impl Model {
             return EventPropagation::Continue;
         }
         match (ctrl, text.as_str()) {
-            (_, "escape") if self.searching.get_untracked() => self.close_search(),
+            (_, "escape")
+                if self.searching.get_untracked()
+                    && !self.screen.with_untracked(|s| s.clear_pending) =>
+            {
+                self.hide_search()
+            }
             (true, "o") => self.open(),
             (true, "r") => self.focus(true),
             (false, "/") => self.focus(false),
+            (false, "'") => self.dispatch(Action::Tab(Tab::Marks)),
             _ => {
                 let mut handled = false;
                 self.core
@@ -204,16 +240,45 @@ impl Model {
                         })
                     })
                     .keyboard_navigable()
+                    .on_key_down(
+                        Key::Named(NamedKey::Delete),
+                        |m| m.is_empty(),
+                        move |_| {
+                            if s.with_untracked(|a| {
+                                a.sidebar
+                                    && !a.fullscreen
+                                    && a.selected == Some(i)
+                                    && a.enabled(&Action::DeleteMark)
+                            }) {
+                                self.dispatch(Action::DeleteMark);
+                            }
+                        },
+                    )
                     .on_click_stop(move |_| {
                         self.dispatch(Action::Item(i));
-                        self.page.request_focus();
+                        if !s.with_untracked(|a| a.tab == Tab::Marks) {
+                            self.page.request_focus();
+                        }
                     })
             },
         )
         .style(|s| s.flex_col().width_full());
+        let list = scroll(list)
+            .style(|s| s.width_full().min_height(0).flex_grow(1_f32))
+            .keyboard_navigable()
+            .on_key_down(
+                Key::Named(NamedKey::Delete),
+                |m| m.is_empty(),
+                move |_| {
+                    if s.with_untracked(|a| a.enabled(&Action::DeleteMark)) {
+                        self.dispatch(Action::DeleteMark);
+                    }
+                },
+            );
+        self.list.set(Some(list.id()));
         v_stack((
             self.commands(commands::TABS),
-            scroll(list).style(|s| s.width_full().min_height(0).flex_grow(1_f32)),
+            list,
             self.controls(vec![
                 ("上组", Action::ListPage(-1)),
                 ("下组", Action::ListPage(1)),
@@ -240,10 +305,15 @@ impl Model {
 }
 
 fn tick(model: Model) {
-    action::exec_after(Duration::from_millis(100), move |_| {
+    let interval = if model.screen.with_untracked(|s| s.scrolling) {
+        24
+    } else {
+        100
+    };
+    action::exec_after(Duration::from_millis(interval), move |_| {
         let Some(active) = model
             .screen
-            .try_with_untracked(|s| s.map(|s| s.dynamic || s.scrolling))
+            .try_with_untracked(|s| s.map(|s| s.dynamic || s.scrolling || s.busy))
         else {
             return;
         };
@@ -258,9 +328,45 @@ fn color(rgb: u32) -> Color {
     Color::rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-// Floem spans only support ink. Paint a background at each shaped line fragment.
-fn highlighted(s: &Screen, width: f32) -> impl View + use<> {
+type Rows = RwSignal<Vec<(Range<f32>, Range<usize>)>>;
+
+fn highlight(
+    layout: &TextLayout,
+    range: Range<usize>,
+    color: floem::peniko::Color,
+) -> impl View + use<> {
+    let mut fills = Vec::new();
+    for run in layout.layout_runs() {
+        let line = &layout.lines_range()[run.line_i];
+        if line.start >= range.end {
+            break;
+        }
+        if line.end <= range.start {
+            continue;
+        }
+        let cursor = |i: usize| Cursor::new(run.line_i, i.clamp(line.start, line.end) - line.start);
+        if let Some((x, w)) = run.highlight(cursor(range.start), cursor(range.end))
+            && w > 0.
+        {
+            let (y, h) = (run.line_top, run.line_height);
+            fills.push(empty().style(move |st| {
+                st.absolute()
+                    .inset_left(x)
+                    .inset_top(y)
+                    .width(w)
+                    .height(h)
+                    .background(color)
+            }));
+        }
+    }
+    stack_from_iter(fills).style(|st| st.absolute().size_full())
+}
+
+fn reading_text(s: &Screen, width: f32, rows: Rows) -> impl View + use<> {
+    let tracked = TrackedText::new(&s.body, s.font_size, s.letter_spacing);
+    let family = FamilyOwned::parse_list(&s.font_family).collect::<Vec<_>>();
     let normal = Attrs::new()
+        .family(&family)
         .font_size(s.font_size)
         .line_height(LineHeightValue::Normal(s.line_spacing))
         .color(color(s.ink));
@@ -270,45 +376,89 @@ fn highlighted(s: &Screen, width: f32) -> impl View + use<> {
         .iter()
         .find(|hit| Some(hit.start) == s.active_hit)
     {
-        spans.add_span(hit.clone(), normal.color(color(s.match_fg)));
+        spans.add_span(
+            tracked.display(hit.clone()),
+            normal.color(color(s.match_fg)),
+        );
     }
     let mut layout = TextLayout::new();
-    layout.set_text(&s.body, spans);
+    layout.set_text(&tracked.text, spans);
     layout.set_size(width, f32::MAX);
-    let mut fills = Vec::new();
-    for run in layout.layout_runs() {
-        let line = &layout.lines_range()[run.line_i];
-        let first = s.highlights.partition_point(|hit| hit.end <= line.start);
-        for hit in s.highlights[first..]
-            .iter()
-            .take_while(|hit| hit.start < line.end)
-        {
-            let cursor = |i: usize| Cursor::new(run.line_i, i.saturating_sub(line.start));
-            if let Some((x, w)) = run.highlight(cursor(hit.start), cursor(hit.end))
-                && w > 0.
-            {
-                let bg = color(if Some(hit.start) == s.active_hit {
-                    s.match_bg
-                } else {
-                    s.match_tint
-                });
-                let (y, h) = (run.line_top, run.line_height);
-                fills.push(empty().style(move |st| {
-                    st.absolute()
-                        .inset_left(x)
-                        .inset_top(y)
-                        .width(w)
-                        .height(h)
-                        .background(bg)
-                }));
-            }
+    rows.set(
+        layout
+            .layout_runs()
+            .map(|run| {
+                let start = layout.lines_range()[run.line_i].start;
+                let lo = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
+                let hi = run.glyphs.iter().map(|g| g.end).max().unwrap_or(0);
+                (
+                    run.line_top..run.line_top + run.line_height,
+                    tracked.source(start + lo..start + hi),
+                )
+            })
+            .collect(),
+    );
+    let fills = s
+        .highlights
+        .iter()
+        .map(|hit| {
+            let bg = if Some(hit.start) == s.active_hit {
+                s.match_bg
+            } else {
+                s.match_tint
+            };
+            highlight(&layout, tracked.display(hit.clone()), color(bg))
+        })
+        .collect::<Vec<_>>();
+    let layout = Rc::new(layout);
+    let selection = RwSignal::new(0..0);
+    let anchor = RwSignal::new(None);
+    let hit_test = {
+        let layout = layout.clone();
+        move |e: &Event| {
+            let cursor = layout.hit_point(e.point()?);
+            Some(layout.lines_range().get(cursor.line)?.start + cursor.index)
         }
-    }
+    };
+    let down = hit_test.clone();
+    let source = s.body.clone();
+    let select = layout.clone();
+    let bg = color(s.theme.palette().selected);
     stack((
         stack_from_iter(fills).style(|st| st.absolute().size_full()),
-        rich_text(move || layout.clone()).style(|st| st.width_full()),
+        dyn_container(
+            move || selection.get(),
+            move |range| highlight(&select, range, bg),
+        )
+        .style(|st| st.absolute().size_full()),
+        rich_text(move || (*layout).clone()).style(|st| st.width_full()),
     ))
     .style(|st| st.width_full())
+    .keyboard_navigable()
+    .on_event_cont(EventListener::PointerDown, move |e| {
+        anchor.set(down(e));
+        selection.set(0..0);
+    })
+    .on_event_cont(EventListener::PointerMove, move |e| {
+        if let Some(a) = anchor.get_untracked()
+            && let Some(b) = hit_test(e)
+        {
+            selection.set(a.min(b)..a.max(b));
+        }
+    })
+    .on_event_cont(EventListener::PointerUp, move |_| anchor.set(None))
+    .on_event_cont(EventListener::PointerLeave, move |_| anchor.set(None))
+    .on_key_down(
+        Key::Character("c".into()),
+        |m| m.control() || m.meta(),
+        move |_| {
+            if let Some(text) = source.get(tracked.source(selection.get_untracked()))
+                && !text.is_empty()
+            {
+                let _ = floem::Clipboard::set_contents(text.to_owned());
+            }
+        },
+    )
 }
 
 fn reader(core: Desktop) -> impl IntoView {
@@ -316,66 +466,84 @@ fn reader(core: Desktop) -> impl IntoView {
     let input = RwSignal::new(String::new());
     let search = text_input(input);
     let width = RwSignal::new(s.with_untracked(|a| a.width));
-    let body = floem::reactive::create_memo(move |_| s.with(|a| a.body_revision));
-    let with_hits = floem::reactive::create_memo(move |_| s.with(|a| !a.highlights.is_empty()));
+    let rows = Rows::new(Vec::new());
+    let key = floem::reactive::create_memo(move |_| {
+        s.with(|a| {
+            (
+                a.body_revision,
+                a.match_bg,
+                a.match_fg,
+                a.match_tint,
+                a.ink,
+                width.get(),
+            )
+        })
+    });
     let text = dyn_container(
-        move || with_hits.get(),
-        move |matched| {
-            if matched {
-                let key = floem::reactive::create_memo(move |_| {
-                    s.with(|a| {
-                        (
-                            a.body_revision,
-                            a.match_bg,
-                            a.match_fg,
-                            a.match_tint,
-                            a.ink,
-                            width.get(),
-                        )
-                    })
-                });
-                dyn_container(
-                    move || key.get(),
-                    move |(_, _, _, _, _, w)| s.with_untracked(|a| highlighted(a, w)),
-                )
-                .style(|st| st.width_full())
-                .into_any()
-            } else {
-                label(move || {
-                    body.get();
-                    s.with_untracked(|a| a.body.clone())
-                })
-                .label_style(|t| t.selectable(true))
-                .style(move |st| {
-                    s.with(|a| {
-                        st.font_size(a.font_size)
-                            .line_height(a.line_spacing)
-                            .color(color(a.ink))
-                            .max_width(a.width)
-                            .width_full()
-                    })
-                })
-                .into_any()
-            }
-        },
+        move || key.get(),
+        move |(_, _, _, _, _, w)| s.with_untracked(|a| reading_text(a, w, rows)),
     )
-    .style(move |st| st.width_full().max_width(s.with(|a| a.width)))
+    .style(move |st| s.with(|a| st.width_full().max_width(a.width).inset_top(-a.scroll_y)))
     .on_resize(move |r| width.set(r.width() as f32));
     let page = container(text).keyboard_navigable();
     let model = Model {
         core: RwSignal::new(core),
         screen: s,
         input,
+        selected_input: RwSignal::new(None),
         rule: RwSignal::new(false),
         typing: RwSignal::new(false),
         settings: RwSignal::new(false),
         searching: RwSignal::new(false),
         page: page.id(),
+        list: RwSignal::new(None),
         edit: search.id(),
     };
+    // Floem 0.2 exposes no programmatic TextInput selection. Preserve the
+    // original value for Enter and replace it on the first edit after '/'.
+    let selected = model.selected_input;
+    floem::reactive::create_updater(
+        move || input.with(|s| !s.is_empty()),
+        move |typed| {
+            if typed {
+                selected.set(None);
+            }
+        },
+    );
     let search = search
         .on_event_cont(EventListener::FocusGained, move |_| model.typing.set(true))
-        .on_event_cont(EventListener::FocusLost, move |_| model.typing.set(false))
+        .on_event_cont(EventListener::FocusLost, move |_| {
+            model.typing.set(false);
+            model.restore_selection();
+        })
+        .on_event_cont(EventListener::PointerDown, move |_| {
+            model.restore_selection()
+        })
+        .on_event_cont(EventListener::KeyDown, move |e| {
+            let Event::KeyDown(event) = e else { return };
+            if let Some(value) = selected.get_untracked() {
+                match &event.key.logical_key {
+                    Key::Named(NamedKey::Delete | NamedKey::Backspace) => {
+                        selected.set(None);
+                        input.set(String::new());
+                    }
+                    Key::Named(
+                        NamedKey::ArrowLeft | NamedKey::ArrowRight | NamedKey::Home | NamedKey::End,
+                    ) => model.restore_selection(),
+                    Key::Character(c)
+                        if (event.modifiers.control() || event.modifiers.meta())
+                            && (c == "c" || c == "x") =>
+                    {
+                        let _ = floem::Clipboard::set_contents(value);
+                        if c == "x" {
+                            selected.set(None);
+                            input.set(String::new());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })
         .on_key_down(
             Key::Named(NamedKey::Enter),
             |_| true,
@@ -384,9 +552,29 @@ fn reader(core: Desktop) -> impl IntoView {
         .on_key_down(
             Key::Named(NamedKey::Escape),
             |_| true,
-            move |_| model.close_search(),
+            move |_| model.hide_search(),
         )
-        .style(|st| st.flex_grow(1_f32).min_width(100));
+        .style(|st| st.width_full());
+    let search = stack((
+        search,
+        label(move || selected.get().unwrap_or_default())
+            .style(move |st| {
+                let p = s.with(|a| a.theme.palette());
+                st.absolute()
+                    .inset_left(6)
+                    .inset_top(4)
+                    .background(color(p.accent))
+                    .color(color(p.accent_text))
+                    .max_width(100.pct())
+                    .text_ellipsis()
+                    .apply_if(selected.with(Option::is_none), |st| st.hide())
+            })
+            .on_click_stop(move |_| {
+                model.restore_selection();
+                model.edit.request_focus();
+            }),
+    ))
+    .style(|st| st.flex_grow(1_f32).min_width(100));
     let toolbar = h_stack((
         button("打开")
             .style(move |st| skin::button(st, s.with(|s| s.theme), true))
@@ -415,12 +603,24 @@ fn reader(core: Desktop) -> impl IntoView {
             .items_center()
             .apply_if(!model.chrome(), |st| st.hide())
     });
+    let family = RwSignal::new(s.with_untracked(|a| a.font_family.clone()));
+    let apply_family = move || {
+        model.dispatch(Action::FontFamily(family.get_untracked().trim().to_owned()));
+        model.page.request_focus();
+    };
     let tools = h_stack((
-        model.commands(
-            commands::APPEARANCE
-                .into_iter()
-                .filter(|c| !matches!(c.action, Action::LetterSpacing(_))),
-        ),
+        model.commands(commands::APPEARANCE),
+        text_input(family)
+            .placeholder("默认字体")
+            .on_event_cont(EventListener::FocusGained, move |_| model.typing.set(true))
+            .on_event_cont(EventListener::FocusLost, move |_| model.typing.set(false))
+            .on_key_down(
+                Key::Named(NamedKey::Enter),
+                |_| true,
+                move |_| apply_family(),
+            )
+            .style(|st| st.width(146)),
+        button("应用字体").action(apply_family),
         button("规则").action(move || model.focus(true)),
     ))
     .style(move |st| {
@@ -485,8 +685,34 @@ fn reader(core: Desktop) -> impl IntoView {
                 model.dispatch(Action::Lines(3 * e.delta.y.signum() as i32))
             }
         })
-        .on_event_stop(EventListener::SecondaryClick, move |_| {
-            model.dispatch(Action::ToggleMark)
+        .on_event_stop(EventListener::SecondaryClick, move |e| {
+            let mut menu = Menu::new("");
+            if let Some(point) = e.point()
+                && let Some(line) = rows.with_untracked(|rows| {
+                    let y = point.y as f32 - 16. + s.with_untracked(|a| a.scroll_y);
+                    rows.iter()
+                        .find(|(ys, _)| ys.contains(&y))
+                        .map(|(_, line)| line.clone())
+                })
+                && s.with_untracked(|a| a.loaded && line.start < a.body.len())
+            {
+                let (revision, marked) = s.with_untracked(|a| {
+                    (
+                        a.body_revision,
+                        txtreader_core::history::bookmark_slot(&a.bookmarks, line.clone()).is_ok(),
+                    )
+                });
+                menu = menu.entry(MenuItem::new(commands::mark_label(marked)).action(move || {
+                    model.dispatch(Action::ToggleMarkAt {
+                        line: line.clone(),
+                        revision,
+                    });
+                }));
+            }
+            menu = menu.entry(
+                MenuItem::new("书签列表").action(move || model.dispatch(Action::Tab(Tab::Marks))),
+            );
+            action::show_context_menu(menu, None);
         })
         .on_click_cont(move |_| model.page.request_focus());
     let bottom = h_stack((

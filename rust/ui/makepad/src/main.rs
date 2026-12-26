@@ -1,4 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod fonts;
+mod menu;
 mod page;
 use makepad_widgets::*;
 use page::ReadingText;
@@ -23,72 +25,88 @@ live_design! {
             main = <Window> {
                 window:{inner_size:vec2(1120,780),title:"TXTReader · Makepad"}
                 body = <SolidView>{
-                    flow:Down, padding:12, spacing:10,
-                    tools = <View>{
-                        height:Fit, spacing:6, align:{y:0.5}
-                        open_book=<Button>{text:"打开"}
-                        recent=<Button>{text:"最近"}
-                        sidebar=<Button>{text:"侧栏"}
-                        prev=<Button>{text:"上章"}
-                        next=<Button>{text:"下章"}
-                        mark=<Button>{text:"书签"}
-                        search=<Button>{text:"搜索"}
-                        settings=<Button>{text:"排版"}
-                    }
-                    find_bar=<View>{
-                        visible:false, height:Fit, spacing:6, align:{y:0.5}
-                        query=<TextInput>{width:Fill, empty_text:"搜索全文"}
-                        find=<Button>{text:"查找"}
-                        back=<Button>{text:"上一个"}
-                        onward=<Button>{text:"下一个"}
-                        close_search=<Button>{text:"关闭查找"}
-                    }
-                    options = <View>{
-                        visible:false,height:Fit, flow:Down, spacing:6,
-                        <View>{
-                            height:Fit, spacing:5,
-                            smaller=<Button>{text:"字号 −"} larger=<Button>{text:"字号 +"}
-                            tight=<Button>{text:"行距 −"} loose=<Button>{text:"行距 +"}
-                            narrow=<Button>{text:"收窄"} wide=<Button>{text:"加宽"}
-                        }
-                        <View>{
-                            height:Fit, spacing:6,
-                            theme_switch=<Button>{text:"主题"}
-                            paper=<Button>{text:"纸色"} dynamic=<Button>{text:"动态背景"}
-                            rule=<TextInput>{width:Fill,empty_text:"章节正则，留空使用默认规则"}
-                            apply=<Button>{text:"应用规则"}
-                        }
-                    }
+                    flow:Overlay,
                     <View>{
-                        spacing:12
-                        side=<SolidView>{
-                            width:245, flow:Down, spacing:8,
+                        flow:Down, padding:12, spacing:10,
+                        tools = <View>{
+                            height:Fit, spacing:6, align:{y:0.5}
+                            open_book=<Button>{text:"打开"}
+                            recent=<Button>{text:"最近"}
+                            sidebar=<Button>{text:"侧栏"}
+                            prev=<Button>{text:"上章"}
+                            next=<Button>{text:"下章"}
+                            mark=<Button>{text:"书签"}
+                            search=<Button>{text:"搜索"}
+                            settings=<Button>{text:"排版"}
+                        }
+                        find_bar=<View>{
+                            visible:false, height:Fit, spacing:6, align:{y:0.5}
+                            query=<TextInput>{width:Fill, empty_text:"搜索全文"}
+                            find=<Button>{text:"查找"}
+                            back=<Button>{text:"上一个"}
+                            onward=<Button>{text:"下一个"}
+                            close_search=<Button>{text:"关闭查找"}
+                        }
+                        options = <View>{
+                            visible:false,height:Fit, flow:Down, spacing:6,
                             <View>{
-                                height:Fit,spacing:3,
-                                chapters=<Button>{text:"目录"} marks=<Button>{text:"书签"} matches=<Button>{text:"结果"}
-                            }
-                            list=<PortalList>{
-                                Row=<View>{height:Fit,padding:2,entry=<Button>{width:Fill, height:Fit,flow:RightWrap,label_walk:{width:Fill,height:Fit}}}
+                                height:Fit, spacing:5,
+                                smaller=<Button>{text:"字号 −"} larger=<Button>{text:"字号 +"}
+                                tight=<Button>{text:"行距 −"} loose=<Button>{text:"行距 +"}
+                                compact=<Button>{text:"字距 −"} spread=<Button>{text:"字距 +"}
+                                narrow=<Button>{text:"收窄"} wide=<Button>{text:"加宽"}
                             }
                             <View>{
-                                height:Fit,spacing:3,
-                                up=<Button>{text:"上组"} down=<Button>{text:"下组"} remove=<Button>{text:"删除书签"} clear=<Button>{text:"清空最近"}
+                                height:Fit, spacing:6,
+                                family=<TextInput>{width:Fill,empty_text:"系统字体名称，留空恢复默认"}
+                                apply_font=<Button>{text:"应用字体"}
+                            }
+                            <View>{
+                                height:Fit, spacing:6,
+                                theme_switch=<Button>{text:"主题"}
+                                paper=<Button>{text:"纸色"} dynamic=<Button>{text:"动态背景"}
+                                rule=<TextInput>{width:Fill,empty_text:"章节正则，留空使用默认规则"}
+                                apply=<Button>{text:"应用规则"}
                             }
                         }
-                        sheet=<SolidView>{
-                            draw_bg:{color:#faf7ee}
-                            padding:24,align:{x:0.5}
-                            column=<ScrollYView>{
-                                body_text=<ReadingPage>{}
+                        <View>{
+                            spacing:12
+                            side=<SolidView>{
+                                width:245, flow:Down, spacing:8,
+                                <View>{
+                                    height:Fit,spacing:3,
+                                    chapters=<Button>{text:"目录"} marks=<Button>{text:"书签"} matches=<Button>{text:"结果"}
+                                }
+                                list=<PortalList>{
+                                    Row=<View>{height:Fit,padding:2,entry=<Button>{width:Fill, height:Fit,flow:RightWrap,label_walk:{width:Fill,height:Fit}}}
+                                }
+                                <View>{
+                                    height:Fit,spacing:3,
+                                    up=<Button>{text:"上组"} down=<Button>{text:"下组"} remove=<Button>{text:"删除书签"} clear=<Button>{text:"清空最近"}
+                                }
                             }
+                            sheet=<SolidView>{
+                                draw_bg:{color:#faf7ee}
+                                padding:24,align:{x:0.5}
+                                column=<ScrollYView>{
+                                    body_text=<ReadingPage>{}
+                                }
+                            }
+                        }
+                        <View>{
+                            height:Fit,spacing:6,align:{y:0.5}
+                            first=<Button>{text:"卷首"} page_up=<Button>{text:"上页"}
+                            play=<Button>{text:"自动滚动"} slower=<Button>{text:"减速"} faster=<Button>{text:"加速"} page_down=<Button>{text:"下页"} last=<Button>{text:"卷尾"}
+                            status=<Label>{width:Fill,draw_text:{wrap:Ellipsis}}
+                            focus=<Button>{text:"专注"}
                         }
                     }
-                    <View>{
-                        height:Fit,spacing:6,align:{y:0.5}
-                        first=<Button>{text:"卷首"} page_up=<Button>{text:"上页"}
-                        play=<Button>{text:"自动滚动"} slower=<Button>{text:"减速"} faster=<Button>{text:"加速"} page_down=<Button>{text:"下页"} last=<Button>{text:"卷尾"}
-                        status=<Label>{width:Fill,draw_text:{wrap:Ellipsis}}
-                        focus=<Button>{text:"专注"}
+                    reading_menu=<SolidView>{
+                        visible:false, abs_pos:vec2(0,0), width:144, height:Fit,
+                        flow:Down, padding:5, spacing:3,
+                        menu_mark=<Button>{width:Fill, height:32, text:"添加书签"}
+                        menu_list=<Button>{width:Fill, height:32, text:"书签列表"}
+                        menu_copy=<Button>{width:Fill, height:32, text:"复制"}
                     }
                 }
             }
@@ -111,9 +129,13 @@ pub struct App {
     #[rust]
     focus_input: Option<LiveId>,
     #[rust]
+    unmapped_key: bool,
+    #[rust]
     searching: bool,
     #[rust]
     paper_size: DVec2,
+    #[rust]
+    menu: Option<menu::ReadingMenu>,
 }
 
 impl LiveRegister for App {
@@ -146,6 +168,8 @@ fn commands() -> impl IntoIterator<Item = (&'static [LiveId; 1], Command)> {
         (id!(larger), Font(1)),
         (id!(tight), Spacing(-1)),
         (id!(loose), Spacing(1)),
+        (id!(compact), LetterSpacing(-1)),
+        (id!(spread), LetterSpacing(1)),
         (id!(narrow), Width(-1)),
         (id!(wide), Width(1)),
         (id!(paper), Background),
@@ -212,6 +236,9 @@ impl App {
             .view(id!(side))
             .apply_over(cx, live! {draw_bg:{color:(sidebar)}});
         self.ui
+            .view(id!(reading_menu))
+            .apply_over(cx, live! {draw_bg:{color:(sidebar)}});
+        self.ui
             .label(id!(status))
             .apply_over(cx, live! {draw_text:{color:(muted)}});
         self.ui
@@ -232,10 +259,14 @@ impl App {
             id!(search),
             id!(close_search),
             id!(apply),
+            id!(apply_font),
+            id!(menu_mark),
+            id!(menu_list),
+            id!(menu_copy),
         ] {
             style_button(cx, &self.ui.button(id), theme, false);
         }
-        for id in [id!(query), id!(rule)] {
+        for id in [id!(query), id!(rule), id!(family)] {
             self.ui.text_input(id).apply_over(cx,live!{
                 draw_bg:{
                     color:(base),color_hover:(base),color_empty:(base),color_focus:(base),color_down:(base),
@@ -254,6 +285,35 @@ impl App {
             return;
         };
         let state = reader.screen();
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.revision != state.body_revision || !state.loaded)
+        {
+            self.close_menu(cx);
+        }
+        if self
+            .snapshot
+            .as_ref()
+            .is_none_or(|s| s.font_family != state.font_family)
+        {
+            self.ui
+                .text_input(id!(family))
+                .set_text(cx, &state.font_family);
+        }
+        if self
+            .snapshot
+            .as_ref()
+            .is_none_or(|s| s.book_revision != state.book_revision)
+        {
+            self.ui.text_input(id!(query)).set_text(cx, &state.query);
+            self.ui.text_input(id!(rule)).set_text(cx, &state.rule);
+            if self.snapshot.is_some() {
+                self.searching = false;
+                self.focus_input = None;
+                self.ui.view(id!(sheet)).set_key_focus(cx);
+            }
+        }
         if self
             .snapshot
             .as_ref()
@@ -318,17 +378,17 @@ impl App {
         if let Some(mut body) = self.ui.widget(id!(body_text)).borrow_mut::<ReadingText>() {
             body.update(&state);
         }
-        if self
-            .snapshot
-            .as_ref()
-            .is_none_or(|last| last.title != state.title)
+        if !self.timer.is_empty()
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.scrolling != state.scrolling)
         {
-            self.ui.text_input(id!(rule)).set_text(cx, &state.rule);
-            self.ui.text_input(id!(query)).set_text(cx, &state.query);
+            cx.stop_timer(std::mem::replace(&mut self.timer, Timer::empty()));
         }
-        if state.dynamic || state.scrolling {
+        if state.dynamic || state.scrolling || state.busy {
             if self.timer.is_empty() {
-                self.timer = cx.start_interval(0.1);
+                self.timer = cx.start_interval(if state.scrolling { 1. / 60. } else { 0.1 });
             }
         } else if !self.timer.is_empty() {
             cx.stop_timer(std::mem::replace(&mut self.timer, Timer::empty()));
@@ -369,6 +429,9 @@ impl App {
 
     fn actions(&mut self, cx: &mut Cx, a: &Actions) {
         use Command::*;
+        if self.menu_action(cx, a) {
+            return;
+        }
         if self.ui.button(id!(open_book)).clicked(a) {
             self.open(cx);
             return;
@@ -400,6 +463,21 @@ impl App {
             self.run(cx, Rule(self.ui.text_input(id!(rule)).text()));
             return;
         }
+        if self.ui.button(id!(apply_font)).clicked(a)
+            || self.ui.text_input(id!(family)).returned(a).is_some()
+        {
+            let name = self.ui.text_input(id!(family)).text().trim().to_owned();
+            if fonts::available(&name) {
+                self.ui.view(id!(sheet)).set_key_focus(cx);
+                self.run(cx, FontFamily(name));
+            } else {
+                self.ui
+                    .label(id!(status))
+                    .set_text(cx, "找不到该字体，请检查字体名称");
+                self.ui.text_input(id!(family)).set_key_focus(cx);
+            }
+            return;
+        }
         for (id, cmd) in commands() {
             if self.ui.button(id).clicked(a) {
                 self.run(cx, cmd);
@@ -409,6 +487,7 @@ impl App {
         for (i, item) in self.ui.portal_list(id!(list)).items_with_actions(a) {
             if item.button(id!(entry)).clicked(a) {
                 self.run(cx, Item(i));
+                cx.set_key_focus(self.ui.portal_list(id!(list)).area());
                 return;
             }
         }
@@ -433,6 +512,7 @@ impl App {
             self.options = false;
         } else if (self.searching && cx.has_key_focus(self.ui.text_input(id!(query)).area()))
             || (self.options && cx.has_key_focus(self.ui.text_input(id!(rule)).area()))
+            || (self.options && cx.has_key_focus(self.ui.text_input(id!(family)).area()))
         {
             return;
         }
@@ -470,7 +550,15 @@ impl App {
             Escape => "escape",
             F5 => "f5",
             F11 => "f11",
-            Delete => "delete",
+            Delete => {
+                if !key.is_repeat
+                    && !ctrl
+                    && cx.has_key_focus(self.ui.portal_list(id!(list)).area())
+                {
+                    self.run(cx, Command::DeleteMark);
+                }
+                return;
+            }
             PageUp => "pageup",
             PageDown => "pagedown",
             Home => "home",
@@ -484,11 +572,17 @@ impl App {
             reader.key(name, ctrl, key.modifiers.shift);
         }
         self.refresh(cx);
+        if name == "'" && !ctrl {
+            cx.set_key_focus(self.ui.portal_list(id!(list)).area());
+        }
     }
 }
 
 impl AppMain for App {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event) {
+        if self.menu_event(cx, event) {
+            return;
+        }
         match event {
             Event::Startup => {
                 self.reader = Some(Desktop::new());
@@ -539,7 +633,24 @@ impl AppMain for App {
                 return;
             }
             Event::Actions(a) => self.actions(cx, a),
-            Event::KeyDown(key) => self.key(cx, key),
+            Event::KeyDown(key) => {
+                self.unmapped_key = key.key_code == KeyCode::Unknown;
+                self.key(cx, key);
+            }
+            // Makepad 1.0 reports the X11 apostrophe as Unknown before sending its text.
+            Event::TextInput(text)
+                if std::mem::take(&mut self.unmapped_key)
+                    && !text.was_paste
+                    && text.input == "'" =>
+            {
+                self.key(
+                    cx,
+                    &KeyEvent {
+                        key_code: KeyCode::Quote,
+                        ..KeyEvent::default()
+                    },
+                );
+            }
             Event::Scroll(e)
                 if e.scroll.y != 0. && self.ui.view(id!(sheet)).area().rect(cx).contains(e.abs) =>
             {

@@ -1,4 +1,7 @@
-use cosmic_text::{Attrs, Buffer, Color, FontSystem, Metrics, Shaping, SwashCache, Wrap};
+use cosmic_text::{
+    Attrs, Buffer, Color, Family, FontSystem, LineIter, Metrics, Scroll, Shaping, SwashCache, Wrap,
+};
+use std::ops::Range;
 use tiny_skia::{Paint, Pixmap, Rect, Transform};
 use txtreader_core::Screen;
 
@@ -23,7 +26,38 @@ pub struct TextStyle {
     pub ink: u32,
 }
 
+// Cosmic Text indexes bytes within each paragraph, Desktop indexes the page.
+pub struct Page {
+    pub revision: u64,
+    pub bounds: Bounds,
+    buffer: Buffer,
+    offsets: Vec<usize>,
+    scale: f32,
+}
+impl Page {
+    pub fn hit(&self, (x, y): (f32, f32)) -> Option<usize> {
+        let cursor = self.buffer.hit(
+            (x - self.bounds.0) * self.scale,
+            (y - self.bounds.1) * self.scale,
+        )?;
+        Some(self.offsets.get(cursor.line)? + cursor.index)
+    }
+    pub fn line(&self, y: f32) -> Option<Range<usize>> {
+        let y = (y - self.bounds.1) * self.scale;
+        let run = self
+            .buffer
+            .layout_runs()
+            .find(|r| y >= r.line_top && y < r.line_top + r.line_height)?;
+        let start = *self.offsets.get(run.line_i)?;
+        let first = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
+        let last = run.glyphs.iter().map(|g| g.end).max().unwrap_or(0);
+        Some(start + first..start + last)
+    }
+}
+
 pub struct Canvas {
+    pub page: Option<Page>,
+    pub selection: Range<usize>,
     pub pixels: Pixmap,
     pub scale: f32,
     fonts: FontSystem,
@@ -33,6 +67,8 @@ pub struct Canvas {
 impl Canvas {
     pub fn new() -> Self {
         Self {
+            page: None,
+            selection: 0..0,
             pixels: Pixmap::new(1, 1).unwrap(),
             scale: 1.,
             fonts: FontSystem::new(),
@@ -75,11 +111,25 @@ impl Canvas {
         }: TextStyle,
         page: Option<&Screen>,
     ) {
+        if let Some(page) = page {
+            if !page.loaded
+                || self
+                    .page
+                    .as_ref()
+                    .is_none_or(|old| old.revision != page.body_revision)
+            {
+                self.selection = 0..0;
+            }
+            self.page = None;
+        }
         if w <= 0. || h <= 0. {
             return;
         }
         let s = self.scale;
-        let attrs = Attrs::new().letter_spacing(tracking / size);
+        let mut attrs = Attrs::new().letter_spacing(tracking / size);
+        if let Some(p) = page.filter(|p| !p.font_family.is_empty()) {
+            attrs = attrs.family(Family::Name(&p.font_family));
+        }
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size * s, stride * s));
         buffer.set_size(&mut self.fonts, Some(w * s), Some(h * s));
         buffer.set_wrap(&mut self.fonts, Wrap::Glyph);
@@ -101,25 +151,42 @@ impl Canvas {
         } else {
             buffer.set_text(&mut self.fonts, text, &attrs, Shaping::Advanced, None);
         }
+        if let Some(page) = page {
+            buffer.set_scroll(Scroll {
+                vertical: page.scroll_y * s,
+                ..Default::default()
+            });
+        }
         buffer.shape_until_scroll(&mut self.fonts, false);
-        if let Some(page) = page.filter(|p| !p.highlights.is_empty()) {
+        let mut offsets = Vec::new();
+        if let Some(page) = page.filter(|p| p.loaded) {
+            offsets.extend(LineIter::new(text).map(|(range, _)| range.start));
+            offsets.push(text.len());
+            let selection = self.selection.start.min(self.selection.end)
+                ..self.selection.start.max(self.selection.end);
             for run in buffer.layout_runs() {
+                let Some(&start) = offsets.get(run.line_i) else {
+                    continue;
+                };
                 for glyph in run.glyphs {
-                    let color = match glyph.metadata {
-                        1 => page.match_tint,
-                        2 => page.match_bg,
-                        _ => continue,
+                    let color = if selection.contains(&(start + glyph.start)) {
+                        page.match_bg
+                    } else {
+                        match glyph.metadata {
+                            1 => page.match_tint,
+                            2 => page.match_bg,
+                            _ => continue,
+                        }
                     };
                     let left = glyph.x.round() / s;
                     let right = (glyph.x + glyph.w).round() / s;
-                    let top = run.line_top / s;
+                    let top = (run.line_top / s).max(0.);
+                    let bottom = ((run.line_top + run.line_height) / s).min(h);
+                    if bottom <= top {
+                        continue;
+                    }
                     self.fill(
-                        Bounds(
-                            x + left,
-                            y + top,
-                            right.min(w) - left,
-                            (run.line_height / s).min(h - top),
-                        ),
+                        Bounds(x + left, y + top, right.min(w) - left, bottom - top),
                         color,
                     );
                 }
@@ -157,5 +224,14 @@ impl Canvas {
                 }
             },
         );
+        if let Some(page) = page.filter(|p| p.loaded) {
+            self.page = Some(Page {
+                bounds: Bounds(x, y, w, h),
+                buffer,
+                offsets,
+                scale: s,
+                revision: page.body_revision,
+            });
+        }
     }
 }

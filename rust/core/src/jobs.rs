@@ -1,0 +1,221 @@
+use crate::{
+    book::{Book, BookError, Chapter},
+    history::History,
+    search::Search,
+};
+use encoding_rs::Encoding;
+use std::{path::PathBuf, sync::Arc, thread::JoinHandle};
+
+type Task<T> = Box<dyn FnOnce() -> T + Send + Sync>;
+
+/// At most one worker and one replacement per operation. Superseded results
+/// never reach the view, even if a worker completes before its next poll.
+pub struct Latest<T> {
+    worker: Option<std::io::Result<JoinHandle<T>>>,
+    next: Option<Task<T>>,
+}
+
+impl<T> Default for Latest<T> {
+    fn default() -> Self {
+        Self {
+            worker: None,
+            next: None,
+        }
+    }
+}
+
+impl<T: Send + 'static> Latest<T> {
+    pub fn busy(&self) -> bool {
+        self.worker.is_some()
+    }
+    pub fn submit(&mut self, job: impl FnOnce() -> T + Send + Sync + 'static) {
+        if self.busy() {
+            self.next = Some(Box::new(job));
+        } else {
+            self.start(Box::new(job));
+        }
+    }
+
+    fn start(&mut self, job: Task<T>) {
+        self.worker = Some(std::thread::Builder::new().spawn(job));
+    }
+
+    pub fn poll(&mut self) -> Option<Result<T, &'static str>> {
+        if self
+            .worker
+            .as_ref()?
+            .as_ref()
+            .is_ok_and(|handle| !handle.is_finished())
+        {
+            return None;
+        }
+        let result = self
+            .worker
+            .take()?
+            .map_err(|_| "无法启动后台任务")
+            .and_then(|handle| handle.join().map_err(|_| "后台任务中断"));
+        if let Some(job) = self.next.take() {
+            self.start(job);
+            return None;
+        }
+        Some(result)
+    }
+}
+
+pub struct Document {
+    pub text: Arc<String>,
+    pub chapters: Vec<Chapter>,
+    pub encoding: &'static str,
+    // Qt counts positions in UTF-16 code units. Keep the cost of displaying
+    // progress bounded even near the end of a large book.
+    units: Vec<(usize, usize)>,
+}
+
+impl From<Book> for Document {
+    fn from(book: Book) -> Self {
+        let mut units = vec![(0, 0)];
+        let (mut start, mut total) = (0, 0);
+        while start < book.text.len() {
+            let end = book
+                .text
+                .floor_char_boundary((start + 4096).min(book.text.len()));
+            total += book.text[start..end].encode_utf16().count();
+            units.push((end, total));
+            start = end;
+        }
+        Self {
+            text: Arc::new(book.text),
+            chapters: book.chapters,
+            encoding: book.encoding,
+            units,
+        }
+    }
+}
+
+impl Document {
+    pub fn offset_at(&self, fraction: f32) -> usize {
+        let units =
+            (fraction.clamp(0., 1.) as f64 * self.units.last().unwrap().1 as f64).round() as usize;
+        let (start, mut seen) = self.units[self.units.partition_point(|&(_, n)| n <= units) - 1];
+        for (i, ch) in self.text[start..].char_indices() {
+            seen += ch.len_utf16();
+            if seen > units {
+                return start + i;
+            }
+        }
+        self.text
+            .floor_char_boundary(self.text.len().saturating_sub(1))
+    }
+
+    pub fn percent(&self, offset: usize) -> f64 {
+        let offset = self.text.floor_char_boundary(offset.min(self.text.len()));
+        let (start, before) = self.units[self.units.partition_point(|&(pos, _)| pos <= offset) - 1];
+        let units = before + self.text[start..offset].encode_utf16().count();
+        100. * units as f64 / self.units.last().unwrap().1.max(1) as f64
+    }
+}
+
+pub struct OpenRequest {
+    path: PathBuf,
+    rule: String,
+    pub encoding: Option<&'static Encoding>,
+}
+
+pub struct OpenResult {
+    request: OpenRequest,
+    result: Result<(Document, String), BookError>,
+}
+
+impl OpenRequest {
+    pub fn new(history: &History, path: PathBuf) -> Self {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let record = history.lookup(&path);
+        let rule = record.map_or(&history.default_rule, |r| &r.rule).clone();
+        let encoding = record
+            .and_then(|r| r.encoding.as_ref())
+            .and_then(|s| Encoding::for_label(s.as_bytes()));
+        Self {
+            path,
+            rule,
+            encoding,
+        }
+    }
+
+    pub fn run(mut self) -> OpenResult {
+        let result = Book::open(&self.path, &self.rule, self.encoding)
+            .or_else(|err| match err {
+                BookError::Rule(_) | BookError::TooManyChapters if !self.rule.is_empty() => {
+                    self.rule.clear();
+                    Book::open(&self.path, &self.rule, self.encoding)
+                }
+                _ => Err(err),
+            })
+            .map(|book| {
+                let digest = blake3::hash(book.text.as_bytes()).to_hex().to_string();
+                (Document::from(book), digest)
+            });
+        OpenResult {
+            request: self,
+            result,
+        }
+    }
+}
+
+impl OpenResult {
+    pub fn apply(self, history: &mut History, reading: bool) -> Result<Document, String> {
+        let OpenRequest {
+            path,
+            rule,
+            encoding,
+        } = self.request;
+        let (document, digest) = self.result.map_err(|err| {
+            if matches!(&err, BookError::Read(e) if e.kind() == std::io::ErrorKind::NotFound) {
+                history.remove_missing(&path, reading);
+            }
+            format!("{} · {err}", crate::display_name(&path))
+        })?;
+        history.open_hashed(path, &document.text, rule, digest);
+        history.current_mut().encoding = encoding.map(|e| e.name().to_owned());
+        Ok(document)
+    }
+}
+
+#[derive(Default)]
+pub struct Searches {
+    jobs: Latest<(Arc<String>, Search)>,
+    pending: bool,
+}
+
+impl Searches {
+    pub fn busy(&self) -> bool {
+        self.pending
+    }
+
+    pub fn find(&mut self, book: &Document, query: &str) -> Option<Search> {
+        self.pending = !query.is_empty() && book.text.len() >= 256 * 1024;
+        if !self.pending {
+            self.jobs.next = None;
+            return Some(Search::find(&book.text, query));
+        }
+        let text = book.text.clone();
+        let query = query.to_owned();
+        self.jobs.submit(move || {
+            let search = Search::find(&text, &query);
+            (text, search)
+        });
+        None
+    }
+
+    pub fn poll(&mut self, book: &Document) -> Option<Result<Search, &'static str>> {
+        if !self.pending {
+            return None;
+        }
+        let result = self.jobs.poll()?;
+        self.pending = false;
+        match result {
+            Ok((text, search)) if Arc::ptr_eq(&text, &book.text) => Some(Ok(search)),
+            Ok(_) => None,
+            Err(error) => Some(Err(error)),
+        }
+    }
+}

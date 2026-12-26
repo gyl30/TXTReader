@@ -1,6 +1,9 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod editor;
+mod reading;
+#[cfg(all(feature = "tray", target_os = "linux"))]
+mod tray;
 
 use editor::Editor;
 use gpui::{
@@ -8,11 +11,21 @@ use gpui::{
     KeyDownEvent, MouseButton, StyledText, Window, WindowBounds, WindowOptions, canvas, div,
     prelude::*, px, relative, rgb, size,
 };
-use std::{ops::Range, sync::Arc, time::Duration};
+use std::{ops::Range, rc::Rc, sync::Arc, time::Duration};
+use txtreader_core::tracking::TrackedText;
 use txtreader_core::{Action, Desktop, Screen, Tab, commands, theme::Theme};
+
+fn window_options(bounds: WindowBounds) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(bounds),
+        window_min_size: Some(size(px(820.), px(440.))),
+        ..Default::default()
+    }
+}
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
+        #[cfg(not(all(feature = "tray", target_os = "linux")))]
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -20,13 +33,16 @@ fn main() {
         })
         .detach();
         let bounds = Bounds::centered(None, size(px(1120.), px(780.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(820.), px(440.))),
-            ..Default::default()
-        };
-        cx.open_window(options, |window, cx| cx.new(|cx| Reader::new(window, cx)))
-            .detach_and_log_err(cx);
+        cx.open_window(
+            window_options(WindowBounds::Windowed(bounds)),
+            |window, cx| {
+                let reader = cx.new(|cx| Reader::new(window, cx));
+                #[cfg(all(feature = "tray", target_os = "linux"))]
+                tray::install(window, reader.clone(), cx);
+                reader
+            },
+        )
+        .detach_and_log_err(cx);
         cx.activate(true);
     })
 }
@@ -35,12 +51,18 @@ struct Reader {
     core: Desktop,
     icons: [Arc<gpui::Image>; 4],
     focus: FocusHandle,
+    mark_focus: FocusHandle,
     editor: Editor,
     editing: Option<Field>,
+    searching: bool,
+    menu: Option<reading::Menu>,
     selection: Range<usize>,
+    book_revision: u64,
+    body_revision: u64,
     settings: bool,
     area: Option<(f32, f32)>,
     ticking: bool,
+    scrolling: bool,
     fullscreen: bool,
 }
 
@@ -48,6 +70,7 @@ struct Reader {
 enum Field {
     Search,
     Rule,
+    Font,
 }
 
 #[derive(Clone)]
@@ -57,6 +80,7 @@ enum Command {
     Edit(Field),
     Submit,
     Cancel,
+    Copy,
     Send(Action),
 }
 
@@ -65,29 +89,34 @@ impl Reader {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         cx.spawn(async move |reader, cx| {
+            let mut ms = 100;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(100))
+                    .timer(Duration::from_millis(ms))
                     .await;
-                if reader
-                    .update(cx, |this, cx| {
-                        if this.ticking {
-                            this.core.dispatch(Action::Tick);
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
+                let Ok(next) = reader.update(cx, |this, cx| {
+                    if this.ticking || this.core.busy() {
+                        this.core.dispatch(Action::Tick);
+                        cx.notify();
+                    }
+                    if this.scrolling { 25 } else { 100 }
+                }) else {
                     break;
-                }
+                };
+                ms = next;
             }
         })
         .detach();
         Self {
             focus,
+            mark_focus: cx.focus_handle(),
             editor: Editor::default(),
             editing: None,
+            searching: false,
+            menu: None,
             selection: 0..0,
+            book_revision: 0,
+            body_revision: 0,
             core: Desktop::new(),
             icons: Theme::ALL.map(|mode| {
                 Arc::new(gpui::Image::from_bytes(
@@ -98,13 +127,28 @@ impl Reader {
             area: None,
             settings: false,
             ticking: false,
+            scrolling: false,
             fullscreen: false,
         }
     }
 
     fn run(&mut self, command: Command, cx: &mut Context<Self>) {
-        self.selection = 0..0;
+        self.menu = None;
+        if !matches!(command, Command::Copy) {
+            self.selection = 0..0;
+        }
         match command {
+            Command::Copy => {
+                let range = self.selection.start.min(self.selection.end)
+                    ..self.selection.start.max(self.selection.end);
+                if let Some(part) = self.core.screen().body.get(range)
+                    && !part.is_empty()
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(part.to_string()));
+                }
+                cx.notify();
+                return;
+            }
             Command::Settings => {
                 self.settings = !self.settings;
                 cx.notify();
@@ -129,11 +173,15 @@ impl Reader {
                 .detach();
             }
             Command::Edit(field) => {
+                if matches!(field, Field::Search) {
+                    self.searching = true;
+                }
                 self.editing = Some(field);
                 let screen = self.core.screen();
                 self.editor.start(match field {
                     Field::Search => screen.query,
                     Field::Rule => screen.rule,
+                    Field::Font => screen.font_family,
                 });
                 cx.notify();
                 return;
@@ -143,11 +191,20 @@ impl Reader {
                 if let Some(field) = self.editing {
                     self.core.dispatch(match field {
                         Field::Rule => Action::Rule(text),
+                        Field::Font => Action::FontFamily(text.trim().to_owned()),
                         Field::Search => Action::Search(text),
                     });
                 }
             }
-            Command::Cancel => {}
+            Command::Cancel => {
+                if matches!(self.editing, Some(Field::Search)) {
+                    self.searching = false;
+                }
+            }
+            Command::Send(Action::Search(text)) => {
+                self.searching = !text.is_empty();
+                self.core.dispatch(Action::Search(text));
+            }
             Command::Send(action) => self.core.dispatch(action),
         }
         self.editing = None;
@@ -161,6 +218,13 @@ impl Reader {
             key => key,
         };
         let ctrl = stroke.modifiers.control || stroke.modifiers.platform;
+        if self.menu.take().is_some() {
+            cx.notify();
+            if key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
         if self.editing.is_some() {
             match (ctrl, key) {
                 (_, "enter") => self.run(Command::Submit, cx),
@@ -186,8 +250,8 @@ impl Reader {
             window.notify_text_input_changed(&self.focus);
         } else {
             match (ctrl, key) {
-                (_, "escape") if !self.core.screen().query.is_empty() => {
-                    self.run(Command::Send(Action::Search(String::new())), cx)
+                (_, "escape") if self.searching && !self.core.fullscreen() => {
+                    self.searching = false;
                 }
                 (_, "tab") => {
                     if stroke.modifiers.shift {
@@ -200,18 +264,15 @@ impl Reader {
                 (true, "o") => self.run(Command::Pick, cx),
                 (true, "r") => self.run(Command::Edit(Field::Rule), cx),
                 (false, "/") => self.run(Command::Edit(Field::Search), cx),
-                (true, "c") => {
-                    let range = self.selection.start.min(self.selection.end)
-                        ..self.selection.start.max(self.selection.end);
-                    if let Some(part) = self.core.screen().body.get(range)
-                        && !part.is_empty()
-                    {
-                        cx.write_to_clipboard(ClipboardItem::new_string(part.to_string()));
-                    }
-                }
+                (true, "c") => self.run(Command::Copy, cx),
                 _ => {
                     if !self.core.key(key, ctrl, stroke.modifiers.shift) {
                         return;
+                    }
+                    if key == "'" && self.core.screen().selected.is_some() {
+                        self.mark_focus.focus(window, cx);
+                    } else if self.mark_focus.is_focused(window) {
+                        self.focus.focus(window, cx);
                     }
                     self.selection = 0..0;
                 }
@@ -262,12 +323,17 @@ impl Reader {
 
     fn search_bar(&self, s: &Screen, cx: &mut Context<Self>) -> Div {
         let editing = self.editing.is_some();
-        let rule = matches!(self.editing, Some(Field::Rule));
+        let settings = matches!(self.editing, Some(Field::Rule | Field::Font));
+        let prompt = match self.editing {
+            Some(Field::Rule) => "章节正则",
+            Some(Field::Font) => "字体（留空默认）",
+            _ => "全文查找",
+        };
         let p = s.theme.palette();
         let mut field = div()
             .id("query")
             .role(gpui::Role::TextInput)
-            .aria_label(if rule { "章节正则" } else { "全文查找" })
+            .aria_label(prompt)
             .relative()
             .flex_1()
             .px_2()
@@ -314,11 +380,11 @@ impl Reader {
             );
         }
         row()
-            .child(if rule { "章节正则" } else { "全文查找" })
+            .child(prompt)
             .child(field)
             .child(button(
                 s,
-                if rule { "应用" } else { "查找" },
+                if settings { "应用" } else { "查找" },
                 if editing {
                     Command::Submit
                 } else {
@@ -326,13 +392,13 @@ impl Reader {
                 },
                 cx,
             ))
-            .when(!rule && !s.query.is_empty(), |r| {
+            .when(!settings && !s.query.is_empty(), |r| {
                 r.children(controls(s, commands::MATCHES, cx))
             })
             .child(button(
                 s,
-                if rule { "取消" } else { "关闭查找" },
-                if rule {
+                if settings { "取消" } else { "关闭查找" },
+                if settings {
                     Command::Cancel
                 } else {
                     Command::Send(Action::Search(String::new()))
@@ -373,8 +439,27 @@ impl Reader {
                         v.hover(move |v| v.bg(rgb(p.hover)))
                     })
                     .child(title.clone())
+                    .when(s.tab == Tab::Marks && s.selected == Some(index), |item| {
+                        item.track_focus(&self.mark_focus).on_key_down(cx.listener(
+                            |this, e: &KeyDownEvent, window, cx| {
+                                if e.keystroke.key == "delete"
+                                    && !e.is_held
+                                    && !e.keystroke.modifiers.modified()
+                                    && this.editing.is_none()
+                                {
+                                    this.focus.focus(window, cx);
+                                    this.run(Command::Send(Action::DeleteMark), cx);
+                                    cx.stop_propagation();
+                                }
+                            },
+                        ))
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.focus.focus(window, cx);
+                        if this.core.tab() == Tab::Marks {
+                            this.mark_focus.focus(window, cx);
+                        } else {
+                            this.focus.focus(window, cx);
+                        }
                         this.run(Command::Send(Action::Item(index)), cx)
                     })),
             );
@@ -413,16 +498,17 @@ impl Reader {
     }
 
     fn page(&self, s: &Screen, cx: &mut Context<Self>) -> Div {
+        let page = Rc::new(TrackedText::new(&s.body, s.font_size, s.letter_spacing));
         let selected = self.selection.start.min(self.selection.end)
             ..self.selection.start.max(self.selection.end);
         let runs = if !selected.is_empty() && s.body.get(selected.clone()).is_some() {
-            vec![(selected, highlight(s.match_bg, s.match_fg))]
+            vec![(page.display(selected), highlight(s.match_bg, s.match_fg))]
         } else {
             s.highlights
                 .iter()
                 .map(|r| {
                     (
-                        r.clone(),
+                        page.display(r.clone()),
                         if s.active_hit == Some(r.start) {
                             highlight(s.match_bg, s.match_fg)
                         } else {
@@ -432,9 +518,19 @@ impl Reader {
                 })
                 .collect()
         };
-        let text = StyledText::new(s.body.clone()).with_highlights(runs);
-        let down = text.layout().clone();
-        let drag = down.clone();
+        let text = StyledText::new(page.text.clone()).with_highlights(runs);
+        let menu = text.layout().clone();
+        let hit = {
+            let layout = menu.clone();
+            let page = page.clone();
+            move |position| {
+                let i = layout.index_for_position(position).unwrap_or_else(|i| i);
+                page.source(i..i).start
+            }
+        };
+        let drag = hit.clone();
+        let loaded = s.loaded;
+        let revision = s.body_revision;
         div()
             .flex()
             .flex_1()
@@ -447,29 +543,45 @@ impl Reader {
                 div()
                     .w_full()
                     .max_w(px(s.width))
+                    .overflow_hidden()
                     .text_color(rgb(s.ink))
                     .text_size(px(s.font_size))
+                    .when(!s.font_family.is_empty(), |v| {
+                        v.font_family(s.font_family.clone())
+                    })
                     .line_height(px(s.font_size * s.line_spacing))
                     .cursor_text()
-                    .child(text),
+                    .child(div().relative().top(px(-s.scroll_y)).w_full().child(text)),
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
+                    this.focus.focus(window, cx);
                     this.run(Command::Cancel, cx);
-                    let index = down.index_for_position(e.position).unwrap_or_else(|i| i);
+                    let index = hit(e.position);
                     this.selection = index..index;
                 }),
             )
             .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, _, cx| {
                 if e.dragging() {
-                    this.selection.end = drag.index_for_position(e.position).unwrap_or_else(|i| i);
+                    this.selection.end = drag(e.position);
                     cx.notify();
                 }
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, _, _, cx| this.run(Command::Send(Action::ToggleMark), cx)),
+                cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
+                    if loaded {
+                        this.focus.focus(window, cx);
+                        this.menu = Some(reading::Menu {
+                            at: e.position,
+                            line: reading::line_at(&menu, e.position.y)
+                                .map(|line| page.source(line)),
+                            revision,
+                        });
+                        cx.notify();
+                    }
+                }),
             )
             .on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, _, cx| {
                 let delta = e.delta.pixel_delta(px(18.)).y;
@@ -579,6 +691,14 @@ impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let state = self.core.screen();
+        if self.book_revision != state.book_revision {
+            self.book_revision = state.book_revision;
+            self.editor = Editor::default();
+            self.editing = None;
+            self.searching = false;
+            self.menu = None;
+            self.focus.focus(window, cx);
+        }
         let chrome = !state.fullscreen || self.editing.is_some();
         if self.fullscreen != state.fullscreen {
             self.fullscreen = state.fullscreen;
@@ -586,7 +706,7 @@ impl Render for Reader {
         }
         let width =
             f32::from(viewport.width) - 48. - if chrome && state.sidebar { 240. } else { 0. };
-        let searching = self.editing.is_some() || !state.query.is_empty();
+        let searching = self.editing.is_some() || self.searching;
         let height = f32::from(viewport.height)
             - if chrome {
                 166. + if self.settings { 40. } else { 0. } + if searching { 40. } else { 0. }
@@ -600,7 +720,12 @@ impl Render for Reader {
         } else {
             state
         };
+        if self.body_revision != s.body_revision {
+            self.selection = 0..0;
+            self.body_revision = s.body_revision;
+        }
         self.ticking = s.dynamic || s.scrolling;
+        self.scrolling = s.scrolling;
         window.set_window_title(&format!("{} · GPUI", s.title));
         let p = s.theme.palette();
         let mut ui = div()
@@ -640,13 +765,8 @@ impl Render for Reader {
                     .when(self.settings, |v| {
                         v.child(
                             row()
-                                .children(controls(
-                                    &s,
-                                    commands::APPEARANCE
-                                        .into_iter()
-                                        .filter(|c| !matches!(c.action, Action::LetterSpacing(_))),
-                                    cx,
-                                ))
+                                .children(controls(&s, commands::APPEARANCE, cx))
+                                .child(button(&s, "字体", Command::Edit(Field::Font), cx))
                                 .child(button(&s, "规则", Command::Edit(Field::Rule), cx)),
                         )
                     })
@@ -687,7 +807,15 @@ impl Render for Reader {
                         .child(track)
                         .child(button(&s, "下页", Command::Send(Action::Page(1)), cx)),
                 )
-                .child(div().truncate().child(s.status));
+                .child(div().truncate().child(s.status.clone()));
+        }
+        if let Some(menu) = &self.menu {
+            if menu.revision == s.body_revision && window.is_window_active() {
+                ui =
+                    ui.child(menu.view(&s, window, self.selection.start != self.selection.end, cx));
+            } else {
+                self.menu = None;
+            }
         }
         ui
     }

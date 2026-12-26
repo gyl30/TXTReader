@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="UTF-8"><title>TXTReader</title>
-<link rel="stylesheet" href="reader.css"><script defer src="sidebar.js"></script><script defer src="reader.js"></script>
+<link rel="stylesheet" href="reader.css"><script defer src="sidebar.js"></script><script defer src="reading-menu.js"></script><script defer src="reader.js"></script>
 </head><body id="reader">
 <div class="titlebar">
   <div class="caption"><img alt="" draggable="false"><strong></strong></div>
@@ -25,10 +25,11 @@
 <form id="searchbar" role="search" hidden>
 <label for="query">全文查找</label><input id="query" type="search">
 <button type="submit" id="search">查找</button><button type="button" title="Shift+N" id="prev" disabled>上一条</button><button type="button" title="N" id="next" disabled>下一条</button>
-<button type="button" id="dismiss" title="收起查找 Esc">关闭</button>
+<button type="button" id="dismiss" title="关闭查找并清空结果">关闭</button>
 </form>
 <nav id="settings" aria-label="排版和阅读设置" hidden>
 <button class="theme" data-op="Theme" title="切换界面主题"></button>
+<label>字体 <input id="font" placeholder="系统默认" maxlength="128" size="14"></label>
 <button data-op="Background">纸色</button><button data-op="Dynamic">动态背景</button>
 <button id="rule" title="章节规则 Ctrl+R">章节规则</button>
 </nav>

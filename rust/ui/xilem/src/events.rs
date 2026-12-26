@@ -6,6 +6,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use txtreader_core::Action;
+#[cfg(all(feature = "tray", target_os = "linux"))]
+use txtreader_core::tray::{Event as TrayEvent, Indicator};
 use xilem::{
     core::MessageProxy,
     masonry::{
@@ -24,11 +26,14 @@ use xilem::{
 #[derive(Debug)]
 pub enum Input {
     Key(String, bool, bool),
+    Blur,
     Choose,
     Open(std::path::PathBuf),
     EditRule,
     Search,
     Resize(f32, f32),
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    Tray(TrayEvent),
 }
 
 #[derive(Default, Clone)]
@@ -39,9 +44,17 @@ struct Connection {
     fullscreen: AtomicBool,
     field: Mutex<Option<usize>>,
     theme: Mutex<Theme>,
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    pending: Mutex<Option<TrayEvent>>,
 }
 
 impl Events {
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    pub fn tray(&self, theme: Theme) -> Option<Indicator> {
+        let events = self.clone();
+        Indicator::connect_winit(theme, move |evt| events.send(Input::Tray(evt)))
+    }
+
     pub fn bind(&self, proxy: MessageProxy<Input>) {
         let _ = self.0.proxy.set(proxy);
     }
@@ -60,7 +73,17 @@ impl Events {
 
 pub fn handle(s: &mut State, input: Input) {
     match input {
+        Input::Blur => s.mark_focus = false,
         Input::Key(k, ctrl, shift) => {
+            if k == "delete" && !ctrl && s.mark_focus {
+                s.mark_focus = false;
+                s.desktop.dispatch(Action::DeleteMark);
+                return;
+            }
+            s.mark_focus = k == "'" && !ctrl;
+            if k == "escape" && s.menu.take().is_some() {
+                return;
+            }
             if !s.desktop.key(&k, ctrl, shift) && k == "escape" {
                 if s.searching {
                     s.searching = false;
@@ -69,6 +92,8 @@ pub fn handle(s: &mut State, input: Input) {
                 }
             }
         }
+        #[cfg(all(feature = "tray", target_os = "linux"))]
+        Input::Tray(event) => *s.events.0.pending.lock().unwrap() = Some(event),
         Input::Choose => s.choose(),
         Input::Open(path) => s.open(path),
         Input::EditRule | Input::Search => {
@@ -104,6 +129,8 @@ pub fn icon(theme: Theme) -> Option<Icon> {
 pub struct Driver<D> {
     pub theme: Theme,
     pub inner: D,
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    pub tray: Option<Indicator>,
     pub events: Events,
 }
 impl<D: AppDriver> AppDriver for Driver<D> {
@@ -115,11 +142,29 @@ impl<D: AppDriver> AppDriver for Driver<D> {
         action: ErasedAction,
     ) {
         self.inner.on_action(id, ctx, widget, action);
+        #[cfg(all(feature = "tray", target_os = "linux"))]
+        if let Some(event) = self.events.0.pending.lock().unwrap().take() {
+            if matches!(event, TrayEvent::Quit) {
+                ctx.exit();
+                return;
+            }
+            let window = ctx.window(id).handle();
+            let visible =
+                matches!(event, TrayEvent::Restore) || !window.is_visible().unwrap_or(false);
+            window.set_visible(visible);
+            if visible {
+                window.focus_window();
+            }
+        }
         let window = ctx.window(id).handle();
         let theme = *self.events.0.theme.lock().unwrap();
         if self.theme != theme {
             window.set_window_icon(icon(theme));
             self.theme = theme;
+            #[cfg(all(feature = "tray", target_os = "linux"))]
+            if let Some(tray) = &self.tray {
+                tray.set_theme(theme);
+            }
         }
         let fullscreen = self.events.0.fullscreen.load(Ordering::Relaxed);
         if window.fullscreen().is_some() != fullscreen {
@@ -143,6 +188,11 @@ impl<D: AppDriver> AppDriver for Driver<D> {
         self.inner.on_start(state);
     }
     fn on_close_requested(&mut self, id: WindowId, ctx: &mut DriverCtx<'_, '_>) {
+        #[cfg(all(feature = "tray", target_os = "linux"))]
+        if self.tray.as_ref().is_some_and(Indicator::available) {
+            ctx.window(id).handle().set_visible(false);
+            return;
+        }
         self.inner.on_close_requested(id, ctx);
     }
 }
@@ -210,7 +260,15 @@ impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for Window<D> {
     fn window_event(&mut self, el: &ActiveEventLoop, id: HandleId, event: WindowEvent) {
         let mut blur = false;
         match &event {
+            WindowEvent::MouseInput {
+                state: xilem::winit::event::ElementState::Pressed,
+                ..
+            }
+            | WindowEvent::Focused(false) => self.driver.events.send(Input::Blur),
             WindowEvent::KeyboardInput { event: key, .. } if key.state.is_pressed() => {
+                if key.logical_key == Key::Named(NamedKey::Tab) {
+                    self.driver.events.send(Input::Blur);
+                }
                 if self.shortcut(key) {
                     return;
                 }

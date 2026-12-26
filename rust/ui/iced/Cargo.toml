@@ -5,7 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+tray = ["txtreader-core/tray"]
+
 [dependencies]
 txtreader-core.workspace = true
-iced = { version = "0.14", default-features = false, features = ["tiny-skia", "tokio", "x11", "wayland"] }
+iced = { version = "0.14", default-features = false, features = ["advanced", "tiny-skia", "tokio", "x11", "wayland"] }
 rfd.workspace = true

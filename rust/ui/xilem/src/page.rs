@@ -8,9 +8,9 @@ use xilem::{
     masonry::{
         accesskit::{Node, NodeId, Role},
         core::{
-            AccessCtx, BoxConstraints, BrushIndex, ChildrenIds, EventCtx, LayoutCtx, NoAction,
-            PaintCtx, PointerButton, PointerButtonEvent, PointerEvent, PointerUpdate,
-            PropertiesMut, PropertiesRef, RegisterCtx, StyleProperty, TextEvent, Widget, WidgetId,
+            AccessCtx, BoxConstraints, BrushIndex, ChildrenIds, EventCtx, LayoutCtx, PaintCtx,
+            PointerButton, PointerButtonEvent, PointerEvent, PointerUpdate, PropertiesMut,
+            PropertiesRef, RegisterCtx, StyleProperty, TextEvent, Widget, WidgetId,
             keyboard::{Key, KeyState},
             render_text,
         },
@@ -22,12 +22,25 @@ use xilem::{
     },
 };
 
+#[derive(Debug)]
+pub(super) enum Interaction {
+    Context {
+        line: Range<usize>,
+        selected: bool,
+        revision: u64,
+    },
+    Dismiss,
+}
+
 #[derive(Clone)]
 pub(super) struct Page {
     text: Arc<str>,
+    revision: u64,
+    family: String,
     hits: Arc<[Range<usize>]>,
     active: Option<usize>,
     size: f32,
+    scroll_y: f32,
     line_spacing: f32,
     tracking: f32,
     ink: Color,
@@ -40,10 +53,13 @@ pub(super) struct Page {
 impl Page {
     pub(super) fn take(screen: &mut Screen) -> Self {
         Self {
+            revision: screen.body_revision,
+            family: screen.font_family.clone(),
             text: std::mem::take(&mut screen.body).into(),
             hits: std::mem::take(&mut screen.highlights).into(),
             active: screen.active_hit,
             size: screen.font_size,
+            scroll_y: screen.scroll_y,
             line_spacing: screen.line_spacing,
             tracking: screen.letter_spacing,
             ink: color(screen.ink),
@@ -61,15 +77,14 @@ impl View<State, (), ViewCtx> for Page {
     type ViewState = ();
 
     fn build(&self, ctx: &mut ViewCtx, _: &mut State) -> (Self::Element, ()) {
-        (
+        ctx.with_leaf_action_widget(|ctx| {
             ctx.create_pod(ReadingText {
                 page: self.clone(),
                 layout: Layout::default(),
                 selection: Selection::default(),
                 accessibility: LayoutAccessibility::default(),
-            }),
-            (),
-        )
+            })
+        })
     }
 
     fn rebuild(
@@ -78,9 +93,13 @@ impl View<State, (), ViewCtx> for Page {
         _: &mut (),
         _: &mut ViewCtx,
         mut el: Mut<'_, Self::Element>,
-        _: &mut State,
+        state: &mut State,
     ) {
-        let changed = self.text != prev.text;
+        let changed = self.revision != prev.revision;
+        if std::mem::take(&mut state.copy) && !changed && !el.widget.selection.is_collapsed() {
+            el.ctx
+                .set_clipboard(self.text[el.widget.selection.text_range()].to_owned());
+        }
         if changed {
             el.widget.selection = Selection::default();
         }
@@ -88,25 +107,48 @@ impl View<State, (), ViewCtx> for Page {
         if changed
             || self.hits != prev.hits
             || self.active != prev.active
+            || self.family != prev.family
             || self.size != prev.size
             || self.line_spacing != prev.line_spacing
             || self.tracking != prev.tracking
         {
             el.ctx.request_layout();
-        } else if self.ink != prev.ink || self.tint != prev.tint || self.current != prev.current {
+        } else if self.scroll_y != prev.scroll_y
+            || self.ink != prev.ink
+            || self.tint != prev.tint
+            || self.current != prev.current
+        {
             el.ctx.request_paint_only();
         }
     }
 
-    fn teardown(&self, _: &mut (), _: &mut ViewCtx, _: Mut<'_, Self::Element>) {}
+    fn teardown(&self, _: &mut (), ctx: &mut ViewCtx, el: Mut<'_, Self::Element>) {
+        ctx.teardown_leaf(el);
+    }
     fn message(
         &self,
         _: &mut (),
-        _: &mut MessageContext,
+        msg: &mut MessageContext,
         _: Mut<'_, Self::Element>,
-        _: &mut State,
+        state: &mut State,
     ) -> MessageResult<()> {
-        MessageResult::Stale
+        match msg.take_message::<Interaction>().map(|m| *m) {
+            Some(Interaction::Context {
+                line,
+                selected,
+                revision,
+            }) => {
+                if state.desktop.screen().scrolling {
+                    state.desktop.dispatch(txtreader_core::Action::Auto);
+                    state.menu = Some((state.desktop.screen().body_revision, line, selected));
+                } else {
+                    state.menu = Some((revision, line, selected));
+                }
+            }
+            Some(Interaction::Dismiss) => state.menu = None,
+            None => return MessageResult::Stale,
+        }
+        MessageResult::Action(())
     }
 }
 
@@ -127,7 +169,7 @@ impl ReadingText {
 }
 
 impl Widget for ReadingText {
-    type Action = NoAction;
+    type Action = Interaction;
     fn register_children(&mut self, _: &mut RegisterCtx<'_>) {}
     fn children_ids(&self) -> ChildrenIds {
         ChildrenIds::new()
@@ -145,6 +187,11 @@ impl Widget for ReadingText {
         let page = &self.page;
         let (fonts, layouts) = ctx.text_contexts();
         let mut builder = layouts.ranged_builder(fonts, &page.text, 1., true);
+        if !page.family.is_empty() {
+            builder.push_default(StyleProperty::from(
+                xilem::masonry::parley::FontFamily::Named(page.family.clone().into()),
+            ));
+        }
         builder.push_default(StyleProperty::FontSize(page.size));
         builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
             page.line_spacing,
@@ -169,7 +216,7 @@ impl Widget for ReadingText {
             selection.geometry_with(&self.layout, |rect, _| {
                 scene.fill(
                     Fill::NonZero,
-                    Affine::IDENTITY,
+                    Affine::translate((0., -f64::from(page.scroll_y))),
                     brush,
                     None,
                     &bounding_box_to_rect(rect),
@@ -187,7 +234,7 @@ impl Widget for ReadingText {
         fill(self.selection, page.selection);
         render_text(
             scene,
-            Affine::IDENTITY,
+            Affine::translate((0., -f64::from(page.scroll_y))),
             &self.layout,
             &[page.ink.into(), page.foreground.into()],
             true,
@@ -202,25 +249,51 @@ impl Widget for ReadingText {
     ) {
         match event {
             PointerEvent::Down(PointerButtonEvent {
+                button: Some(PointerButton::Secondary),
+                state,
+                ..
+            }) => {
+                let p = ctx.local_position(state.position);
+                let mut line = Selection::line_from_point(
+                    &self.layout,
+                    p.x as f32,
+                    p.y as f32 + self.page.scroll_y,
+                )
+                .text_range();
+                if self.page.text[line.clone()].ends_with('\n') {
+                    line.end -= 1;
+                }
+                if line.start < self.page.text.len() {
+                    ctx.submit_action::<Interaction>(Interaction::Context {
+                        line,
+                        selected: !self.selection.is_collapsed(),
+                        revision: self.page.revision,
+                    });
+                }
+            }
+            PointerEvent::Down(PointerButtonEvent {
                 button: None | Some(PointerButton::Primary),
                 state,
                 ..
             }) => {
                 let p = ctx.local_position(state.position);
-                let (x, y) = (p.x as f32, p.y as f32);
+                let (x, y) = (p.x as f32, p.y as f32 + self.page.scroll_y);
                 self.selection = match state.count {
                     2 => Selection::word_from_point(&self.layout, x, y),
                     3 => Selection::line_from_point(&self.layout, x, y),
                     _ => Selection::from_point(&self.layout, x, y),
                 };
+                ctx.submit_action::<Interaction>(Interaction::Dismiss);
                 ctx.request_focus();
                 ctx.capture_pointer();
             }
             PointerEvent::Move(PointerUpdate { current, .. }) if ctx.is_active() => {
                 let p = ctx.local_position(current.position);
-                self.selection =
-                    self.selection
-                        .extend_to_point(&self.layout, p.x as f32, p.y as f32);
+                self.selection = self.selection.extend_to_point(
+                    &self.layout,
+                    p.x as f32,
+                    p.y as f32 + self.page.scroll_y,
+                );
             }
             _ => return,
         }

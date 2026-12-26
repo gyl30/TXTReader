@@ -1,10 +1,11 @@
 mod chrome;
 mod controls;
 mod panels;
+#[cfg(all(feature = "tray", target_os = "linux"))]
+mod tray;
 
 use std::{
     path::PathBuf,
-    sync::mpsc::{self, Receiver, TryRecvError},
     time::{Duration, Instant},
 };
 
@@ -13,7 +14,6 @@ use encoding_rs::Encoding;
 
 use crate::{
     appearance,
-    book::Book,
     history::{History, Store},
     reader::Reader,
     viewport::MenuAction,
@@ -27,21 +27,22 @@ enum Tab {
     Matches,
 }
 
-struct Opened {
-    path: PathBuf,
-    book: Book,
-    rule: String,
-    encoding: Option<&'static Encoding>,
-}
+#[cfg(test)]
+use crate::book::Book;
+use txtreader_core::jobs::{Latest, OpenRequest, OpenResult, Searches};
 
 #[derive(Default)]
 pub struct App {
     history: History,
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    tray: Option<tray::Tray>,
     icon: Option<egui::TextureHandle>,
     reader: Option<Reader>,
-    opening: Option<Receiver<Result<Opened, String>>>,
+    opening: Latest<OpenResult>,
+    searches: Searches,
     tab: Tab,
     reveal: bool,
+    reveal_after_layout: bool,
     input: String,
     focus_search: bool,
     search_open: bool,
@@ -73,6 +74,8 @@ impl App {
         appearance::install_fonts(ctx, &history.preferences.font_family);
         let icon = Some(appearance::theme(ctx, history.preferences.theme));
         let mut app = Self {
+            #[cfg(all(feature = "tray", target_os = "linux"))]
+            tray: tray::Tray::new(ctx, history.preferences.theme),
             icon,
             history,
             store,
@@ -86,87 +89,71 @@ impl App {
     }
 
     fn choose(&mut self, ctx: &egui::Context) {
-        if self.opening.is_none()
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("文本", &["txt", "text", "md"])
-                .add_filter("全部文件", &["*"])
-                .pick_file()
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("文本", &["txt", "text", "md"])
+            .add_filter("全部文件", &["*"])
+            .pick_file()
         {
             self.open(ctx, path);
         }
     }
 
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
-        let path = std::path::absolute(&path).unwrap_or(path);
-        let encoding = self
-            .history
-            .lookup(&path)
-            .and_then(|record| record.encoding.as_ref())
-            .and_then(|label| Encoding::for_label(label.as_bytes()));
-        self.load(ctx, path, encoding);
+        let request = OpenRequest::new(&self.history, path);
+        self.start_open(ctx, request);
     }
 
     fn load(&mut self, ctx: &egui::Context, path: PathBuf, encoding: Option<&'static Encoding>) {
-        if self.opening.is_some() {
-            return;
-        }
-        let mut rule = self
-            .history
-            .lookup(&path)
-            .map(|r| r.rule.clone())
-            .unwrap_or_default();
-        let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
-        self.opening = Some(rx);
-        std::thread::spawn(move || {
-            let result = Book::open(&path, &rule, encoding)
-                .or_else(|err| match err {
-                    crate::book::BookError::Rule(_) | crate::book::BookError::TooManyChapters
-                        if !rule.is_empty() =>
-                    {
-                        rule.clear();
-                        Book::open(&path, &rule, encoding)
-                    }
-                    _ => Err(err),
-                })
-                .map_err(|err| format!("{} · {err}", txtreader_core::display_name(&path)))
-                .map(|book| Opened {
-                    path,
-                    book,
-                    rule,
-                    encoding,
-                });
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
+        let mut request = OpenRequest::new(&self.history, path);
+        request.encoding = encoding;
+        self.start_open(ctx, request);
+    }
+
+    fn start_open(&mut self, ctx: &egui::Context, request: OpenRequest) {
+        self.opening.submit(move || request.run());
+        ctx.request_repaint();
     }
 
     fn finish_open(&mut self, ctx: &egui::Context) {
-        let Some(rx) = &self.opening else { return };
-        let result = rx.try_recv();
-        if matches!(result, Err(TryRecvError::Empty)) {
-            return;
+        if self.opening.busy() || self.searches.busy() {
+            ctx.request_repaint_after(Duration::from_millis(20));
         }
-        self.opening = None;
-        let opened = match result {
-            Ok(Ok(opened)) => opened,
-            Ok(Err(err)) => {
-                self.notice = Some(err);
-                return;
+        if let Some(reader) = &mut self.reader
+            && let Some(result) = self.searches.poll(&reader.book)
+        {
+            match result {
+                Ok(search) => {
+                    reader.search = search;
+                    reader.select_match(0);
+                    self.tab = Tab::Matches;
+                    self.reveal = true;
+                }
+                Err(err) => self.notice = Some(err.into()),
             }
-            Err(_) => {
-                self.notice = Some("读取任务中断".into());
+        }
+        let Some(result) = self.opening.poll() else {
+            return;
+        };
+        let previous = self.history.recent.len();
+        let book = match result
+            .map_err(str::to_owned)
+            .and_then(|r| r.apply(&mut self.history, self.reader.is_some()))
+        {
+            Ok(book) => book,
+            Err(err) => {
+                self.notice = Some(err);
+                if self.history.recent.len() != previous {
+                    self.changed();
+                }
                 return;
             }
         };
-        self.history
-            .open(opened.path, &opened.book.text, opened.rule);
+        self.searches = Searches::default();
         ctx.send_viewport_cmd(ViewportCommand::Title(format!(
             "{} · TXTReader",
-            self.history.recent[0].display_name()
+            self.history.current().display_name()
         )));
-        self.history.recent[0].encoding = opened.encoding.map(|enc| enc.name().to_owned());
-        self.reader = Some(Reader::new(opened.book, self.history.recent[0].position));
+        self.reader = Some(Reader::new(book, self.history.current().position));
         self.input.clear();
         self.search_open = false;
         self.confirm_clear = false;
@@ -194,14 +181,18 @@ impl App {
         }
     }
 
-    fn show_bookmarks(&mut self) {
+    fn show_bookmarks(&mut self, ctx: &egui::Context) {
+        self.reveal_after_layout = self.fullscreen || !self.history.preferences.sidebar;
+        if self.fullscreen {
+            self.fullscreen(ctx);
+        }
         self.history.preferences.sidebar = true;
         self.tab = Tab::Marks;
         self.reveal = true;
     }
 
     fn toggle_mark(&mut self, line: std::ops::Range<usize>) {
-        self.history.recent[0].toggle_bookmark(line);
+        self.history.current_mut().toggle_bookmark(line);
         self.changed();
     }
 
@@ -221,25 +212,31 @@ impl App {
             &reader.book.text,
             prefs,
             &reader.search,
-            &self.history.recent[0].bookmarks,
+            &self.history.current().bookmarks,
         );
         if reader.view.at_end() {
             reader.scrolling = false;
         }
         let pos = reader.view.position();
-        if pos != self.history.recent[0].position {
-            self.history.recent[0].position = pos;
+        if pos != self.history.current().position {
+            self.history.current_mut().position = pos;
             self.changed();
         }
         match action {
             Some(MenuAction::ToggleBookmark(line)) => self.toggle_mark(line),
-            Some(MenuAction::ShowBookmarks) => self.show_bookmarks(),
+            Some(MenuAction::ShowBookmarks) => self.show_bookmarks(ui.ctx()),
             None => {}
         }
     }
 
     fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        #[cfg(all(feature = "tray", target_os = "linux"))]
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.tray.as_ref().is_some_and(|tray| tray.hide(&ctx))
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
         self.finish_open(&ctx);
         let before = self.history.preferences.clone();
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first()?.path.clone()) {
@@ -282,6 +279,16 @@ impl App {
         }
         if before.theme != self.history.preferences.theme {
             self.icon = Some(appearance::theme(&ctx, self.history.preferences.theme));
+        }
+        if std::mem::take(&mut self.reveal_after_layout) {
+            self.reveal = true;
+            ctx.request_repaint();
+        }
+        #[cfg(all(feature = "tray", target_os = "linux"))]
+        if before.theme != self.history.preferences.theme
+            && let Some(tray) = &self.tray
+        {
+            tray.set_theme(self.history.preferences.theme);
         }
         if before != self.history.preferences {
             self.changed();

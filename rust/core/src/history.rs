@@ -152,13 +152,23 @@ impl Record {
         bookmark_slot(&self.bookmarks, line).ok()
     }
 
+    pub fn bookmark_in_view(&self, line: Range<usize>, offset: usize) -> Option<usize> {
+        if (line.contains(&offset) || offset == line.start)
+            && let Ok(index) = self.bookmarks.binary_search(&offset)
+        {
+            return Some(index);
+        }
+        self.bookmark_on_line(line)
+    }
+
     pub fn toggle_bookmark(&mut self, line: Range<usize>) {
-        let start = line.start;
-        match bookmark_slot(&self.bookmarks, line) {
-            Ok(i) => {
-                self.bookmarks.remove(i);
-            }
-            Err(i) => self.bookmarks.insert(i, start),
+        if let Some(i) = self.bookmark_in_view(line.clone(), self.position) {
+            self.bookmarks.remove(i);
+        } else {
+            let i = self
+                .bookmarks
+                .partition_point(|&offset| offset < line.start);
+            self.bookmarks.insert(i, line.start);
         }
     }
 
@@ -186,6 +196,10 @@ pub struct History {
     pub recent: Vec<Record>,
     #[serde(default)]
     archive: Vec<Record>,
+    #[serde(default)]
+    pub default_rule: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detached: Option<Record>,
 }
 
 pub struct Store {
@@ -243,6 +257,7 @@ impl History {
         }
         prefs.speed = prefs.speed.clamp(1.0, 300.0);
         prefs.sidebar_width = prefs.sidebar_width.clamp(120.0, 600.0);
+        history.archive_detached();
         history.limit_recent();
         Ok(history)
     }
@@ -258,14 +273,24 @@ impl History {
     }
 
     pub fn lookup(&self, path: &Path) -> Option<&Record> {
-        self.recent
+        self.detached
             .iter()
+            .chain(&self.recent)
             .chain(self.archive.iter().rev())
             .find(|r| r.path == path)
     }
 
     pub fn open(&mut self, path: PathBuf, text: &str, rule: String) {
-        let digest = blake3::hash(text.as_bytes()).to_hex().to_string();
+        self.open_hashed(
+            path,
+            text,
+            rule,
+            blake3::hash(text.as_bytes()).to_hex().to_string(),
+        );
+    }
+
+    pub(crate) fn open_hashed(&mut self, path: PathBuf, text: &str, rule: String, digest: String) {
+        self.archive_detached();
         let previous = self
             .recent
             .iter()
@@ -314,10 +339,44 @@ impl History {
         self.limit_recent();
     }
 
-    pub fn clear_recent(&mut self, keep_current: bool) {
-        let keep = usize::from(keep_current).min(self.recent.len());
+    pub fn current(&self) -> &Record {
+        self.detached.as_ref().unwrap_or_else(|| &self.recent[0])
+    }
+
+    pub fn current_mut(&mut self) -> &mut Record {
+        self.detached
+            .as_mut()
+            .unwrap_or_else(|| &mut self.recent[0])
+    }
+
+    pub fn current_is_listed(&self) -> bool {
+        self.detached.is_none() && !self.recent.is_empty()
+    }
+
+    fn archive_detached(&mut self) {
         self.archive
-            .extend(self.recent.drain(keep..).filter(Record::has_state));
+            .extend(self.detached.take().filter(Record::has_state));
+    }
+
+    pub fn remove_missing(&mut self, path: &Path, reading: bool) -> bool {
+        let Some(i) = self.recent.iter().position(|r| r.path == path) else {
+            return false;
+        };
+        let record = self.recent.remove(i);
+        if reading && i == 0 && self.detached.is_none() {
+            self.detached = Some(record);
+        } else if record.has_state() {
+            self.archive.push(record);
+        }
+        true
+    }
+
+    pub fn clear_recent(&mut self, reading: bool) {
+        if reading && self.current_is_listed() {
+            self.detached = Some(self.recent.remove(0));
+        }
+        self.archive
+            .extend(self.recent.drain(..).filter(Record::has_state));
     }
 
     fn limit_recent(&mut self) {

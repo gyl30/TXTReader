@@ -1,4 +1,5 @@
 #include <QStringEncoder>
+#include <QTemporaryFile>
 #include <QtTest>
 #include <boost/locale.hpp>
 
@@ -58,6 +59,50 @@ class test_text : public QObject
         }
         QCOMPARE(loaded.text, text);
         QCOMPARE(titles(loaded.text), QStringList({"第一章 開始", "第二章 繼續"}));
+    }
+
+    void detects_short_text_data()
+    {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QByteArray>("encoding");
+        QTest::newRow("japanese") << "こんにちは世界" << QByteArray("EUC-JP");
+        QTest::newRow("korean") << "안녕하세요 오늘은 날씨가 참 좋아요." << QByteArray("UHC");
+        QTest::newRow("gbk") << "你好" << QByteArray("GB18030");
+        QTest::newRow("gbk punctuation") << "你好，世界" << QByteArray("GB18030");
+        QTest::newRow("gbk header") << (QString(5000, '=') + "第一章 夜色") << QByteArray("GB18030");
+        QTest::newRow("big5") << "繁體中文" << QByteArray("BIG5");
+        QTest::newRow("big5 header") << (QString(5000, '=') + "書本") << QByteArray("BIG5");
+        QTest::newRow("utf16le no bom") << "第一章 阅读\n第二章 书页\n" << QByteArray("UTF-16LE");
+        QTest::newRow("utf16be no bom") << "第一章 阅读\n第二章 书页\n" << QByteArray("UTF-16BE");
+        QTest::newRow("utf16le single separator") << "第一章 你好" << QByteArray("UTF-16LE");
+        QTest::newRow("utf16be single separator") << "正文\n" << QByteArray("UTF-16BE");
+        QTest::newRow("utf16le ascii") << "Chapter 1" << QByteArray("UTF-16LE");
+        QTest::newRow("utf16be ascii") << "Chapter 1" << QByteArray("UTF-16BE");
+    }
+
+    void detects_short_text()
+    {
+        QFETCH(QString, text);
+        QFETCH(QByteArray, encoding);
+        QCOMPARE(encoding::decode_text(encode(text, encoding.constData())).text, text);
+    }
+
+    void rejects_empty_binary_and_oversized_files()
+    {
+        QTemporaryFile file;
+        QVERIFY(file.open());
+        for (const auto& bytes :
+             {QByteArray(), QByteArray(" \t\n "), QByteArrayLiteral("开头\0正文\n"), QByteArrayLiteral("\0\0raw"), QByteArrayLiteral("abc\0def\0")})
+        {
+            QVERIFY(file.resize(0));
+            QCOMPARE(file.write(bytes), bytes.size());
+            QVERIFY(file.flush());
+            const auto loaded = encoding::load_text_file(file.fileName());
+            QVERIFY(!loaded.error.isEmpty());
+            QVERIFY(loaded.text.isEmpty());
+        }
+        QVERIFY(file.resize(128 * 1024 * 1024 + 1));
+        QVERIFY(encoding::load_text_file(file.fileName()).error.contains("128 MiB"));
     }
 
     void repairs_misread_file_names_data()
@@ -127,7 +172,9 @@ class test_text : public QObject
     {
         QFETCH(QByteArray, encoding);
         QFETCH(QByteArray, damage);
-        const QString text = encoding == "UHC" ? QString("제1장 시작\n밤이 깊어지고 산바람이 대나무 숲을 스쳐 지나갔다. 똠방각하 펲시콜라\n").repeated(30) : kSentence.repeated(30);
+        const QString text = encoding == "UHC"
+                                 ? QString("제1장 시작\n밤이 깊어지고 산바람이 대나무 숲을 스쳐 지나갔다. 똠방각하 펲시콜라\n").repeated(30)
+                                 : kSentence.repeated(30);
         QCOMPARE(encoding::decode_text(encode(text, encoding.constData()) + damage).text, text);
     }
 
@@ -201,6 +248,25 @@ class test_text : public QObject
 
     void drops_repeated_title() { QCOMPARE(titles("第一章 开始\n\n第一章 开始\n正文\n"), QStringList({"第一章 开始"})); }
 
+    void custom_rules_match_the_whole_text()
+    {
+        const QString text = "前言🌊 卷1 正文 卷2 正文";
+        const auto chapters = parser::parse_chapters(text, "卷[0-9]+");
+        QCOMPARE(chapters.size(), 3);
+        QCOMPARE(chapters[0].title, QString("[前言]"));
+        QCOMPARE(chapters[1].offset, text.indexOf("卷1"));
+        QCOMPARE(chapters[2].offset, text.indexOf("卷2"));
+        QCOMPARE(titles("卷一\n开端\n正文\n卷二\n结尾\n后记", "^卷.\\n.+$"), QStringList({"卷一\n开端", "卷二\n结尾"}));
+        QCOMPARE(titles("卷一 开篇\n卷二 尾声\n", "^卷.(?= )"), QStringList({"卷一", "卷二"}));
+        QCOMPARE(titles("卷 一\n卷   一\n第一章 风\n第一章 雪\n第二章 云", "^.+$"), QStringList({"卷 一", "第一章 风", "第二章 云"}));
+    }
+
+    void recovers_longest_sequence_in_each_numbered_gap()
+    {
+        const QString text = "第1章 甲\n见第7章\n见第1章。正文第2章 乙\n正文第3章 丙\n第8章 丁\n见第19章\n正文第9章 戊\n正文第10章 己\n";
+        QCOMPARE(titles(text), QStringList({"第1章 甲", "第2章 乙", "第3章 丙", "第8章 丁", "第9章 戊", "第10章 己"}));
+    }
+
     void finds_headings_glued_to_previous_paragraph()
     {
         const QString text = "第1章一枚玉佩\n正文\n躺在他的掌第2章意外认主\n正文\n　　第3章偷盗灵谷\n至少要救出父第4章种植！\n正文第5章收获\n正文\n";
@@ -252,8 +318,8 @@ class test_text : public QObject
     void headings_with_little_text_between_are_one_chapter()
     {
         QFETCH(QString, between);
-        const QString text = "第8章 子\n" + body() + "第9章 丑\n" + body() + "第10章 甲\n" + body() + "第11章 乙\n" + body() + between + body() + "第13章 丁\n" + body() + "第14章 戊\n" + body() + "第15章 己\n" +
-                             body();
+        const QString text = "第8章 子\n" + body() + "第9章 丑\n" + body() + "第10章 甲\n" + body() + "第11章 乙\n" + body() + between + body() +
+                             "第13章 丁\n" + body() + "第14章 戊\n" + body() + "第15章 己\n" + body();
         QCOMPARE(titles(text), QStringList({"第8章 子", "第9章 丑", "第10章 甲", "第11章 乙", "第12章 丙", "第13章 丁", "第14章 戊", "第15章 己"}));
         const auto chapters = parser::parse_chapters(text, parser::default_chapter_regex());
         QCOMPARE(chapters[4].offset, text.indexOf("第12章"));
@@ -323,7 +389,8 @@ class test_text : public QObject
     void former_default_rules_are_recognized()
     {
         QVERIFY(parser::is_former_default_chapter_regex(parser::legacy_default_chapter_regex()));
-        QVERIFY(parser::is_former_default_chapter_regex("^(?:[^\\r\\n]{0,30}[ \\t　卷部集篇】》\\])）:：·.、])?第[0-9０-９零〇一二两三四五六七八九十百千万]+章[^\\r\\n]*"));
+        QVERIFY(parser::is_former_default_chapter_regex(
+            "^(?:[^\\r\\n]{0,30}[ \\t　卷部集篇】》\\])）:：·.、])?第[0-9０-９零〇一二两三四五六七八九十百千万]+章[^\\r\\n]*"));
         QVERIFY(!parser::is_former_default_chapter_regex(parser::default_chapter_regex()));
         QVERIFY(!parser::is_former_default_chapter_regex("^Chapter"));
     }

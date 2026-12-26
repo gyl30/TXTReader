@@ -3,12 +3,13 @@
 use super::Message;
 use libui::controls::{Area, Window};
 use libui_ffi::*;
+use std::ops::Range;
 use std::{
     cell::{Cell, RefCell},
     ffi::CString,
     sync::mpsc::Sender,
 };
-use txtreader_core::{Action, Screen};
+use txtreader_core::{Action, Screen, tracking::TrackedText};
 
 pub fn fullscreen(window: &Window, active: bool) {
     // SAFETY: The application owns a live window on libui's UI thread.
@@ -22,6 +23,8 @@ pub struct Page {
     screen: RefCell<Screen>,
     size: Cell<(f64, f64)>,
     tx: Sender<Message>,
+    rows: RefCell<Vec<(Range<f64>, Range<usize>)>>,
+    layout: RefCell<Option<PageLayout>>,
 }
 
 impl Page {
@@ -37,6 +40,8 @@ impl Page {
             screen: RefCell::new(screen),
             size: Cell::default(),
             tx,
+            rows: RefCell::default(),
+            layout: RefCell::default(),
         })
     }
 
@@ -61,7 +66,17 @@ extern "C" fn mouse(h: *mut uiAreaHandler, _: *mut uiArea, e: *mut uiAreaMouseEv
     // SAFETY: h points to the callback table of a live Page. e is valid during this call.
     let (page, e) = unsafe { (&*h.cast::<Page>(), &*e) };
     if e.Down == 3 {
-        let _ = page.tx.send(Message::Act(Action::ToggleMark));
+        let screen = page.screen.borrow();
+        let line = page
+            .rows
+            .borrow()
+            .iter()
+            .find(|(ys, _)| ys.contains(&e.Y))
+            .filter(|(_, line)| screen.loaded && line.start < screen.body.len())
+            .map(|(_, line)| line.clone());
+        let _ = page.tx.send(Message::Context(line, screen.body_revision));
+    } else if e.Down == 1 {
+        let _ = page.tx.send(Message::Dismiss);
     }
 }
 
@@ -99,6 +114,68 @@ extern "C" fn key(h: *mut uiAreaHandler, _: *mut uiArea, e: *mut uiAreaKeyEvent)
 fn color(rgb: u32) -> (f64, f64, f64) {
     let channel = |shift: u32| f64::from((rgb >> shift) & 255) / 255.;
     (channel(16), channel(8), channel(0))
+}
+
+// libui has no hit-test API. Cache measured visual rows and use exactly
+// those ranges for drawing, highlights and secondary-click hit testing.
+struct PageLayout {
+    revision: u64,
+    width: f64,
+    capacity: usize,
+    tracked: TrackedText,
+    lines: Vec<Range<usize>>,
+}
+
+impl PageLayout {
+    fn new(s: &Screen, width: f64, capacity: usize, font: &mut uiFontDescriptor) -> Self {
+        let tracked = TrackedText::new(&s.body, s.font_size, s.letter_spacing);
+        let mut lines = Vec::new();
+        let mut start = 0;
+        'page: for logical in tracked.text.split('\n') {
+            let end = start + logical.len();
+            loop {
+                let stop = tracked.row_end(start..end, |text| measure(text, font) <= width);
+                lines.push(start..stop);
+                if lines.len() >= capacity {
+                    break 'page;
+                }
+                if stop == end {
+                    break;
+                }
+                start = stop;
+            }
+            start = end + 1;
+        }
+        Self {
+            revision: s.body_revision,
+            width,
+            capacity,
+            tracked,
+            lines,
+        }
+    }
+}
+
+fn measure(value: &str, font: &mut uiFontDescriptor) -> f64 {
+    let Ok(value) = CString::new(value.replace('\0', " ")) else {
+        return 0.;
+    };
+    // SAFETY: value and font remain live through text layout and measurement.
+    unsafe {
+        let text = uiNewAttributedString(value.as_ptr());
+        let mut params = uiDrawTextLayoutParams {
+            String: text,
+            DefaultFont: font,
+            Width: 1_000_000.,
+            Align: uiDrawTextAlignLeft,
+        };
+        let layout = uiDrawNewTextLayout(&mut params);
+        let (mut measured, mut height) = (0., 0.);
+        uiDrawTextLayoutExtents(layout, &mut measured, &mut height);
+        uiDrawFreeTextLayout(layout);
+        uiFreeAttributedString(text);
+        measured
+    }
 }
 
 extern "C" fn draw(h: *mut uiAreaHandler, _: *mut uiArea, p: *mut uiAreaDrawParams) {
@@ -146,8 +223,15 @@ extern "C" fn draw(h: *mut uiAreaHandler, _: *mut uiArea, p: *mut uiAreaDrawPara
         uiDrawFill(p.Context, accent, &mut brush);
         uiDrawFreePath(accent);
     }
+    let family = CString::new(s.font_family.as_str())
+        .ok()
+        .filter(|s| !s.is_empty());
     let mut font = uiFontDescriptor {
-        Family: c"sans-serif".as_ptr().cast_mut(),
+        Family: family
+            .as_deref()
+            .unwrap_or(c"sans-serif")
+            .as_ptr()
+            .cast_mut(),
         Size: f64::from(s.font_size) * 0.75,
         Weight: uiTextWeightNormal,
         Italic: uiTextItalicNormal,
@@ -156,10 +240,34 @@ extern "C" fn draw(h: *mut uiAreaHandler, _: *mut uiArea, p: *mut uiAreaDrawPara
     let width = f64::from(s.width).min(w - 36.);
     let step = f64::from(s.font_size * s.line_spacing);
     let (r, g, b) = color(s.ink);
-    let mut y = 10.;
-    let mut start = 0;
-    for line in s.body.split('\n') {
-        let end = start + line.len();
+    let mut y = 10. - f64::from(s.scroll_y);
+    let capacity = (h / step).ceil() as usize + 2;
+    let mut cache = page.layout.borrow_mut();
+    if cache
+        .as_ref()
+        .is_none_or(|l| l.revision != s.body_revision || l.width != width || l.capacity < capacity)
+    {
+        *cache = Some(PageLayout::new(&s, width, capacity, &mut font));
+    }
+    let Some(layout) = cache.as_ref() else {
+        return;
+    };
+    let tracked = &layout.tracked;
+    let hits: Vec<_> = s
+        .highlights
+        .iter()
+        .map(|hit| {
+            (
+                tracked.display(hit.clone()),
+                s.active_hit == Some(hit.start),
+            )
+        })
+        .collect();
+    let mut rows = page.rows.borrow_mut();
+    rows.clear();
+    for &Range { start, end } in &layout.lines {
+        let top = y;
+        let line = &tracked.text[start..end];
         if !line.is_empty()
             && let Ok(value) = CString::new(line.replace('\0', " "))
         {
@@ -173,11 +281,11 @@ extern "C" fn draw(h: *mut uiAreaHandler, _: *mut uiArea, p: *mut uiAreaDrawPara
                     0,
                     line.len(),
                 );
-                for span in &s.highlights {
+                for (span, active) in &hits {
                     let a = span.start.max(start);
                     let b = span.end.min(end);
                     if a < b {
-                        let (background, foreground) = if s.active_hit == Some(span.start) {
+                        let (background, foreground) = if *active {
                             (s.match_bg, s.match_fg)
                         } else {
                             (s.match_tint, s.ink)
@@ -215,7 +323,7 @@ extern "C" fn draw(h: *mut uiAreaHandler, _: *mut uiArea, p: *mut uiAreaDrawPara
         } else {
             y += step;
         }
-        start = end + 1;
+        rows.push((top..y, tracked.source(start..end)));
         if y >= h {
             break;
         }

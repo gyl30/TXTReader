@@ -1,0 +1,137 @@
+use super::*;
+use windows::Win32::UI::Controls::{EM_CHARFROMPOS, EM_LINEFROMCHAR, EM_LINEINDEX, EM_LINELENGTH};
+
+pub(super) fn family(s: &Screen) -> &str {
+    if s.font_family.is_empty() {
+        "Microsoft YaHei UI"
+    } else {
+        &s.font_family
+    }
+}
+
+pub(super) fn choose_family(owner: HWND, s: &Screen) -> Option<String> {
+    let mut font = LOGFONTW::default();
+    for (dest, ch) in font
+        .lfFaceName
+        .iter_mut()
+        .take(31)
+        .zip(family(s).encode_utf16())
+    {
+        *dest = ch;
+    }
+    let mut dialog = CHOOSEFONTW {
+        hwndOwner: owner,
+        lStructSize: size_of::<CHOOSEFONTW>() as u32,
+        lpLogFont: &raw mut font,
+        Flags: CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_NOSIZESEL | CF_NOSTYLESEL,
+        ..Default::default()
+    };
+    if !unsafe { ChooseFontW(&raw mut dialog) }.as_bool() {
+        return None;
+    }
+    let n = font.lfFaceName.iter().position(|ch| *ch == 0)?;
+    String::from_utf16(&font.lfFaceName[..n]).ok()
+}
+
+// RichEdit returns UTF-16 positions in visual lines, including soft wraps.
+fn line_at(body: HWND, point: POINT, text: &str) -> Option<std::ops::Range<usize>> {
+    let (start, len) = unsafe {
+        let index = SendMessageW(
+            body,
+            EM_CHARFROMPOS,
+            None,
+            Some(LPARAM(&raw const point as isize)),
+        )
+        .0;
+        let row = SendMessageW(
+            body,
+            EM_LINEFROMCHAR,
+            Some(WPARAM(usize::try_from(index).ok()?)),
+            None,
+        )
+        .0;
+        let start = SendMessageW(
+            body,
+            EM_LINEINDEX,
+            Some(WPARAM(usize::try_from(row).ok()?)),
+            None,
+        )
+        .0;
+        let start = usize::try_from(start).ok()?;
+        let len = SendMessageW(body, EM_LINELENGTH, Some(WPARAM(start)), None).0;
+        (start, usize::try_from(len).ok()?)
+    };
+    let byte = |units| {
+        let mut offset = 0;
+        for (index, ch) in text.char_indices() {
+            if offset == units {
+                return Some(index);
+            }
+            offset += ch.len_utf16();
+        }
+        (offset == units).then_some(text.len())
+    };
+    Some(byte(start)?..byte(start.checked_add(len)?)?)
+}
+
+pub(super) fn popup(owner: HWND, body: HWND, pos: POINT, s: &Screen) -> Result<Option<Action>> {
+    let mut point = pos;
+    unsafe { ScreenToClient(body, &raw mut point) }.ok()?;
+    let line = line_at(body, point, &s.body);
+    let marked = line.as_ref().is_some_and(|range| {
+        txtreader_core::history::bookmark_slot(&s.bookmarks, range.clone()).is_ok()
+    });
+    let mut selection = CHARRANGE::default();
+    let menu = unsafe { CreatePopupMenu()? };
+    let result = (|| unsafe {
+        SendMessageW(
+            body,
+            EM_EXGETSEL,
+            None,
+            Some(LPARAM(&raw mut selection as isize)),
+        );
+        let enabled = |ok| if ok { MF_ENABLED } else { MF_GRAYED };
+        AppendMenuW(
+            menu,
+            enabled(line.is_some()),
+            1,
+            if marked {
+                w!("删除书签")
+            } else {
+                w!("添加书签")
+            },
+        )?;
+        AppendMenuW(menu, MF_STRING, 2, w!("书签列表"))?;
+        AppendMenuW(
+            menu,
+            enabled(selection.cpMin != selection.cpMax),
+            3,
+            w!("复制"),
+        )?;
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            pos.x,
+            pos.y,
+            None,
+            owner,
+            None,
+        );
+        Ok(match command.0 {
+            1 => line.map(|line| ToggleMarkAt {
+                line,
+                revision: s.body_revision,
+            }),
+            2 => Some(Action::Tab(Tab::Marks)),
+            3 => {
+                SendMessageW(body, WM_COPY, None, None);
+                None
+            }
+            _ => None,
+        })
+    })();
+    unsafe {
+        DestroyMenu(menu)?;
+    }
+    result
+}

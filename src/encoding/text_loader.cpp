@@ -7,6 +7,7 @@
 #include <type_traits>
 
 #include <QFile>
+#include <QFileInfo>
 #include <QtEndian>
 #include <boost/locale.hpp>
 #include <iconv.h>
@@ -114,17 +115,45 @@ LoadedText decode_text(const QByteArray& data)
 
 LoadedText load_text_file(const QString& file_path)
 {
+    constexpr qint64 max_bytes = 128 * 1024 * 1024;
+    const QFileInfo info(file_path);
+    if (info.exists() && !info.isFile())
+    {
+        return {{}, {}, QStringLiteral("请选择普通文本文件")};
+    }
     QFile file(file_path);
     if (!file.open(QIODevice::ReadOnly))
     {
         return {{}, {}, file.errorString()};
     }
-    const QByteArray data = file.readAll();
+    const qint64 size = file.size();
+    if (size > max_bytes)
+    {
+        return {{}, {}, QStringLiteral("文件大小超过 128 MiB")};
+    }
+    QByteArray data = file.read(size);
+    if (!file.atEnd() && file.error() == QFileDevice::NoError)
+    {
+        data.append(file.read(max_bytes + 1 - data.size()));
+    }
     if (file.error() != QFileDevice::NoError)
     {
         return {{}, {}, file.errorString()};
     }
-    return decode_text(data);
+    if (data.size() > max_bytes)
+    {
+        return {{}, {}, QStringLiteral("文件大小超过 128 MiB")};
+    }
+    auto loaded = decode_text(data);
+    if (QStringView(loaded.text).trimmed().isEmpty())
+    {
+        return {{}, {}, QStringLiteral("文件没有正文")};
+    }
+    if (loaded.text.contains(QChar::Null))
+    {
+        return {{}, {}, QStringLiteral("请选择普通文本文件")};
+    }
+    return loaded;
 }
 
 }    // namespace encoding

@@ -41,6 +41,13 @@ function setTheme({ theme, theme_name, palette }) {
 }
 function render(screen) {
     const old = state;
+    if (old && old.book_revision !== screen.book_revision) {
+        if (dialog.open) dialog.close("cancel");
+        $("#regex").value = "";
+        query.value = screen.query;
+        window.getSelection().removeAllRanges();
+        showPanel();
+    }
     document.body.classList.toggle("full", screen.fullscreen);
     if (screen.theme !== old?.theme) setTheme(screen);
     if (screen.title !== old?.title) $(".caption strong").textContent = screen.title;
@@ -60,7 +67,9 @@ function render(screen) {
     $("aside").hidden = !screen.sidebar;
     $('[data-op="Dynamic"]').setAttribute("aria-pressed", screen.dynamic);
     $('[data-op="Sidebar"]').setAttribute("aria-pressed", screen.sidebar);
+    if (screen.scroll_y !== old?.scroll_y) article.style.setProperty("--scroll-y", screen.scroll_y + "px");
     if (screen.scrolling !== old?.scrolling) {
+        article.classList.toggle("scrolling", screen.scrolling);
         $("#auto").textContent = screen.scrolling ? "暂停" : "自动滚动";
         for (const button of document.querySelectorAll('[data-op="Speed"]')) button.hidden = !screen.scrolling;
     }
@@ -69,6 +78,12 @@ function render(screen) {
     $("#progress").value = Math.round(screen.progress * 10000);
     for (const prop of ["paper", "ink", "match_bg", "match_fg", "match_tint"]) {
         if (screen[prop] !== old?.[prop]) article.style.setProperty("--" + prop, "#" + screen[prop].toString(16).padStart(6, "0"));
+    }
+    if (screen.body_revision !== old?.body_revision || screen.loaded !== old?.loaded) body.dataset.revision = screen.loaded ? screen.body_revision : "";
+    body.dataset.bookmarks = JSON.stringify(screen.bookmarks);
+    if (screen.font_family !== old?.font_family) {
+        $("#font").value = screen.font_family;
+        body.style.fontFamily = screen.font_family ? CSS.escape(screen.font_family) : "";
     }
     body.style.fontSize = screen.font_size + "px";
     body.style.lineHeight = screen.line_spacing;
@@ -129,7 +144,7 @@ function render(screen) {
     }
     state = screen;
     clearTimeout(timer);
-    if (screen.scrolling || screen.dynamic) timer = setTimeout(() => update("Tick"), 100);
+    if (screen.busy || screen.scrolling || screen.dynamic) timer = setTimeout(() => update("Tick"), screen.scrolling ? 25 : 100);
 }
 for (const [name, op] of [["字号","Font"],["行距","Spacing"],["字距","LetterSpacing"],["行宽","Width"]]) {
     const pair = document.createElement("div");
@@ -160,7 +175,12 @@ function showPanel(panel) {
 }
 $("#options").onclick = () => showPanel($("#settings").hidden ? "settings" : null);
 $("#find").onclick = () => showPanel($("#searchbar").hidden ? "search" : null);
-$("#dismiss").onclick = () => showPanel();
+$("#dismiss").onclick = () => {
+    query.value = "";
+    update("Search", "");
+    showPanel();
+};
+$("#font").onchange = () => update("FontFamily", $("#font").value.trim());
 $("#rule").onclick = () => {
     if (!state?.loaded) return;
     $("#regex").value = state.rule;
@@ -175,22 +195,34 @@ document.onkeydown = event => {
     if (key === "escape" && !state?.clear_pending && (!$("#searchbar").hidden || !$("#settings").hidden)) {
         showPanel(); event.preventDefault(); return;
     }
-    if (event.target === query) return;
+    if (event.target.matches("input:not([type=range])")) return;
+    if (key === "delete" && !event.repeat && !ctrl && !event.altKey && !event.shiftKey &&
+        event.target.matches("#list button.active") && state?.tab === "Marks" && state.sidebar && !state.fullscreen) {
+        event.preventDefault();
+        update("Delete");
+        return;
+    }
     if (key === " " && event.target.closest("button")) return;
     if (event.target.id === "progress" && /^(arrow|home|end|page)/.test(key)) return;
     if (ctrl && key === "o") update("Open");
     else if (ctrl && key === "r") $("#rule").click();
-    else if (key === "/") {
+    else if (!ctrl && key === "'") {
+        update("Key", [key, false, event.shiftKey]);
+        pending.then(() => {
+            if (state?.tab === "Marks" && !state.fullscreen) $("#list button.active")?.focus();
+        });
+    } else if (key === "/") {
         showPanel("search");
     } else if (ctrl ? ["d","u","f","b","p"].includes(key) :
-        ["j","k","g","[","]","n","m","'","delete","escape","f5","f11","pageup","pagedown","home","end","arrowup","arrowdown"," "].includes(key)) {
+        ["j","k","g","[","]","n","m","escape","f5","f11","pageup","pagedown","home","end","arrowup","arrowdown"," "].includes(key)) {
         update("Key",[key.replace(/^arrow/,""),ctrl,event.shiftKey]);
     } else return;
     event.preventDefault();
 };
-article.oncontextmenu = event => {
-    if (!window.getSelection().toString()) { event.preventDefault(); update("Mark"); }
-};
+installReadingMenu(([kind, start, end, revision]) => {
+    if (kind === "marks") update("Marks");
+    else update("MarkAt", [start, end, revision]);
+});
 article.onwheel = event => {
     if (!event.deltaY || event.ctrlKey) return;
     if (event.deltaY > 0 ? article.scrollTop + article.clientHeight >= article.scrollHeight - 1 : article.scrollTop <= 0) {

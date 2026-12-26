@@ -1,10 +1,10 @@
+mod decode;
 mod index;
 pub use index::chapters;
 
 use std::{fs::File, io::Read, path::Path};
 
-use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
-use encoding_rs::{Encoding, GB18030, GBK, UTF_8};
+use encoding_rs::Encoding;
 use thiserror::Error;
 
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
@@ -34,7 +34,7 @@ pub enum BookError {
     #[error("文件大小超过 128 MiB")]
     TooLarge,
     #[error("章节规则无效：{0}")]
-    Rule(#[from] regex::Error),
+    Rule(String),
     #[error("识别到的章节超过 {MAX_CHAPTERS} 个，请缩小规则的匹配范围")]
     TooManyChapters,
 }
@@ -58,13 +58,7 @@ impl Book {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(BookError::TooLarge);
         }
-        let (mut text, encoding) = match encoding {
-            Some(enc) => (
-                enc.decode_with_bom_removal(&bytes).0.into_owned(),
-                enc.name(),
-            ),
-            None => decode(bytes),
-        };
+        let (mut text, encoding) = decode::decode(bytes, encoding);
         if text.trim().is_empty() {
             return Err(BookError::Empty);
         }
@@ -83,41 +77,10 @@ impl Book {
     }
 }
 
-fn decode(bytes: Vec<u8>) -> (String, &'static str) {
-    if bytes.starts_with(&[255, 254, 0, 0]) || bytes.starts_with(&[0, 0, 254, 255]) {
-        let little = bytes[0] == 255;
-        let units = bytes[4..].as_chunks::<4>().0;
-        let text = units
-            .iter()
-            .filter_map(|&unit| {
-                char::from_u32(if little {
-                    u32::from_le_bytes(unit)
-                } else {
-                    u32::from_be_bytes(unit)
-                })
-            })
-            .collect();
-        return (text, if little { "UTF-32LE" } else { "UTF-32BE" });
-    }
-    if let Some((enc, _)) = Encoding::for_bom(&bytes) {
-        return (enc.decode(&bytes).0.into_owned(), enc.name());
-    }
-    let bytes = match String::from_utf8(bytes) {
-        Ok(text) => return (text, UTF_8.name()),
-        Err(error) => error.into_bytes(),
-    };
-    let start = bytes.iter().position(|b| !b.is_ascii()).unwrap_or_default();
-    let end = (start + 1024 * 1024).min(bytes.len());
-    let mut detector = EncodingDetector::new(Iso2022JpDetection::Allow);
-    detector.feed(&bytes[start..end], end == bytes.len());
-    let guess = detector.guess(None, Utf8Detection::Allow);
-    let enc = if guess == GBK { GB18030 } else { guess };
-    (enc.decode(&bytes).0.into_owned(), enc.name())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use encoding_rs::{BIG5, GB18030};
     use tempfile::NamedTempFile;
 
     fn open(bytes: &[u8]) -> Result<Book, BookError> {
@@ -132,6 +95,63 @@ mod tests {
         std::fs::write(file.path(), [0xC4, 0xE3, 0xBA, 0xC3]).unwrap();
         let book = Book::open(file.path(), "", Some(GB18030)).unwrap();
         assert_eq!(book.text, "你好");
+    }
+
+    #[test]
+    fn detects_short_east_asian_text_with_or_without_ascii_prefix() {
+        for (enc, text) in [
+            (encoding_rs::EUC_JP, "こんにちは世界"),
+            (encoding_rs::EUC_KR, "안녕하세요 오늘은 날씨가 참 좋아요."),
+            (GB18030, "你好"),
+            (GB18030, "你好，世界"),
+            (GB18030, "第一章 夜色"),
+            (BIG5, "繁體中文"),
+            (BIG5, "書本"),
+        ] {
+            for prefix in [String::new(), "=".repeat(5000)] {
+                let input = format!("{prefix}{text}");
+                let (bytes, _, errors) = enc.encode(&input);
+                assert!(!errors);
+                assert_eq!(open(&bytes).unwrap().text, input);
+            }
+        }
+    }
+
+    #[test]
+    fn detects_both_orders_of_utf16_without_bom_before_validating_utf8() {
+        for text in [
+            "第一章 阅读\n第二章 书页\n",
+            "第一章 你好",
+            "Chapter 1",
+            "正文\n",
+        ] {
+            for bytes in [
+                text.encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect::<Vec<_>>(),
+                text.encode_utf16()
+                    .flat_map(u16::to_be_bytes)
+                    .collect::<Vec<_>>(),
+            ] {
+                assert_eq!(open(&bytes).unwrap().text, text);
+            }
+        }
+    }
+
+    #[test]
+    fn skips_invalid_code_units_and_preserves_literal_replacement_characters() {
+        for order in [u16::to_le_bytes, u16::to_be_bytes] {
+            let bytes: Vec<_> = [0xfeff, 0x7532, 0xd800, 0x4e59, 0xdc00, 0xfffd]
+                .into_iter()
+                .flat_map(order)
+                .chain([0])
+                .collect();
+            assert_eq!(open(&bytes).unwrap().text, "甲乙�");
+        }
+        let sentence = "夜色漸深，山間的風吹過竹林，他握緊了手中的長劍。\n".repeat(30);
+        let (bytes, _, _) = GB18030.encode(&sentence);
+        let damaged = [bytes.as_ref(), &[0xff], bytes.as_ref(), &[0xd2]].concat();
+        assert_eq!(open(&damaged).unwrap().text, sentence.repeat(2));
     }
 
     #[test]
@@ -166,9 +186,70 @@ mod tests {
     #[test]
     fn rejects_empty_binary_and_bad_rules() {
         assert!(matches!(open(b""), Err(BookError::Empty)));
+        assert!(matches!(open(b" \t\n "), Err(BookError::Empty)));
         assert!(matches!(open(b"\0\0raw"), Err(BookError::Binary)));
+        assert!(matches!(open(b"abc\0def\0"), Err(BookError::Binary)));
+        assert!(matches!(
+            open("开头\0正文\n".as_bytes()),
+            Err(BookError::Binary)
+        ));
         assert!(matches!(chapters("abc", "("), Err(BookError::Rule(_))));
         assert_eq!(chapters("短篇", "").unwrap()[0].offset, 0);
+    }
+
+    #[test]
+    fn custom_rules_find_all_matches_across_lines_at_utf8_boundaries() {
+        let text = "前言🌊 卷1 正文 卷2 正文";
+        let found = chapters(text, r"卷[0-9]+").unwrap();
+        assert_eq!(found.len(), 3);
+        assert_eq!(found[0].title, "[前言]");
+        for (chapter, title) in found[1..].iter().zip(["卷1", "卷2"]) {
+            assert_eq!(chapter.title, title);
+            assert_eq!(chapter.offset, text.find(title).unwrap());
+        }
+        let text = "卷一\n开端\n正文\n卷二\n结尾\n后记";
+        assert_eq!(titles(text, r"^卷.\n.+$"), ["卷一\n开端", "卷二\n结尾"]);
+        assert_eq!(titles(text, r"(?<=卷).(?=\n)"), ["[前言]", "一", "二"]);
+        assert_eq!(
+            titles("卷一 开篇\n卷二 尾声\n", r"^卷.(?= )"),
+            ["卷一", "卷二"]
+        );
+        assert_eq!(titles(text, r"(?=卷)"), ["[全文]"]);
+    }
+
+    #[test]
+    fn rejects_excessive_backtracking_without_returning_partial_results() {
+        let text = format!("卷一\n{}", "x".repeat(32));
+        assert!(matches!(
+            chapters(&text, r"^卷.|^((x|xx)+)\1y$"),
+            Err(BookError::Rule(_))
+        ));
+    }
+
+    #[test]
+    fn nearby_duplicates_use_title_tokens_and_utf16_distance() {
+        let text = "卷 一\n卷   一\n第一章 风\n第一章 雪\n第二章 云";
+        assert_eq!(titles(text, r"^.+$"), ["卷 一", "第一章 风", "第二章 云"]);
+        for (distance, expected) in [(49, 1), (50, 2)] {
+            let text = format!("卷一{}{}卷一", "🌊".repeat(23), " ".repeat(distance - 48));
+            assert_eq!(titles(&text, "卷一").len(), expected);
+        }
+    }
+
+    #[test]
+    fn recovers_longest_sequence_in_each_numbered_gap() {
+        let text = "第1章 甲\n见第7章\n见第1章。正文第2章 乙\n正文第3章 丙\n第8章 丁\n见第19章\n正文第9章 戊\n正文第10章 己\n";
+        assert_eq!(
+            titles(text, ""),
+            [
+                "第1章 甲",
+                "第2章 乙",
+                "第3章 丙",
+                "第8章 丁",
+                "第9章 戊",
+                "第10章 己"
+            ]
+        );
     }
 
     fn titles(text: &str, rule: &str) -> Vec<String> {

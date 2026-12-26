@@ -1,4 +1,4 @@
-use super::{FIRST_ACTION, OPEN, RULE};
+use super::{FIRST_ACTION, FONT_FAMILY, OPEN, RESET_FONT, RULE};
 use txtreader_core::{Action, Action::*, Screen, Tab};
 use windows::{
     Win32::UI::WindowsAndMessaging::*,
@@ -94,6 +94,10 @@ pub(super) fn update(bar: HMENU, s: &Screen) -> Result<()> {
                 };
                 let flag = if enabled { MF_ENABLED } else { MF_GRAYED };
                 AppendMenuW(menu, MF_STRING | flag, item_id, &HSTRING::from(label))?;
+            }
+            if title == "排版" {
+                AppendMenuW(menu, MF_STRING, FONT_FAMILY, w!("选择字体…"))?;
+                AppendMenuW(menu, MF_STRING, RESET_FONT, w!("恢复默认字体"))?;
             }
             if title == "排版" && s.loaded {
                 AppendMenuW(menu, MF_STRING, RULE, w!("章节规则   Ctrl+R"))?;

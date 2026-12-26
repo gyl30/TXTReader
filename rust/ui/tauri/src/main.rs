@@ -1,5 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[cfg(all(feature = "tray", target_os = "linux"))]
+mod tray;
+
 use std::sync::Mutex;
 use tauri::{DragDropEvent, Manager, State, WebviewWindow, WindowEvent};
 use txtreader_core::theme::{Palette, Theme};
@@ -26,6 +29,8 @@ enum Request {
     Search(String),
     NextMatch(bool),
     Mark,
+    MarkAt(usize, usize, u64),
+    FontFamily(String),
     Delete,
     Rule(String),
     Font(i32),
@@ -62,6 +67,11 @@ impl Request {
             Self::Search(s) => Action::Search(s),
             Self::NextMatch(back) => Action::NextMatch(back),
             Self::Mark => Action::ToggleMark,
+            Self::MarkAt(start, end, revision) => Action::ToggleMarkAt {
+                line: start..end,
+                revision,
+            },
+            Self::FontFamily(name) => Action::FontFamily(name),
             Self::Delete => Action::DeleteMark,
             Self::Rule(s) => Action::Rule(s),
             Self::Font(n) => Action::Font(n.signum()),
@@ -101,6 +111,8 @@ struct View {
 #[tauri::command]
 fn app_icon(window: tauri::Window, theme: Theme) -> String {
     let _ = window.set_icon(tauri::image::Image::new(theme.app_icon(), 32, 32));
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    tray::update_theme(&window, theme);
     theme.app_icon_svg()
 }
 
@@ -178,14 +190,26 @@ fn update(
 }
 
 fn main() {
-    tauri::Builder::default()
-        .manage(Mutex::new(Desktop::new()))
+    let builder = tauri::Builder::default().manage(Mutex::new(Desktop::new()));
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    let builder = builder.setup(|app| {
+        tray::setup(app);
+        Ok(())
+    });
+    builder
         .invoke_handler(tauri::generate_handler![update, window_action, app_icon])
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::CloseRequested { .. })
                 && let Ok(mut reader) = window.state::<Reader>().lock()
             {
                 reader.flush();
+            }
+            #[cfg(all(feature = "tray", target_os = "linux"))]
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && tray::available(window.app_handle())
+                && window.hide().is_ok()
+            {
+                api.prevent_close();
             }
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event
                 && let Some(path) = paths.first()

@@ -1,6 +1,6 @@
 //! Linux 下 libui 的原生控件是 GTK 3 控件。使用它已链接的样式接口，
 //! 其它平台仍保留系统控件，并由跨平台的阅读画布显示主题颜色。
-use libui::controls::{Area, Button, Combobox, Label, SearchEntry};
+use libui::controls::{Area, Button, Combobox, Entry, FontButton, Label, SearchEntry};
 use std::ffi::{CString, c_char, c_void};
 use txtreader_core::theme::Theme;
 
@@ -109,11 +109,17 @@ impl Drop for Style {
 
 unsafe extern "C" {
     fn gtk_widget_grab_focus(widget: Handle);
+    fn gtk_font_chooser_set_font(widget: Handle, name: *const c_char);
+    fn gtk_widget_is_visible(widget: Handle) -> i32;
+    fn gtk_widget_is_sensitive(widget: Handle) -> i32;
+    fn gdk_event_get_keyval(event: Handle, key: *mut u32) -> i32;
+    fn gdk_event_get_state(event: Handle, state: *mut u32) -> i32;
+    fn gtk_editable_select_region(editable: Handle, start: i32, end: i32);
     fn gtk_button_clicked(button: Handle);
     fn g_signal_connect_object(
         object: Handle,
         signal: *const c_char,
-        callback: unsafe extern "C" fn(Handle, Handle),
+        callback: unsafe extern "C" fn(Handle, Handle, Handle) -> i32,
         target: Handle,
         flags: i32,
     ) -> std::ffi::c_ulong;
@@ -164,9 +170,35 @@ pub fn tooltip(list: &Combobox, title: Option<&String>) {
     }
 }
 
+pub fn selected_font(button: &FontButton, family: &str, size: f32) {
+    let family = if family.is_empty() { "Sans" } else { family };
+    if let Ok(name) = CString::new(format!("{family} {}", size * 0.75)) {
+        // SAFETY: GtkFontButton implements GtkFontChooser and copies the name.
+        unsafe {
+            gtk_font_chooser_set_font(
+                libui_ffi::uiControlHandle(button.ptr().cast()) as Handle,
+                name.as_ptr(),
+            );
+        }
+    }
+}
+
+pub fn focus_rule(input: &Entry) {
+    // SAFETY: the rule field is a visible GtkEntry owned by this window.
+    unsafe {
+        let entry = libui_ffi::uiControlHandle(input.ptr().cast()) as Handle;
+        gtk_widget_grab_focus(entry);
+        gtk_editable_select_region(entry, 0, -1);
+    }
+}
+
 pub fn focus(input: &SearchEntry) {
     // SAFETY: 在 libui 主线程操作已显示的搜索框。
-    unsafe { gtk_widget_grab_focus(libui_ffi::uiControlHandle(input.ptr().cast()) as Handle) }
+    unsafe {
+        let entry = libui_ffi::uiControlHandle(input.ptr().cast()) as Handle;
+        gtk_widget_grab_focus(entry);
+        gtk_editable_select_region(entry, 0, -1);
+    }
 }
 
 pub fn read_focus(area: &Area) {
@@ -174,20 +206,74 @@ pub fn read_focus(area: &Area) {
     unsafe { gtk_widget_grab_focus(libui_ffi::uiControlHandle(area.ptr().cast()) as Handle) }
 }
 
-pub fn search_actions(input: &SearchEntry, search: &Button, close: &Button) {
-    // SAFETY: 两个信号都无额外参数。G_CONNECT_SWAPPED 将目标按钮放在首位，
-    // g_signal_connect_object 在按钮销毁时自动断开连接。
-    unsafe extern "C" fn click(button: Handle, _input: Handle) {
-        unsafe {
-            gtk_button_clicked(button);
-        }
-    }
+// GTK connects each shortcut to the corresponding control and disconnects
+// automatically when either widget is destroyed. The key signal arrives
+// before GtkSearchEntry's default Escape handler would clear the text.
+unsafe extern "C" fn shortcut<const KEY: u32>(
+    widget: Handle,
+    event: Handle,
+    button: Handle,
+) -> i32 {
+    let mut key = 0;
+    let mut modifiers = 0;
+    // SAFETY: GTK supplies the focused widget, its key event and the live
+    // connected button, all valid for the duration of key-press-event.
     unsafe {
-        const G_CONNECT_SWAPPED: i32 = 2;
-        let input = libui_ffi::uiControlHandle(input.ptr().cast()) as Handle;
-        for (signal, b) in [(c"activate", search), (c"stop-search", close)] {
-            let target = libui_ffi::uiControlHandle(b.ptr().cast()) as Handle;
-            g_signal_connect_object(input, signal.as_ptr(), click, target, G_CONNECT_SWAPPED);
+        if gdk_event_get_keyval(event, &mut key) != 0
+            && (key == KEY || (KEY == 0xff0d && key == 0xff8d))
+            && gdk_event_get_state(event, &mut modifiers) != 0
+            && modifiers & (1 | 4 | 8) == if KEY == 0x70 { 4 } else { 0 }
+            && gtk_widget_is_visible(widget) != 0
+            && gtk_widget_is_visible(button) != 0
+            && gtk_widget_is_sensitive(button) != 0
+        {
+            gtk_button_clicked(button);
+            return 1;
         }
     }
+    0
+}
+
+fn bind_key<const KEY: u32>(widget: Handle, button: &Button) {
+    // SAFETY: shortcut uses GTK's key-press-event signature. Both objects
+    // are live native widgets belonging to this window.
+    unsafe {
+        g_signal_connect_object(
+            widget,
+            c"key-press-event".as_ptr(),
+            shortcut::<KEY>,
+            libui_ffi::uiControlHandle(button.ptr().cast()) as Handle,
+            0,
+        );
+    }
+}
+
+pub fn rule_actions(input: &Entry, apply: &Button, cancel: &Button) {
+    // SAFETY: libui's Unix backend exposes a GtkEntry here.
+    let entry = unsafe { libui_ffi::uiControlHandle(input.ptr().cast()) as Handle };
+    bind_key::<0xff0d>(entry, apply);
+    bind_key::<0xff1b>(entry, cancel);
+}
+
+pub fn search_actions(input: &SearchEntry, search: &Button, toggle: &Button) {
+    // SAFETY: libui's Unix backend exposes a GtkSearchEntry here.
+    let entry = unsafe { libui_ffi::uiControlHandle(input.ptr().cast()) as Handle };
+    bind_key::<0xff0d>(entry, search);
+    bind_key::<0xff1b>(entry, toggle);
+}
+
+pub fn focus_list(list: &Combobox) {
+    // SAFETY: called on the UI thread after showing the list.
+    unsafe {
+        gtk_widget_grab_focus(libui_ffi::uiControlHandle(list.ptr().cast()) as Handle);
+    }
+}
+
+pub fn list_shortcuts(list: &Combobox, delete: &Button, fullscreen: &Button, find: &Button) {
+    // SAFETY: libui's Unix backend exposes a GtkComboBoxText here.
+    let widget = unsafe { libui_ffi::uiControlHandle(list.ptr().cast()) as Handle };
+    bind_key::<0xffff>(widget, delete);
+    bind_key::<0x70>(widget, fullscreen);
+    bind_key::<0xffc8>(widget, fullscreen);
+    bind_key::<0x2f>(widget, find);
 }

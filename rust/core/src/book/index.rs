@@ -7,13 +7,17 @@ static HEADING: LazyLock<Regex> = LazyLock::new(|| {
     let prefix = r"(?:.{0,30}?[ \t　卷部集篇】》\])）:：·.、])?";
     let special = r"(?:序章|楔子|引子|尾声|终章|后记|番外篇?[0-9０-９一二三四五六七八九十]{0,3})(?:[ \t　:：].{0,30})?$";
     Regex::new(&format!(
-        r"^(?:{prefix}第({NUMBER})章|\s*(?:第{NUMBER}回(?:[ \t　:：]|$)|{special}))"
+        r"^(?:{prefix}第({NUMBER})章|[ \t　]*(?:第{NUMBER}回(?:[ \t　:：]|$)|{special}))"
     ))
     .expect("内置章节规则有效")
 });
 
+static CHAPTER_NO: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"第({NUMBER})章")).expect("内置章节编号规则有效"));
+
 static GLUED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"第({NUMBER})章(.{{0,30}})$")).expect("内置连写规则有效")
+    let suffix = r"(?:[^。，、；？！…”’》）](?:.{0,28}[^。，、；])?)?";
+    Regex::new(&format!(r"第({NUMBER})章{suffix}$")).expect("内置连写规则有效")
 });
 
 struct Heading<'a> {
@@ -23,57 +27,11 @@ struct Heading<'a> {
 }
 
 pub fn chapters(text: &str, rule: &str) -> Result<Vec<Chapter>, BookError> {
-    let custom = (!rule.is_empty()).then(|| Regex::new(rule)).transpose()?;
-    let mut headings = Vec::new();
-    let mut glued = Vec::new();
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        let body = line.trim_end_matches('\n');
-        if let Some(rule) = &custom {
-            if let Some(m) = rule.find(body).filter(|m| !m.as_str().trim().is_empty()) {
-                headings.push(Heading {
-                    offset: offset + m.start(),
-                    title: m.as_str().trim(),
-                    number: None,
-                });
-            }
-        } else if let Some(caps) = HEADING.captures(body) {
-            let number = caps.get(1).and_then(|m| parse_number(m.as_str()));
-            let title = body.trim();
-            let repeated = headings.last().is_some_and(|prev| {
-                (prev.title == title || (number.is_some() && prev.number == number))
-                    && text[prev.offset..offset].chars().nth(49).is_none()
-            });
-            if !repeated {
-                headings.push(Heading {
-                    offset,
-                    title,
-                    number,
-                });
-            }
-        } else if let Some(caps) = GLUED.captures(body)
-            && !caps[2].starts_with([
-                '。', '，', '、', '；', '？', '！', '…', '”', '’', '》', '）',
-            ])
-            && !caps[2].trim_end().ends_with(['。', '，', '、', '；'])
-            && let Some(number) = parse_number(&caps[1])
-        {
-            let m = caps.get(0).expect("已匹配连写标题");
-            glued.push(Heading {
-                offset: offset + m.start(),
-                title: m.as_str().trim(),
-                number: Some(number),
-            });
-        }
-        offset += line.len();
-        if headings.len() + glued.len() > MAX_CHAPTERS {
-            return Err(BookError::TooManyChapters);
-        }
-    }
-    if custom.is_none() {
-        merge_short(text, &mut headings);
-        fill_gaps(&mut headings, glued);
-    }
+    let mut headings = if rule.is_empty() {
+        automatic_headings(text)?
+    } else {
+        custom_headings(text, rule)?
+    };
     match headings.first_mut() {
         None => headings.push(Heading {
             offset: 0,
@@ -97,6 +55,113 @@ pub fn chapters(text: &str, rule: &str) -> Result<Vec<Chapter>, BookError> {
             title: h.title.chars().take(160).collect(),
         })
         .collect())
+}
+
+// Qt 的近邻去重距离按 UTF-16 单元计，但存入索引的始终是 UTF-8 字节偏移。
+fn repeats_previous(
+    text: &str,
+    previous: Option<&Heading<'_>>,
+    offset: usize,
+    title: &str,
+) -> bool {
+    let Some(previous) = previous else {
+        return false;
+    };
+    if text[previous.offset..offset]
+        .encode_utf16()
+        .nth(49)
+        .is_some()
+    {
+        return false;
+    }
+    match (CHAPTER_NO.find(previous.title), CHAPTER_NO.find(title)) {
+        (Some(a), Some(b)) => a.as_str() == b.as_str(),
+        (None, None) => previous
+            .title
+            .split_whitespace()
+            .eq(title.split_whitespace()),
+        _ => false,
+    }
+}
+
+fn custom_headings<'a>(text: &'a str, rule: &str) -> Result<Vec<Heading<'a>>, BookError> {
+    let mut headings = Vec::new();
+    let mut matches = 0;
+    let mut append = |offset, matched: &'a str| {
+        let title = matched.trim();
+        if !title.is_empty() {
+            matches += 1;
+            if matches > MAX_CHAPTERS {
+                return Err(BookError::TooManyChapters);
+            }
+            if !repeats_previous(text, headings.last(), offset, title) {
+                headings.push(Heading {
+                    offset,
+                    title,
+                    number: None,
+                });
+            }
+        }
+        Ok(())
+    };
+
+    match regex::RegexBuilder::new(rule).multi_line(true).build() {
+        Ok(re) => {
+            for m in re.find_iter(text) {
+                append(m.start(), m.as_str())?;
+            }
+        }
+        Err(regex::Error::Syntax(_)) => {
+            let re = fancy_regex::RegexBuilder::new(rule)
+                .multi_line(true)
+                .backtrack_limit(1_000_000)
+                .delegate_size_limit(10 * 1024 * 1024)
+                .build()
+                .map_err(|e| BookError::Rule(e.to_string()))?;
+            for m in re.find_iter(text) {
+                let m = m.map_err(|e| BookError::Rule(e.to_string()))?;
+                append(m.start(), m.as_str())?;
+            }
+        }
+        Err(e) => return Err(BookError::Rule(e.to_string())),
+    }
+    Ok(headings)
+}
+
+fn automatic_headings(text: &str) -> Result<Vec<Heading<'_>>, BookError> {
+    let mut headings = Vec::new();
+    let mut glued = Vec::new();
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches('\n');
+        if HEADING.is_match(body) {
+            let title = body.trim();
+            if !repeats_previous(text, headings.last(), offset, title) {
+                let number = CHAPTER_NO.captures(title).and_then(|c| parse_number(&c[1]));
+                headings.push(Heading {
+                    offset,
+                    title,
+                    number,
+                });
+            }
+        } else if let Some(caps) = GLUED.captures(body)
+            && let Some(number) = parse_number(&caps[1])
+        {
+            let m = caps.get(0).expect("已匹配连写标题");
+            glued.push(Heading {
+                offset: offset + m.start(),
+                title: m.as_str().trim(),
+                number: Some(number),
+            });
+        }
+        offset += line.len();
+        if headings.len() + glued.len() > MAX_CHAPTERS {
+            return Err(BookError::TooManyChapters);
+        }
+    }
+    merge_short(text, &mut headings);
+    fill_gaps(&mut headings, glued);
+    Ok(headings)
 }
 
 fn parse_number(s: &str) -> Option<u32> {
@@ -171,7 +236,10 @@ fn merge_short(text: &str, headings: &mut Vec<Heading<'_>>) {
         .map(|(i, h)| {
             let end = headings.get(i + 1).map_or(text.len(), |next| next.offset);
             text[h.offset..end].split_once('\n').map_or(0, |(_, body)| {
-                body.chars().filter(|c| !c.is_whitespace()).count()
+                body.chars()
+                    .filter(|c| !c.is_whitespace())
+                    .map(char::len_utf16)
+                    .sum::<usize>()
             })
         })
         .collect();
@@ -202,30 +270,41 @@ fn merge_short(text: &str, headings: &mut Vec<Heading<'_>>) {
     *headings = result;
 }
 
-fn fill_gaps<'a>(headings: &mut Vec<Heading<'a>>, mut glued: Vec<Heading<'a>>) {
+fn fill_gaps<'a>(headings: &mut Vec<Heading<'a>>, glued: Vec<Heading<'a>>) {
     if glued.is_empty() {
         return;
     }
-    let mut anchors = headings
-        .iter()
-        .filter_map(|h| Some((h.offset, h.number?)))
-        .peekable();
+    let mut remaining = glued.into_iter().peekable();
+    let mut recovered = Vec::new();
     let mut lower = 0;
-    glued.retain(|heading| {
-        while let Some((_, number)) = anchors.next_if(|&(offset, _)| offset < heading.offset) {
-            lower = number;
+    let anchors = headings.iter().filter_map(|h| Some((h.offset, h.number?)));
+    for (end, next) in anchors.chain([(usize::MAX, 0)]) {
+        let bounded = next > lower;
+        let mut candidates = Vec::new();
+        while let Some(h) = remaining.next_if(|h| h.offset < end) {
+            if h.number
+                .is_some_and(|n| n > lower && (!bounded || n < next))
+            {
+                candidates.push(h);
+            }
         }
-        let Some(n) = heading.number else {
-            return false;
-        };
-        let upper = anchors.peek().map(|&(_, n)| n).filter(|&n| n > lower);
-        if n > lower && n <= upper.map_or(lower + 20, |n| n - 1) {
-            lower = n;
-            true
-        } else {
-            false
+        let selected = numbered_sequence(&candidates);
+        let mut last = lower;
+        for (heading, keep) in candidates.into_iter().zip(selected) {
+            if keep {
+                let n = heading.number.expect("候选章节均有编号");
+                if !bounded && n - last > 20 {
+                    break;
+                }
+                recovered.push(heading);
+                last = n;
+            }
         }
-    });
-    headings.extend(glued);
+        lower = next;
+        if remaining.peek().is_none() {
+            break;
+        }
+    }
+    headings.extend(recovered);
     headings.sort_unstable_by_key(|h| h.offset);
 }

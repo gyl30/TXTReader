@@ -1,5 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[cfg(all(feature = "tray", target_os = "linux"))]
+mod tray;
+
 mod frame;
 
 use dioxus::{
@@ -65,6 +68,13 @@ fn SidebarEntries(
             for (i,item) in items.iter().enumerate() {
                 button {title:"{item}",tabindex:if i==selected.unwrap_or(0) {0}else{-1}, class:if Some(i)==selected {"active"}else{""},
                     aria_current:if Some(i)==selected {"true"}else{"false"},
+                    onkeydown:move |e| {
+                        if e.key()==Key::Delete && !e.is_auto_repeating() && e.modifiers().is_empty() && !e.is_composing()
+                            && selected==Some(i) && doc.peek().sidebar_visible() && doc.peek().tab()==Tab::Marks {
+                            e.prevent_default(); e.stop_propagation();
+                            doc.write().dispatch(Action::DeleteMark);
+                        }
+                    },
                     onclick:move |_|doc.write().dispatch(Action::Item(i)),"{item}" }
             }
         }
@@ -87,10 +97,37 @@ fn reader() -> Element {
     use_effect(|| {
         let _ = document::eval(include_str!("../../tauri/web/sidebar.js"));
     });
+    use_effect(move || {
+        let mut menu = document::eval(concat!(
+            include_str!("../../tauri/web/reading-menu.js"),
+            "\ninstallReadingMenu(command => dioxus.send(command)); await dioxus.recv();"
+        ));
+        spawn(async move {
+            while let Ok((kind, start, end, revision)) =
+                menu.recv::<(String, usize, usize, u64)>().await
+            {
+                doc.write().dispatch(if kind == "marks" {
+                    Action::Tab(Tab::Marks)
+                } else {
+                    Action::ToggleMarkAt {
+                        line: start..end,
+                        revision,
+                    }
+                });
+            }
+        });
+    });
     let s = doc.read().screen();
     let mut query = use_signal(String::new);
     let mut panel = use_signal(|| Panel::Reading);
     let mut editing = use_signal(|| None::<String>);
+    use_effect(use_reactive((&s.book_revision,), move |_| {
+        editing.set(None);
+        panel.set(Panel::Reading);
+        query.set(String::new());
+        let _ = document::eval("window.getSelection().removeAllRanges()");
+        focus_paper();
+    }));
     let mut toggle = move |next| {
         if panel() == next {
             panel.set(Panel::Reading);
@@ -107,7 +144,10 @@ fn reader() -> Element {
     };
     use_effect(use_reactive((&s.query,), move |(q,)| query.set(q)));
     let fullscreen = s.fullscreen;
+    use_effect(use_reactive((&fullscreen,), move |_| focus_paper()));
     let theme = s.theme;
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    tray::use_tray(doc, theme);
     let theme_name = theme.name();
     let title = s.title.clone();
     use_effect(use_reactive((&fullscreen, &title), move |(full, title)| {
@@ -119,13 +159,19 @@ fn reader() -> Element {
             desktop::window().set_window_icon(Some(icon));
         }
     }));
-    let active = s.dynamic || s.scrolling;
-    use_resource(use_reactive((&active,), move |(active,)| async move {
-        if !active {
+    let interval = if s.scrolling {
+        Some(25)
+    } else if s.busy || s.dynamic {
+        Some(100)
+    } else {
+        None
+    };
+    use_resource(use_reactive((&interval,), move |(interval,)| async move {
+        let Some(ms) = interval else {
             return;
-        }
+        };
         loop {
-            futures_timer::Delay::new(Duration::from_millis(100)).await;
+            futures_timer::Delay::new(Duration::from_millis(ms)).await;
             doc.write().dispatch(Action::Tick);
         }
     }));
@@ -151,6 +197,11 @@ fn reader() -> Element {
             if loaded {
                 editing.set(Some(start_rule()));
             }
+        } else if !ctrl && key == "'" {
+            doc.write().key("'", false, false);
+            let _ = document::eval(
+                "requestAnimationFrame(()=>document.querySelector('#list button.active')?.focus())",
+            );
         } else if key == "/" {
             show_find();
         } else if key == "escape" && !clear_pending && panel() != Panel::Reading {
@@ -169,7 +220,7 @@ fn reader() -> Element {
     };
     let style = format!(
         "color:#{:06x};background:#{:06x};font-size:{}px;line-height:{};letter-spacing:{}px;\
-        --match_bg:#{:06x};--match_fg:#{:06x};--match_tint:#{:06x}",
+        --match_bg:#{:06x};--match_fg:#{:06x};--match_tint:#{:06x};--scroll-y:{}px",
         s.ink,
         s.paper,
         s.font_size,
@@ -177,7 +228,8 @@ fn reader() -> Element {
         s.letter_spacing,
         s.match_bg,
         s.match_fg,
-        s.match_tint
+        s.match_tint,
+        s.scroll_y
     );
     let mark_label = s.mark_label();
     let clear_label = s.clear_label();
@@ -234,7 +286,11 @@ fn reader() -> Element {
                     for cmd in MATCHES {
                         button {r#type:"button",title:"{cmd.shortcut}",disabled:!s.enabled(&cmd.action),onclick:move |_|send(cmd.action.clone()),"{cmd.label}"}
                     }
-                    button {r#type:"button", title:"收起查找 Esc",onclick:move |_|toggle(Panel::Find),"关闭"}
+                    button {r#type:"button", title:"关闭查找并清空结果",onclick:move |_|{
+                        query.set(String::new());
+                        send(Action::Search(String::new()));
+                        toggle(Panel::Find);
+                    },"关闭"}
                 }
             }
             if !fullscreen && editing().is_none() && panel()==Panel::Settings {
@@ -247,6 +303,10 @@ fn reader() -> Element {
                             }
                         }
                     }
+                    label {"字体 " input {placeholder:"系统默认",maxlength:128,size:14,value:"{s.font_family}",
+                        onkeydown:move |e|{if e.key()!=Key::Escape {e.stop_propagation();}},
+                        onchange:move |e|send(Action::FontFamily(e.value().trim().to_owned()))
+                    }}
                     button {disabled:s.dynamic,onclick:move |_|send(Action::Background),"纸色"}
                     button {aria_pressed:s.dynamic,class:if s.dynamic {"active"}else{""},onclick:move |_|send(Action::Dynamic),"动态背景"}
                     button {disabled:!s.loaded,title:"章节规则 Ctrl+R",onclick:move |_|editing.set(Some(start_rule())),"章节规则"}
@@ -290,18 +350,21 @@ fn reader() -> Element {
                     }
                 }
                 article {
-                    id:"paper",tabindex:0,style:"{style}",aria_label:"正文",
+                    id:"paper",tabindex:0,style:"{style}",aria_label:"正文",class:if s.scrolling {"scrolling"}else{""},
                     onmounted:move |_|focus_paper(),
                     onkeydown:move |e|if e.key().to_string()==" "{e.prevent_default();send(Action::Page(1));},
                     onresize:move |e| {
                         if let Ok(sz)=e.get_content_box_size(){send(Action::Resize{width:sz.width as f32,height:sz.height as f32});}
                     },
-                    oncontextmenu:move |e|{e.prevent_default();send(Action::ToggleMark);},
                     onwheel:move |e|{
                         let dy=e.delta().strip_units().y;
                         if dy!=0. {send(Action::Lines(if dy>0.{3}else{-3}));}
                     },
-                    div {max_width:"{s.width}px", Page {body:s.body,highlights:s.highlights,active:s.active_hit}}
+                    div {id:"body", max_width:"{s.width}px",
+                        "data-revision":if loaded {s.body_revision.to_string()}else{String::new()},
+                        "data-bookmarks":format!("{:?}",s.bookmarks),
+                        font_family:if s.font_family.is_empty() {"inherit".to_string()}else{format!("{:?}", s.font_family)},
+                        Page {body:s.body,highlights:s.highlights,active:s.active_hit}}
                 }
             }
             if !fullscreen {

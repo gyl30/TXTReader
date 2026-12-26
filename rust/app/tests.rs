@@ -63,6 +63,11 @@ fn search_input_does_not_bookmark_and_return_selects_only_first_match() {
     press(&mut app, &ctx, Key::M, "m");
     assert_eq!(app.history.recent[0].bookmarks, [top]);
     press(&mut app, &ctx, Key::Quote, "'");
+    press(&mut app, &ctx, Key::F11, "");
+    press(&mut app, &ctx, Key::Delete, "");
+    assert_eq!(app.history.current().bookmarks, [top]);
+    press(&mut app, &ctx, Key::Quote, "'");
+    assert!(!app.fullscreen);
     press(&mut app, &ctx, Key::Delete, "");
     assert!(app.history.recent[0].bookmarks.is_empty());
 }

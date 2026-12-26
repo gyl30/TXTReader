@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+tray = ["txtreader-core/tray"]
+
 [dependencies]
 txtreader-core.workspace = true
 libui = "0.5"

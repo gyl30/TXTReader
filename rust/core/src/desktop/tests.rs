@@ -5,10 +5,41 @@ use std::path::Path;
 use super::*;
 use crate::Action::*;
 
-fn session(dir: &Path) -> Desktop {
+struct Session(Desktop);
+
+impl std::ops::Deref for Session {
+    type Target = Desktop;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Session {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Session {
+    fn dispatch(&mut self, action: Action) {
+        self.0.dispatch(action);
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        let start = Instant::now();
+        while self.0.busy() {
+            assert!(start.elapsed().as_secs() < 10);
+            std::thread::yield_now();
+            self.0.dispatch(Tick);
+        }
+    }
+}
+
+fn session(dir: &Path) -> Session {
     let (history, store) = Store::load_from(dir).unwrap();
     assert!(store.is_some());
-    Desktop::with_history(history, store, String::new())
+    Session(Desktop::with_history(history, store, String::new()))
 }
 
 fn novel(dir: &Path) -> PathBuf {
@@ -56,9 +87,9 @@ fn navigation_search_bookmark_and_restart() {
     assert_eq!(d.screen().items.len(), 1);
     d.dispatch(Item(0));
     assert!(d.screen().body.starts_with("第2章"));
-    d.key("delete", false, false);
+    d.dispatch(DeleteMark);
     assert!(d.screen().items.is_empty());
-    d.key("delete", false, false);
+    d.dispatch(DeleteMark);
     assert!(d.screen().items.is_empty());
 }
 
@@ -142,7 +173,9 @@ fn failed_open_and_clearing_recent_keep_progress_and_marks() {
     d.dispatch(ClearRecent);
     d.dispatch(Tick);
     d.dispatch(ClearRecent);
-    assert_eq!(d.screen().items.as_slice(), ["另一本.txt"]);
+    assert!(d.screen().items.is_empty());
+    assert!(d.screen().loaded);
+    assert_eq!(d.screen().selected, None);
     d.dispatch(Open(path));
     assert_eq!(old, d.screen().body);
     d.dispatch(Tab(crate::Tab::Marks));
@@ -454,4 +487,228 @@ fn reflow_keeps_the_same_word_and_reopens_at_the_original_anchor() {
             .top_line(&layout)
             .contains(&offset)
     );
+}
+
+#[test]
+fn boundary_chapter_commands_preserve_the_current_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    for (place, step) in [(Home, -1), (Chapter(5), 1)] {
+        d.dispatch(place);
+        d.dispatch(Lines(3));
+        let page = d.screen().body;
+        d.dispatch(Chapter(step));
+        assert_eq!(d.screen().body, page);
+    }
+}
+
+#[test]
+fn hidden_bookmark_delete_is_never_persisted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let path = novel(dir.path());
+    d.dispatch(Open(path.clone()));
+    d.dispatch(ToggleMark);
+    d.dispatch(Tab(crate::Tab::Marks));
+    assert!(!d.key("delete", false, false));
+    assert!(d.screen().marked);
+    for hide in [Fullscreen, ToggleSidebar] {
+        d.dispatch(hide.clone());
+        assert!(!d.screen().enabled(&DeleteMark));
+        d.key("delete", false, false);
+        d.dispatch(DeleteMark);
+        d.dispatch(hide);
+        assert!(d.screen().marked);
+    }
+    drop(d);
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+    assert!(d.screen().marked);
+    d.dispatch(Tab(crate::Tab::Marks));
+    assert!(d.screen().enabled(&DeleteMark));
+    d.dispatch(DeleteMark);
+    assert!(!d.screen().marked);
+}
+
+#[test]
+fn context_bookmark_identifies_the_clicked_row_and_rejects_stale_ranges() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    let s = d.screen();
+    let start = s.body.find('\n').unwrap() + 1;
+    let end = start + s.body[start..].find('\n').unwrap();
+    let toggle = |line| ToggleMarkAt {
+        line,
+        revision: s.body_revision,
+    };
+    for bad in [1..2, 0..end, 0..usize::MAX, 0..0] {
+        d.dispatch(toggle(bad));
+    }
+    assert!(d.screen().bookmarks.is_empty());
+    d.dispatch(toggle(start..end));
+    assert_eq!(d.screen().bookmarks, [start]);
+    assert!(!d.screen().marked);
+    d.dispatch(Lines(1));
+    assert!(d.screen().marked);
+    d.dispatch(toggle(start..end));
+    assert_eq!(d.screen().bookmarks, [0]);
+}
+
+#[test]
+fn clear_current_then_continue_and_reopen_without_resurrecting_recents() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = novel(dir.path());
+    let mut d = session(dir.path());
+    d.dispatch(Open(path.clone()));
+    d.dispatch(Tab(crate::Tab::Recent));
+    assert_eq!(d.screen().clear_count, 1);
+    d.dispatch(ClearRecent);
+    d.dispatch(ClearRecent);
+    d.dispatch(Chapter(2));
+    d.dispatch(ToggleMark);
+    assert!(d.screen().items.is_empty());
+    let page = d.screen().body;
+    drop(d);
+    let mut d = session(dir.path());
+    assert!(d.screen().items.is_empty());
+    d.dispatch(Open(path));
+    assert!(d.screen().marked);
+    assert_eq!(d.screen().body, page);
+}
+
+#[test]
+fn only_missing_recent_entries_are_removed_even_when_still_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = novel(dir.path());
+    let mut d = session(dir.path());
+    d.dispatch(Open(path.clone()));
+    d.dispatch(ToggleMark);
+    d.dispatch(Tab(crate::Tab::Recent));
+    std::fs::write(&path, "").unwrap();
+    d.dispatch(Item(0));
+    assert_eq!(d.screen().items.len(), 1);
+    std::fs::remove_file(&path).unwrap();
+    d.dispatch(Item(0));
+    assert!(d.screen().items.is_empty());
+    assert!(d.screen().loaded && d.screen().marked);
+    d.dispatch(Open(novel(dir.path())));
+    assert!(d.screen().marked);
+}
+
+#[test]
+fn new_books_inherit_only_valid_rules_and_saved_rules_take_precedence() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = novel(dir.path());
+    let mut d = session(dir.path());
+    d.dispatch(Open(first.clone()));
+    d.dispatch(Rule("溪流 [0-9]".into()));
+    d.dispatch(Rule("[".into()));
+    drop(d);
+    let mut d = session(dir.path());
+    let second = dir.path().join("other.txt");
+    std::fs::write(&second, "溪流 7\n文字\n溪流 8").unwrap();
+    d.dispatch(Open(second));
+    assert_eq!(d.screen().rule, "溪流 [0-9]");
+    assert_eq!(d.screen().items.len(), 2);
+    d.dispatch(Rule(String::new()));
+    d.dispatch(Open(first));
+    assert_eq!(d.screen().rule, "溪流 [0-9]");
+}
+
+#[test]
+fn background_work_keeps_only_the_latest_open_and_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let large = dir.path().join("large.txt");
+    std::fs::write(
+        &large,
+        format!("甲乙🌉\n{}唯一结尾", "春江潮水连海平\n".repeat(20_000)),
+    )
+    .unwrap();
+    let first = novel(dir.path());
+    d.0.dispatch(Open(first.clone()));
+    d.0.dispatch(Open(dir.path().join("missing")));
+    d.0.dispatch(Open(large.clone()));
+    assert!(d.screen().busy);
+    d.settle();
+    assert_eq!(d.screen().book_revision, 1);
+    assert_eq!(d.history.recent.len(), 1);
+    assert_eq!(d.history.current().path(), large);
+    d.0.dispatch(Search("春".into()));
+    d.0.dispatch(Search("江".into()));
+    d.0.dispatch(Search("唯一结尾".into()));
+    assert!(d.busy());
+    d.settle();
+    assert_eq!(d.screen().query, "唯一结尾");
+    assert_eq!(d.screen().items.len(), 1);
+    d.0.dispatch(Search("江".into()));
+    d.dispatch(Search(String::new()));
+    assert!(!d.screen().has_matches);
+    d.0.dispatch(Search("潮水".into()));
+    d.dispatch(Open(first));
+    assert_eq!(d.screen().book_revision, 2);
+    assert!(d.screen().query.is_empty());
+    assert_eq!(d.screen().tab, crate::Tab::Chapters);
+}
+
+#[test]
+fn status_uses_utf16_at_the_first_visible_character_even_on_the_last_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.txt");
+    let text = format!("🌉河\n{}", "abcdef\n".repeat(100));
+    std::fs::write(&path, &text).unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+    d.dispatch(Lines(1));
+    let pct = 400. / text.encode_utf16().count() as f64;
+    assert!(d.screen().status.starts_with(&format!("{pct:.2}%")));
+    d.dispatch(End);
+    assert!(!d.screen().status.starts_with("100.00%"));
+}
+
+#[test]
+fn reflowed_bookmarks_delete_the_selected_anchor_not_its_neighbour() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reflow.txt");
+    std::fs::write(&path, "青山绿水风物长宜放眼量\n".repeat(40)).unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+    d.dispatch(Resize {
+        width: 72.,
+        height: 150.,
+    });
+    d.dispatch(ToggleMark);
+    d.dispatch(Lines(1));
+    d.dispatch(ToggleMark);
+    d.dispatch(Resize {
+        width: 500.,
+        height: 150.,
+    });
+    d.dispatch(Tab(crate::Tab::Marks));
+    d.dispatch(Item(1));
+    assert_eq!(d.screen().selected, Some(1));
+    d.dispatch(DeleteMark);
+    assert_eq!(d.history.current().bookmarks, [0]);
+}
+
+#[test]
+fn scrolling_moves_within_a_row_without_invalidating_text_or_losing_the_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    let original = d.screen();
+    d.dispatch(Auto);
+    let growing = d.screen();
+    assert!(growing.body.starts_with(&original.body));
+    assert!(growing.body.len() > original.body.len());
+    d.scroll = Some(Instant::now() - std::time::Duration::from_millis(100));
+    d.dispatch(Tick);
+    let moving = d.screen();
+    assert!(moving.scroll_y >= 3.);
+    assert_eq!(growing.body_revision, moving.body_revision);
+    d.dispatch(Auto);
+    assert_eq!(d.screen().scroll_y, 0.);
+    assert_eq!(original.body, d.screen().body);
 }

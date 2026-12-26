@@ -2,7 +2,7 @@ use super::{Bounds, Control, Reader};
 use txtreader_core::{Action::*, Screen, Tab as Panel, commands};
 
 impl Reader {
-    fn button(
+    pub(super) fn button(
         &mut self,
         state: &Screen,
         area: Bounds,
@@ -13,6 +13,7 @@ impl Reader {
         let enabled = match &control {
             Control::Run(action) => state.enabled(action),
             Control::Rule | Control::Find => state.loaded,
+            Control::Copy => self.canvas.selection.start != self.canvas.selection.end,
             _ => true,
         };
         let Bounds(x, y, w, h) = area;
@@ -137,7 +138,7 @@ impl Reader {
         self.canvas.fill(Bounds(0., 0., width, height), p.window);
         let mut top = 8.;
         let tools = !self.desktop.fullscreen();
-        let searching = self.editor.is_some() || (tools && !self.desktop.query().is_empty());
+        let searching = self.editor.is_some() || (tools && self.searching);
         if tools {
             top += self.theme.caption(width).height + 38.;
             if self.settings {
@@ -177,6 +178,7 @@ impl Reader {
                 std::iter::once(("打开", Browse)).chain(reading).chain([
                     ("搜索", Find),
                     ("排版", Settings),
+                    ("字体", Control::FontFamily),
                     ("章节规则", EditRule),
                 ]),
             );
@@ -209,10 +211,10 @@ impl Reader {
             let label = match &self.editor {
                 Some(editor) => format!(
                     "{}    {}▏",
-                    if editor.rule {
-                        "章节正则"
-                    } else {
-                        "搜索正文"
+                    match editor.field {
+                        super::Field::Rule => "章节正则",
+                        super::Field::Font => "字体（留空默认）",
+                        super::Field::Find => "搜索正文",
                     },
                     editor.input
                 ),
@@ -221,18 +223,21 @@ impl Reader {
             self.canvas
                 .label(Bounds(20., y, input.2 - 16., 32.), &label, p.text);
             let mut x = width - 280.;
-            let rule = self.editor.as_ref().is_some_and(|e| e.rule);
+            let settings = self
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.field != super::Field::Find);
             if self.editor.is_some() {
                 x = self.toolbar(
                     &state,
                     x,
                     y,
-                    [(if rule { "应用规则" } else { "查找" }, Control::Submit)],
+                    [(if settings { "应用" } else { "查找" }, Control::Submit)],
                 );
             } else {
                 self.controls.push((input, Find));
             }
-            if !rule {
+            if !settings {
                 x = self.toolbar(
                     &state,
                     x,
@@ -306,6 +311,7 @@ impl Reader {
         if !state.fullscreen {
             self.frame_border(width, height);
         }
+        self.draw_menu(&state, width, height);
         state
     }
 }

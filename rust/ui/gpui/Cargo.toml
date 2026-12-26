@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version = "1.100"
 publish.workspace = true
 
+[features]
+tray = ["txtreader-core/tray"]
+
 [dependencies]
 txtreader-core.workspace = true
 gpui = "0.3"

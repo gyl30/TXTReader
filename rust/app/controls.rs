@@ -1,5 +1,5 @@
 use super::{App, Tab};
-use crate::reader::Search;
+
 use eframe::egui::{self, Key, Modifiers, ViewportCommand};
 
 impl App {
@@ -10,7 +10,10 @@ impl App {
 
     pub(super) fn search(&mut self) {
         if let Some(reader) = &mut self.reader {
-            reader.search = Search::find(&reader.book.text, &self.input);
+            let Some(search) = self.searches.find(&reader.book, &self.input) else {
+                return;
+            };
+            reader.search = search;
             reader.select_match(0);
             self.tab = if self.input.is_empty() {
                 Tab::Chapters
@@ -67,10 +70,9 @@ impl App {
             return;
         }
         if command(Key::R) {
-            self.rule_edit = Some(self.history.recent[0].rule.clone());
+            self.rule_edit = Some(self.history.current().rule.clone());
             return;
         }
-        let prefs = &self.history.preferences;
         let reader = self.reader.as_mut().unwrap();
         for (key, dir) in [(Key::D, 0.5), (Key::U, -0.5), (Key::F, 1.), (Key::B, -1.)] {
             if command(key) {
@@ -106,15 +108,8 @@ impl App {
             reader.next_match(mods.shift);
             self.reveal = true;
         } else if pressed(Key::Quote) {
-            self.show_bookmarks();
-        } else if pressed(Key::M)
-            || (pressed(Key::Delete)
-                && self.tab == Tab::Marks
-                && prefs.sidebar
-                && self.history.recent[0]
-                    .bookmark_on_line(reader.view.top_line())
-                    .is_some())
-        {
+            self.show_bookmarks(ctx);
+        } else if pressed(Key::M) {
             let line = reader.view.top_line();
             self.toggle_mark(line);
         } else if let Some(key) = [Key::G, Key::OpenBracket, Key::CloseBracket]

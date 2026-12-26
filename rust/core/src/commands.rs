@@ -67,6 +67,12 @@ pub const SPEED: [Command; 2] = [
     Command::new(Scrolling, "加速", "", Action::Speed(1)),
 ];
 
+pub fn chapter_target(current: usize, delta: isize, count: usize) -> Option<usize> {
+    current
+        .checked_add_signed(delta)
+        .filter(|&i| i < count && i != current)
+}
+
 pub fn clear_label(count: usize, pending: bool) -> String {
     let verb = if pending {
         "确认清空"
@@ -96,7 +102,12 @@ impl Screen {
     }
     pub fn enabled(&self, action: &Action) -> bool {
         match action {
-            Action::DeleteMark => self.tab == Tab::Marks && self.selected.is_some(),
+            Action::DeleteMark => {
+                self.sidebar
+                    && !self.fullscreen
+                    && self.tab == Tab::Marks
+                    && self.selected.is_some()
+            }
             Action::ClearRecent => self.tab == Tab::Recent && self.clear_count > 0,
             Action::ListPage(n) if *n < 0 => self.can_prev_group,
             Action::ListPage(_) => self.can_next_group,

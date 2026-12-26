@@ -3589,6 +3589,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fancy-regex"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1996b6de38a7c9efb92dddfc0f5da1a909aa1bee8a91641da1372caa861157b7"
+dependencies = [
+ "bit-set 0.8.0",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7043,6 +7054,21 @@ name = "konst_macro_rules"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a4933f3f57a8e9d9da04db23fb153356ecaf00cbd14aee46279c33dc80925c37"
+
+[[package]]
+name = "ksni"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9099ded0b0743cfa2f5a3ac0794528a51f0f22fb340b74e0c1df2e33202c76e0"
+dependencies = [
+ "crossbeam-queue",
+ "futures-util",
+ "pastey 0.2.4",
+ "rustc-hash 2.1.5",
+ "serde",
+ "tokio",
+ "zbus 6.9.0",
+]
 
 [[package]]
 name = "kuchikiki"
@@ -13080,12 +13106,15 @@ dependencies = [
  "chardetng",
  "directories",
  "encoding_rs",
+ "fancy-regex",
  "fastrand",
+ "ksni",
  "regex",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.24",
+ "unicode-segmentation",
  "unicode-width 0.2.3",
 ]
 
@@ -13165,6 +13194,7 @@ dependencies = [
 name = "txtreader-makepad"
 version = "0.1.0"
 dependencies = [
+ "fontdb 0.23.0",
  "makepad-widgets",
  "rfd 0.18.0",
  "txtreader-core",
@@ -13204,6 +13234,7 @@ dependencies = [
 name = "txtreader-winit"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "cosmic-text 0.15.0",
  "rfd 0.18.0",
  "softbuffer",

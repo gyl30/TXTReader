@@ -77,6 +77,11 @@ article {
     background: var(--paper); color: var(--ink);
 }
 article > div { white-space: pre-wrap; overflow-wrap: anywhere; margin: auto; }
+article.scrolling { overflow: hidden; }
+article.scrolling > #body {
+    transform: translateY(calc(-1 * var(--scroll-y, 0px)));
+    clip-path: inset(var(--scroll-y, 0px) 0 0);
+}
 mark { background: var(--match_tint); color: inherit; }
 mark.current { background: var(--match_bg); color: var(--match_fg); text-decoration: underline; }
 footer { border-top: 1px solid var(--border); }
@@ -138,3 +143,10 @@ dialog { color: var(--text); background: var(--window); border: 1px solid var(--
     ::-webkit-scrollbar { width: 15px; background: linear-gradient(to right, #d2d2d2, #f2f2f2 30%, white); }
     ::-webkit-scrollbar-thumb { border: 1px solid #3f73ba; border-radius: 6px; background: linear-gradient(to right, #7fb0ec, #c9e0fa 35%, #6ba3e8 50%, #a9d2fb); }
 }
+
+.reading-menu {
+    position: fixed; z-index: 3; display: grid; min-width: 136px; padding: 4px;
+    background: var(--base); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; box-shadow: 0 3px 12px #0003;
+}
+.reading-menu button { text-align: left; }

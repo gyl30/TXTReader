@@ -6,9 +6,11 @@ mod filename;
 #[cfg(test)]
 mod fuzz;
 pub mod history;
+pub mod jobs;
 mod layout;
 pub mod search;
 pub mod theme;
+pub mod tracking;
 
 pub use desktop::Desktop;
 pub use filename::display_name;
@@ -16,7 +18,7 @@ pub use layout::{Anchor, block_starts};
 use serde::Serialize;
 use std::{ops::Range, path::PathBuf};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 pub enum Tab {
     #[default]
     Recent,
@@ -42,6 +44,7 @@ pub enum Action {
     Search(String),
     NextMatch(bool),
     ToggleMark,
+    ToggleMarkAt { line: Range<usize>, revision: u64 },
     DeleteMark,
     Rule(String),
     FontFamily(String),
@@ -68,9 +71,13 @@ pub struct Screen {
     pub items: std::sync::Arc<Vec<String>>,
     pub items_revision: u64,
     pub body_revision: u64,
+    pub book_revision: u64,
     pub can_prev_group: bool,
     pub can_next_group: bool,
     pub marked: bool,
+    /// Sorted byte offsets relative to this snapshot's body.
+    pub bookmarks: Vec<usize>,
+    pub busy: bool,
     pub clear_count: usize,
     pub clear_pending: bool,
     pub match_bg: u32,
@@ -90,6 +97,7 @@ pub struct Screen {
     pub theme: theme::Theme,
     pub fullscreen: bool,
     pub scrolling: bool,
+    pub scroll_y: f32,
     pub dynamic: bool,
     pub rule: String,
     pub query: String,
@@ -98,3 +106,6 @@ pub struct Screen {
     pub loaded: bool,
     pub highlights: Vec<Range<usize>>,
 }
+
+#[cfg(all(feature = "tray", target_os = "linux"))]
+pub mod tray;

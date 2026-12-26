@@ -1,5 +1,7 @@
 mod appearance;
 mod menu;
+mod reading;
+mod tray;
 
 use std::{ffi::OsString, mem::size_of, os::windows::ffi::OsStringExt, path::PathBuf};
 use txtreader_core::{Action, Desktop, Screen, Tab};
@@ -31,6 +33,8 @@ const PROGRESS: usize = 6;
 const THEME: usize = 7;
 const DISMISS: usize = 8;
 const STATUS: usize = 9;
+const FONT_FAMILY: usize = 10;
+const RESET_FONT: usize = 11;
 // The SDK defines TBM_GETPOS as WM_USER, which windows-rs does not re-export.
 const TBM_GETPOS: u32 = WM_USER;
 const FIRST_ACTION: usize = 100;
@@ -39,7 +43,17 @@ use Action::*;
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            WM_DESTROY => PostQuitMessage(0),
+            WM_DESTROY => {
+                tray::remove(hwnd);
+                PostQuitMessage(0);
+            }
+            WM_CLOSE if tray::hide(hwnd) => {}
+            tray::CALLBACK => tray::event(hwnd, l.0 as u32),
+            message if tray::restarted(message) => {
+                if !tray::sync(hwnd) && !IsWindowVisible(hwnd).as_bool() {
+                    tray::show(hwnd);
+                }
+            }
             WM_ERASEBKGND | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLOREDIT => {
                 return appearance::panel(hwnd, msg, HDC(w.0 as *mut _));
             }
@@ -155,7 +169,8 @@ fn rich_text(hwnd: HWND, s: &Screen, replace: bool) {
         .Base
         .szFaceName
         .iter_mut()
-        .zip("Microsoft YaHei UI".encode_utf16())
+        .take(31)
+        .zip(reading::family(s).encode_utf16())
     {
         *dest = ch;
     }
@@ -491,8 +506,17 @@ impl Window {
 
     fn render(&mut self, resize: bool) -> Result<()> {
         let mut s = self.reader.screen();
+        let changed_book = self
+            .previous
+            .as_ref()
+            .is_some_and(|p| p.book_revision != s.book_revision);
+        if changed_book {
+            self.dismiss();
+            set_text(self.query, "");
+        }
         self.fullscreen(s.fullscreen)?;
         if resize
+            || changed_book
             || self.previous.as_ref().is_none_or(|p| {
                 p.width != s.width || p.fullscreen != s.fullscreen || p.sidebar != s.sidebar
             })
@@ -504,6 +528,7 @@ impl Window {
             appearance::apply(self.hwnd, s.theme);
             if let Some(icon) = appearance::Icon::install(self.hwnd, s.theme) {
                 self.icon = Some(icon);
+                tray::sync(self.hwnd);
             }
             set_text(self.theme, &format!("主题 · {}", s.theme.name()));
             unsafe {
@@ -600,16 +625,46 @@ impl Window {
                 );
             }
         }
+        if previous.is_some_and(|p| p.scrolling != s.scrolling) {
+            unsafe {
+                SetTimer(Some(self.hwnd), 1, if s.scrolling { 25 } else { 100 }, None);
+            }
+        }
         let replace = previous.is_none_or(|p| p.body_revision != s.body_revision);
         if replace
             || previous.is_some_and(|p| {
                 p.ink != s.ink
+                    || p.font_family != s.font_family
+                    || p.line_spacing != s.line_spacing
+                    || p.letter_spacing != s.letter_spacing
+                    || p.font_size != s.font_size
                     || !s.highlights.is_empty()
                         && (p.match_bg, p.match_fg, p.match_tint)
                             != (s.match_bg, s.match_fg, s.match_tint)
             })
         {
             rich_text(self.body, &s, replace);
+        }
+        // Scroll the RichEdit layout itself so the native selection and
+        // EM_CHARFROMPOS use the same coordinates as the glyphs.
+        if (s.scrolling || previous.is_some_and(|p| p.scrolling))
+            && (replace
+                || previous.is_none_or(|p| {
+                    p.scroll_y.round() != s.scroll_y.round() || p.scrolling != s.scrolling
+                }))
+        {
+            let offset = POINT {
+                x: 0,
+                y: s.scroll_y.round() as i32,
+            };
+            unsafe {
+                SendMessageW(
+                    self.body,
+                    EM_SETSCROLLPOS,
+                    None,
+                    Some(LPARAM(&raw const offset as isize)),
+                );
+            }
         }
         self.previous = Some(s);
         Ok(())
@@ -652,7 +707,19 @@ impl Window {
             }
             RULE => self.focus(Editor::Rule),
             SEARCH => self.focus(Editor::Find),
-            DISMISS => self.dismiss(),
+            DISMISS => {
+                if self.editor == Some(Editor::Find) {
+                    self.reader.dispatch(Search(String::new()));
+                }
+                self.dismiss();
+            }
+            FONT_FAMILY => {
+                let screen = self.reader.screen();
+                if let Some(name) = reading::choose_family(self.hwnd, &screen) {
+                    self.reader.dispatch(FontFamily(name));
+                }
+            }
+            RESET_FONT => self.reader.dispatch(FontFamily(String::new())),
             THEME => self.reader.dispatch(Theme),
             APPLY => {
                 let value = get_text(self.query);
@@ -704,6 +771,13 @@ impl Window {
                 .is_some_and(|s| s.clear_pending || s.fullscreen)
         {
             self.dismiss();
+        } else if vk == VK_DELETE.0 as usize && focus == self.list && !ctrl && !shift {
+            let index = unsafe { SendMessageW(self.list, LB_GETCURSEL, None, None).0 };
+            if self.previous.as_ref().is_some_and(|s| {
+                s.enabled(&DeleteMark) && s.selected == usize::try_from(index).ok()
+            }) {
+                self.reader.dispatch(DeleteMark);
+            }
         } else if focus == self.query {
             if vk != 13 {
                 return false;
@@ -731,7 +805,6 @@ impl Window {
                 0xdd => "]".into(),
                 0xde => "'".into(),
                 0x1b => "escape".into(),
-                0x2e => "delete".into(),
                 0x74 => "f5".into(),
                 0x7a => "f11".into(),
                 0x26 => "up".into(),
@@ -751,20 +824,40 @@ impl Window {
     fn handle(&mut self, msg: &MSG) -> Result<bool> {
         let mut resize = false;
         match msg.message {
+            tray::HIDDEN if msg.hwnd == self.hwnd => {
+                self.reader.flush();
+                return Ok(true);
+            }
             WM_APP if msg.hwnd == self.hwnd => {
                 self.command(msg.wParam.0);
                 resize = matches!(msg.wParam.0, 0 | RULE | SEARCH | APPLY | DISMISS);
             }
+            WM_KEYDOWN
+                if msg.hwnd == self.list
+                    && msg.wParam.0 == VK_DELETE.0 as usize
+                    && (msg.lParam.0 & (1 << 30)) != 0 =>
+            {
+                return Ok(true);
+            }
             WM_KEYDOWN if self.key(msg.wParam.0) => resize = true,
             WM_TIMER if msg.hwnd == self.hwnd && msg.wParam.0 == 1 => {
-                if !self
-                    .previous
-                    .as_ref()
-                    .is_some_and(|s| s.dynamic || s.scrolling)
+                if !self.reader.busy()
+                    && !self
+                        .previous
+                        .as_ref()
+                        .is_some_and(|s| s.dynamic || s.scrolling)
                 {
                     return Ok(true);
                 }
                 self.reader.dispatch(Tick);
+            }
+            WM_RBUTTONUP if msg.hwnd == self.body => {
+                if let Some(s) = &self.previous
+                    && s.loaded
+                    && let Some(action) = reading::popup(self.hwnd, self.body, msg.pt, s)?
+                {
+                    self.reader.dispatch(action);
+                }
             }
             WM_MOUSEWHEEL if msg.hwnd != self.list => {
                 let amount = (msg.wParam.0 >> 16) as i16;
@@ -786,6 +879,17 @@ impl Window {
             _ => return Ok(false),
         }
         self.render(resize)?;
+        if msg.message == WM_KEYDOWN
+            && msg.wParam.0 == 0xde
+            && self
+                .previous
+                .as_ref()
+                .is_some_and(|s| s.enabled(&DeleteMark))
+        {
+            unsafe {
+                let _ = SetFocus(Some(self.list));
+            }
+        }
         Ok(true)
     }
 }

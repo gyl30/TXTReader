@@ -6,7 +6,7 @@ mod page;
 
 use libui::{
     controls::{
-        Area, Button, Combobox, Entry, HorizontalBox as Row, Label,
+        Area, Button, Combobox, Entry, FontButton, HorizontalBox as Row, Label,
         LayoutStrategy::{Compact, Stretchy},
         MultilineEntry, SearchEntry, Slider, VerticalBox,
     },
@@ -19,13 +19,18 @@ use std::{
 use txtreader_core::{Action, Desktop, Screen, Tab, commands};
 
 enum Message {
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    Tray(txtreader_core::tray::Event),
     Act(Action),
     Key(String, bool, bool),
     CopyView,
     Format,
     Open,
-    Find,
+    ToggleFind,
     CloseSearch,
+    Context(Option<std::ops::Range<usize>>, u64),
+    MarkLine,
+    Dismiss,
 }
 
 fn row() -> Row {
@@ -71,6 +76,9 @@ struct Ui {
     tools: VerticalBox,
     formatting: bool,
     find_bar: Row,
+    context: Row,
+    line_mark: Button,
+    target: Option<Action>,
     finding: bool,
     mark: Button,
     auto: Button,
@@ -90,6 +98,8 @@ struct Ui {
     list: Combobox,
     query: SearchEntry,
     rule: Entry,
+    #[cfg(target_os = "linux")]
+    family: FontButton,
     area: Area,
     copy: MultilineEntry,
     copy_view: bool,
@@ -109,10 +119,10 @@ impl Ui {
             .map(|(title, n)| action(&mut bar, tx, title, Action::Chapter(n)));
         let mark = action(&mut bar, tx, "添加书签", Action::ToggleMark);
         bar.append(Label::new(""), Stretchy);
-        button(&mut bar, "查找", tx, || Message::Find);
-        button(&mut bar, "排版", tx, || Message::Format);
+        let _find = button(&mut bar, "查找", tx, || Message::ToggleFind);
+        let _format = button(&mut bar, "排版", tx, || Message::Format);
         let auto = action(&mut bar, tx, "自动滚动", Action::Auto);
-        action(&mut bar, tx, "全屏", Action::Fullscreen);
+        let _fullscreen = action(&mut bar, tx, "全屏", Action::Fullscreen);
         root.append(bar, Compact);
 
         let mut find_bar = row();
@@ -125,7 +135,7 @@ impl Ui {
         let matches = commands::MATCHES.map(|cmd| action(&mut find_bar, tx, cmd.label, cmd.action));
         let _close = button(&mut find_bar, "关闭查找", tx, || Message::CloseSearch);
         #[cfg(target_os = "linux")]
-        gtk_style::search_actions(&query, &_search, &_close);
+        gtk_style::search_actions(&query, &_search, &_find);
         root.append(find_bar.clone(), Compact);
 
         let mut tools = VerticalBox::new();
@@ -134,7 +144,7 @@ impl Ui {
         for cmd in commands::APPEARANCE {
             if matches!(
                 cmd.action,
-                Action::Font(_) | Action::Spacing(_) | Action::Width(_)
+                Action::Font(_) | Action::Spacing(_) | Action::LetterSpacing(_) | Action::Width(_)
             ) {
                 action(&mut layout, tx, cmd.label, cmd.action);
             }
@@ -147,12 +157,20 @@ impl Ui {
         let style = gtk_style::Style::new(&theme);
         let background = action(&mut appearance, tx, "纸色", Action::Background);
         action(&mut appearance, tx, "动态背景", Action::Dynamic);
+        let mut family = FontButton::new();
+        let set_font = tx.clone();
+        family.on_changed(ui, move |b| {
+            let _ = set_font.send(Message::Act(Action::FontFamily(b.font().family)));
+        });
+        appearance.append(family.clone(), Compact);
         let rule = Entry::new();
         appearance.append(rule.clone(), Stretchy);
         let pattern = rule.clone();
-        button(&mut appearance, "应用章节规则", tx, move || {
+        let _apply = button(&mut appearance, "应用章节规则", tx, move || {
             Message::Act(Action::Rule(pattern.value()))
         });
+        #[cfg(target_os = "linux")]
+        gtk_style::rule_actions(&rule, &_apply, &_format);
         tools.append(appearance, Compact);
         root.append(tools.clone(), Compact);
 
@@ -172,8 +190,15 @@ impl Ui {
         let previous = action(&mut navigation, tx, "上组", Action::ListPage(-1));
         let next = action(&mut navigation, tx, "下组", Action::ListPage(1));
         let delete = action(&mut navigation, tx, "删除书签", Action::DeleteMark);
+        #[cfg(target_os = "linux")]
+        gtk_style::list_shortcuts(&list, &delete, &_fullscreen, &_find);
         let clear = action(&mut navigation, tx, "清空最近", Action::ClearRecent);
         root.append(navigation.clone(), Compact);
+        let mut context = row();
+        let line_mark = button(&mut context, "添加书签", tx, || Message::MarkLine);
+        action(&mut context, tx, "书签列表", Action::Tab(Tab::Marks));
+        button(&mut context, "取消", tx, || Message::Dismiss);
+
         root.append(area.clone(), Stretchy);
         let mut copy = MultilineEntry::new();
         copy.set_readonly(true);
@@ -182,6 +207,7 @@ impl Ui {
         let status = Label::new("");
         #[cfg(target_os = "linux")]
         gtk_style::ellipsize(&status, &list);
+        footer.append(context.clone(), Compact);
         footer.append(status.clone(), Stretchy);
         let mut progress = Slider::new(0, 10000);
         let jump = tx.clone();
@@ -199,6 +225,7 @@ impl Ui {
         root.append(footer, Compact);
         window.set_child(root);
         copy.hide();
+        context.hide();
         tools.hide();
         find_bar.hide();
         window.show();
@@ -209,6 +236,9 @@ impl Ui {
             tools,
             formatting: false,
             find_bar,
+            context,
+            line_mark,
+            target: None,
             finding: false,
             mark,
             auto,
@@ -228,6 +258,8 @@ impl Ui {
             list,
             query,
             rule,
+            #[cfg(target_os = "linux")]
+            family,
             area,
             copy,
             copy_view: false,
@@ -237,6 +269,20 @@ impl Ui {
     }
 
     fn render(&mut self, s: &Screen, old: Option<&Screen>) {
+        if old.is_some_and(|o| o.book_revision != s.book_revision) {
+            self.hide_search();
+            self.rule.set_value(&s.rule.replace('\0', " "));
+            self.query.set_value(&s.query.replace('\0', " "));
+        }
+        if old.is_some_and(|o| o.body_revision != s.body_revision) {
+            self.context.hide();
+            self.status.show();
+            self.target = None;
+        }
+        #[cfg(target_os = "linux")]
+        if old.is_none_or(|o| o.font_size != s.font_size || o.font_family != s.font_family) {
+            gtk_style::selected_font(&self.family, &s.font_family, s.font_size);
+        }
         if old.is_none_or(|o| o.theme != s.theme) {
             self.theme.set_text(&format!("主题 · {}", s.theme.name()));
             #[cfg(target_os = "linux")]
@@ -288,6 +334,8 @@ impl Ui {
         }
         if old.is_none_or(|o| {
             o.tab != s.tab
+                || o.sidebar != s.sidebar
+                || o.fullscreen != s.fullscreen
                 || o.items_revision != s.items_revision
                 || o.selected != s.selected
                 || o.clear_pending != s.clear_pending
@@ -351,18 +399,23 @@ impl Ui {
         }
     }
 
-    fn find(&mut self) {
+    fn find(&mut self, screen: &Screen) {
+        self.query.set_value(&screen.query);
         self.finding = true;
         self.find_bar.show();
         #[cfg(target_os = "linux")]
         gtk_style::focus(&self.query);
     }
 
-    fn close_search(&mut self, model: &mut Desktop) {
+    fn hide_search(&mut self) {
         self.finding = false;
         self.find_bar.hide();
         #[cfg(target_os = "linux")]
         gtk_style::read_focus(&self.area);
+    }
+
+    fn close_search(&mut self, model: &mut Desktop) {
+        self.hide_search();
         self.query.set_value("");
         model.dispatch(Action::Search(String::new()));
     }
@@ -393,10 +446,30 @@ fn main() {
     let area = unsafe { page.area() };
     let mut view = Ui::new(&ui, &tx, area);
     view.render(&screen, None);
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    let tray = {
+        use txtreader_core::tray::{Event, Indicator};
+        let queue = ui.event_queue();
+        let sender = tx.clone();
+        let tray = Indicator::connect(screen.theme, move |event| {
+            let tx = sender.clone();
+            queue.queue_main(move || {
+                let _ = tx.send(Message::Tray(event));
+            });
+        });
+        if tray.is_some() {
+            view.window.on_closing(&ui, move |_| {
+                let _ = tx.send(Message::Tray(Event::Toggle));
+            });
+        }
+        tray
+    };
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    let mut hidden = false;
     let mut events = ui.event_loop();
     let mut last = Instant::now();
     loop {
-        let animate = screen.dynamic || screen.scrolling;
+        let animate = screen.dynamic || screen.scrolling || screen.busy;
         let running = if animate {
             std::thread::sleep(Duration::from_millis(8));
             events.next_tick()
@@ -407,13 +480,85 @@ fn main() {
             break;
         }
         let mut changed = false;
+        #[cfg(target_os = "linux")]
+        let mut focus_marks = false;
         while let Ok(msg) = rx.try_recv() {
+            #[cfg(target_os = "linux")]
+            {
+                focus_marks |= matches!(&msg, Message::Key(k,false,_) if k == "'")
+                    || matches!(msg, Message::Act(Action::Tab(Tab::Marks)));
+            }
+            let target = if matches!(msg, Message::Act(Action::Resize { .. } | Action::Tick)) {
+                None
+            } else {
+                view.context.hide();
+                view.status.show();
+                view.target.take()
+            };
             match msg {
+                #[cfg(all(feature = "tray", target_os = "linux"))]
+                Message::Tray(event) => {
+                    use txtreader_core::tray::Event;
+                    match event {
+                        Event::Quit => {
+                            model.flush();
+                            return;
+                        }
+                        Event::Toggle if !hidden => {
+                            if !tray.as_ref().is_some_and(|t| t.available()) {
+                                model.flush();
+                                return;
+                            }
+                            model.flush();
+                            view.window.hide();
+                            hidden = true;
+                        }
+                        _ if hidden => {
+                            view.window.show();
+                            hidden = false;
+                            gtk_style::read_focus(&view.area);
+                        }
+                        _ => {}
+                    }
+                }
+                Message::Context(line, revision) => {
+                    if revision != screen.body_revision {
+                        continue;
+                    }
+                    if let Some(line) = line {
+                        let marked =
+                            txtreader_core::history::bookmark_slot(&screen.bookmarks, line.clone())
+                                .is_ok();
+                        view.line_mark.set_text(commands::mark_label(marked));
+                        view.target = Some(Action::ToggleMarkAt { line, revision });
+                    }
+                    state(
+                        &mut view.line_mark,
+                        view.target.is_some(),
+                        view.target.is_some(),
+                    );
+                    view.status.hide();
+                    view.context.show();
+                }
+                Message::MarkLine => {
+                    if let Some(action) = target {
+                        model.dispatch(action);
+                    }
+                    #[cfg(target_os = "linux")]
+                    gtk_style::read_focus(&view.area);
+                }
+                Message::Dismiss => {}
+                Message::Key(key, _, _) if key == "escape" && target.is_some() => {}
                 Message::Act(action) => {
                     #[cfg(target_os = "linux")]
                     if matches!(
                         action,
-                        Action::Search(_) | Action::NextMatch(_) | Action::ClearRecent
+                        Action::Search(_)
+                            | Action::NextMatch(_)
+                            | Action::ClearRecent
+                            | Action::Rule(_)
+                            | Action::ToggleMark
+                            | Action::FontFamily(_)
                     ) {
                         gtk_style::read_focus(&view.area);
                     }
@@ -425,23 +570,38 @@ fn main() {
                     }
                 }
                 Message::CopyView => view.toggle_copy(&screen),
-                Message::Format => view.toggle_format(),
-                Message::Find => view.find(),
+                Message::Format => {
+                    view.toggle_format();
+                    #[cfg(target_os = "linux")]
+                    if !view.formatting {
+                        gtk_style::read_focus(&view.area);
+                    }
+                }
+                Message::ToggleFind if view.finding => view.hide_search(),
+                Message::ToggleFind => view.find(&screen),
                 Message::CloseSearch => view.close_search(&mut model),
                 Message::Key(key, false, _)
                     if key == "escape" && view.finding && !screen.clear_pending =>
                 {
-                    view.close_search(&mut model)
+                    view.hide_search()
                 }
-                Message::Key(key, false, _) if key == "/" => view.find(),
-                Message::Key(key, true, _) if key == "r" => view.toggle_format(),
+                Message::Key(key, false, _) if key == "/" => view.find(&screen),
+                Message::Key(key, true, _) if key == "r" => {
+                    view.formatting = true;
+                    view.tools.show();
+                    view.rule.set_value(&screen.rule.replace('\0', " "));
+                    #[cfg(target_os = "linux")]
+                    gtk_style::focus_rule(&view.rule);
+                }
                 Message::Key(key, ctrl, shift) => {
                     model.key(&key, ctrl, shift);
                 }
             }
             changed = true;
         }
-        if animate && last.elapsed() >= Duration::from_millis(100) {
+        if animate
+            && last.elapsed() >= Duration::from_millis(if screen.scrolling { 24 } else { 100 })
+        {
             model.dispatch(Action::Tick);
             last = Instant::now();
             changed = true;
@@ -449,6 +609,7 @@ fn main() {
         if changed {
             let next = model.screen();
             if screen.body_revision != next.body_revision
+                || screen.scroll_y != next.scroll_y
                 || screen.paper != next.paper
                 || screen.theme != next.theme
                 || screen.ink != next.ink
@@ -458,7 +619,19 @@ fn main() {
                     view.area.queue_redraw_all();
                 }
             }
+            #[cfg(all(feature = "tray", target_os = "linux"))]
+            if next.theme != screen.theme
+                && let Some(tray) = &tray
+            {
+                tray.set_theme(next.theme);
+            }
             view.render(&next, Some(&screen));
+            #[cfg(target_os = "linux")]
+            if focus_marks && next.sidebar && !next.fullscreen && next.tab == Tab::Marks {
+                gtk_style::focus_list(&view.list);
+            } else if next.fullscreen != screen.fullscreen || next.sidebar != screen.sidebar {
+                gtk_style::read_focus(&view.area);
+            }
             screen = next;
         }
     }

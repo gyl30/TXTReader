@@ -91,6 +91,7 @@ slint::slint! {
         in property <string> mark-label;
         in property <string> clear-label;
         in property <bool> show-clear;
+        in property <bool> clear-pending;
         in property <Command> current-tab;
         in property <bool> prev-group;
         in property <bool> next-group;
@@ -113,7 +114,9 @@ slint::slint! {
         changed theme-id => { Palette.color-scheme = Skin.mode == "dark" ? ColorScheme.dark : ColorScheme.light; }
         in property <color> paper;
         in property <color> ink;
+        in property <string> family;
         in property <float> size;
+        in property <float> scroll-y;
         in property <float> spacing;
         in property <float> letter-spacing;
         in property <float> measure;
@@ -138,6 +141,13 @@ slint::slint! {
         callback resize-body(float,float);
         callback search(string);
         callback pattern(string);
+        callback choose-family(string);
+        callback inspect-row(float) -> string;
+        callback mark-row();
+        property <string> row-label;
+        property <length> menu-x;
+        property <length> menu-y;
+        public function dismiss-menu() {context.close();}
         preferred-width: 1120px;
         preferred-height: 760px;
         title: title-text;
@@ -162,6 +172,10 @@ slint::slint! {
             }
             keys.focus();
         }
+        function show-marks(){
+            root.command(Command.marks);
+            marks-focus.focus();
+        }
         function focus-query(is-rule:bool){
             searching=!is-rule;
             editing-rule=is-rule;
@@ -170,6 +184,9 @@ slint::slint! {
             edit.select-all();
         }
 
+        function hide-query() {
+            if editing-rule {reset-query();} else {reset-query();searching=false;}
+        }
         function close-query() {
             if !editing-rule {root.search("");}
             reset-query();
@@ -180,16 +197,27 @@ slint::slint! {
             edit.text=root.query;
             keys.focus();
         }
-        Timer {running:root.ticking;interval:100ms;triggered=>{root.command(Command.tick);}}
+        Timer {running:root.ticking;interval:root.scrolling ? 24ms : 100ms;triggered=>{root.command(Command.tick);}}
         keys:=FocusScope {
             key-pressed(e)=>{
                 if e.text==Key.Tab || e.text==Key.Backtab {return reject;}
-                if e.text==Key.Escape && (root.searching || root.editing-rule) {root.close-query();return accept;}
+                if e.text==Key.Escape && !root.clear-pending && (root.searching || root.editing-rule) {root.hide-query();return accept;}
                 if e.text=="/" {root.focus-query(false);return accept;}
+                if e.text=="'" && !e.modifiers.control {root.show-marks();return accept;}
                 if e.modifiers.control && e.text=="o" {root.command(Command.open);return accept;}
                 if e.modifiers.control && e.text=="r" {root.focus-query(true);return accept;}
                 root.key(e.text,e.modifiers.control,e.modifiers.shift);
                 accept
+            }
+            marks-focus:=FocusScope {
+                enabled:root.chrome && root.sidebar && root.current-tab==Command.marks;
+                key-pressed(e)=>{
+                    if e.text==Key.Delete && !e.modifiers.control && !e.modifiers.shift && root.selected>=0 {
+                        root.command(Command.delete-mark);
+                        return accept;
+                    }
+                    return reject;
+                }
             }
             VerticalLayout{
                 padding:root.chrome?8px:0px;
@@ -226,7 +254,7 @@ slint::slint! {
                                     horizontal-stretch:1;
                                     accepted(value)=>{root.apply-query();}
                                     key-pressed(e)=>{
-                                        if e.text==Key.Escape {root.close-query();return accept;}
+                                        if e.text==Key.Escape {root.hide-query();return accept;}
                                         reject
                                     }
                                 }
@@ -242,6 +270,8 @@ slint::slint! {
                         }
                         if root.settings:HorizontalLayout{
                             spacing:4px;
+                            family-edit:=LineEdit{text:root.family;placeholder-text:"默认字体";accepted=>{root.choose-family(self.text);keys.focus();}}
+                            Button{text:"应用字体";clicked=>{root.choose-family(family-edit.text);keys.focus();}}
                             Button{text:"主题 · "+Skin.name;primary:true;clicked=>{root.command(Command.theme);keys.focus();}}
                             Button{text:"纸色";enabled:!root.dynamic;clicked=>{root.command(Command.paper);keys.focus();}}
                             Button{text:root.dynamic?"关闭动态背景":"开启动态背景";clicked=>{root.command(Command.dynamic);keys.focus();}}
@@ -256,7 +286,7 @@ slint::slint! {
                         spacing:5px;
                         HorizontalLayout{
                             Button{text:"目录";primary:root.current-tab==Command.chapters;clicked=>{root.command(Command.chapters);keys.focus();}}
-                            Button{text:"书签";primary:root.current-tab==Command.marks;clicked=>{root.command(Command.marks);keys.focus();}}
+                            Button{text:"书签";primary:root.current-tab==Command.marks;clicked=>{root.show-marks();}}
                             Button{text:"结果";primary:root.current-tab==Command.matches;clicked=>{root.command(Command.matches);keys.focus();}}
                         }
                         Rectangle {
@@ -273,7 +303,7 @@ slint::slint! {
                                         accessible-action-default=>{root.select-row(i);keys.focus();}
                                         background:i==root.selected ? (Skin.mac ? @linear-gradient(180deg,#4a83cb,#2459a8) : Skin.accent) : touch.has-hover?Skin.hover:transparent;
                                         item-label:=Text{text:item;x:6px;width:parent.width - 12px;horizontal-alignment:left;wrap:word-wrap;color:i==root.selected ? Skin.accent-text : Skin.xp ? #1c4ba0 : Skin.text;}
-                                        touch:=TouchArea{clicked=>{root.select-row(i);keys.focus();}}
+                                        touch:=TouchArea{clicked=>{root.select-row(i);if root.current-tab==Command.marks {marks-focus.focus();} else {keys.focus();}}}
                                     }
                                     Rectangle{vertical-stretch:1;}
                                 }
@@ -295,7 +325,27 @@ slint::slint! {
                         changed height=>{root.resize-body(self.width/1px,self.height/1px);}
                         TouchArea{
                             scroll-event(e)=>{root.command(e.delta-y<0?Command.down:Command.up);accept}
-                            pointer-event(e)=>{if e.button==PointerEventButton.right && e.kind==PointerEventKind.down {root.command(Command.mark);}}
+                            pointer-event(e)=>{
+                                if e.button==PointerEventButton.right && e.kind==PointerEventKind.down {
+                                    root.menu-x=self.mouse-x;
+                                    root.menu-y=self.mouse-y;
+                                    root.row-label=root.inspect-row((self.mouse-y - body.y)/1px);
+                                    context.show();
+                                }
+                            }
+                        }
+                        context:=PopupWindow {
+                            x:root.menu-x;
+                            y:root.menu-y;
+                            width:142px;
+                            height:84px;
+                            close-policy: close-on-click-outside;
+                            VerticalLayout {
+                                padding:6px;
+                                spacing:4px;
+                                Button{text:root.row-label==""?"添加书签":root.row-label;enabled:root.row-label!="";clicked=>{context.close();root.mark-row();keys.focus();}}
+                                Button{text:"书签列表";clicked=>{context.close();root.show-marks();}}
+                            }
                         }
                         for tint in root.tints:Rectangle{
                             x:body.x + tint.x * 1px;
@@ -311,12 +361,13 @@ slint::slint! {
                             selection-foreground-color:root.match-fg;
                             width:min(page.width - 44px,root.measure * 1px);
                             x:(page.width - self.width)/2;
-                            y:14px;
-                            height:page.height - 28px;
+                            y:14px - root.scroll-y * 1px;
+                            height:page.height - 28px + root.scroll-y * 1px;
                             read-only:true;
                             text:root.content;
                             color:root.ink;
                             font-size:root.size * 1px;
+                            font-family:root.family;
                             line-height-factor:root.spacing * 0.84;
                             letter-spacing:root.letter-spacing * 1px;
                             wrap:word-wrap;
@@ -375,6 +426,9 @@ fn strings(values: impl Iterator<Item = SharedString>) -> ModelRc<SharedString> 
 
 #[derive(Default)]
 struct Revisions {
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    tray: Option<Rc<txtreader_core::tray::Indicator>>,
+    book: Cell<Option<u64>>,
     body: Cell<Option<u64>>,
     items: Cell<Option<u64>>,
 }
@@ -434,6 +488,10 @@ fn tint_matches(
 }
 
 fn render(ui: &Reader, s: Screen, revisions: &Revisions) {
+    let switched = revisions
+        .book
+        .replace(Some(s.book_revision))
+        .is_some_and(|book| book != s.book_revision);
     ui.set_title_text(format!("{} · Slint", s.title).into());
     ui.set_mark_label(s.mark_label().into());
     ui.set_show_clear(s.enabled(&Action::ClearRecent));
@@ -450,12 +508,15 @@ fn render(ui: &Reader, s: Screen, revisions: &Revisions) {
     ui.set_scrolling(s.scrolling);
     ui.set_match_bg(Color::from_argb_encoded(0xff000000 | s.match_bg));
     ui.set_match_fg(Color::from_argb_encoded(0xff000000 | s.match_fg));
+    ui.set_family(s.font_family.into());
     ui.set_size(s.font_size);
     ui.set_spacing(s.line_spacing);
+    ui.set_scroll_y(s.scroll_y);
     ui.set_letter_spacing(s.letter_spacing);
     ui.set_measure(s.width);
     ui.set_match_tint(Color::from_argb_encoded(0xff000000 | s.match_tint));
     if revisions.body.replace(Some(s.body_revision)) != Some(s.body_revision) {
+        ui.invoke_dismiss_menu();
         ui.set_content(s.body.into());
         if !s.highlights.is_empty() || ui.get_tints().row_count() > 0 {
             tint_matches(
@@ -479,14 +540,19 @@ fn render(ui: &Reader, s: Screen, revisions: &Revisions) {
     }
     ui.set_selected(s.selected.map_or(-1, |v| v as i32));
     ui.set_sidebar(s.sidebar);
+    ui.set_clear_pending(s.clear_pending);
     ui.set_fullscreen(s.fullscreen);
     if ui.window().is_fullscreen() != s.fullscreen {
         ui.window().set_fullscreen(s.fullscreen);
     }
-    ui.set_ticking(s.scrolling || s.dynamic);
+    ui.set_ticking(s.scrolling || s.dynamic || s.busy);
     ui.set_dynamic(s.dynamic);
     let skin = ui.global::<Skin>();
     if skin.get_mode().as_str() != s.theme.id() {
+        #[cfg(all(feature = "tray", target_os = "linux"))]
+        if let Some(tray) = &revisions.tray {
+            tray.set_theme(s.theme);
+        }
         let p = s.theme.palette();
         let image = slint::Image::from_rgba8(
             slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
@@ -516,6 +582,34 @@ fn render(ui: &Reader, s: Screen, revisions: &Revisions) {
     ui.set_progress(s.progress);
     ui.set_rule(s.rule.into());
     ui.set_query(s.query.into());
+    if switched {
+        ui.invoke_reset_query();
+    }
+}
+
+// Slint exposes the shaped caret position for UTF-8 byte offsets. Search
+// monotonically increasing row coordinates, including soft wraps.
+fn clicked_line(ui: &Reader, s: &Screen, y: f32) -> Option<std::ops::Range<usize>> {
+    if !(s.loaded && y >= 0. && y.is_finite()) {
+        return None;
+    }
+    let offsets: Vec<_> = s
+        .body
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain([s.body.len()])
+        .collect();
+    let upper = offsets.partition_point(|&i| ui.invoke_cursor_at(i as i32).y <= y);
+    let last = *offsets.get(upper.checked_sub(1)?)?;
+    let top = ui.invoke_cursor_at(last as i32).y;
+    if y >= top + s.font_size * s.line_spacing {
+        return None;
+    }
+    let first = offsets.partition_point(|&i| ui.invoke_cursor_at(i as i32).y < top);
+    let start = *offsets.get(first)?;
+    let end = offsets.get(upper).copied().unwrap_or(s.body.len());
+    let text = s.body.get(start..end)?.trim_end_matches(['\r', '\n']);
+    (start < s.body.len() && !text.contains('\n')).then_some(start..start + text.len())
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -531,7 +625,42 @@ fn main() -> Result<(), slint::PlatformError> {
         })
         .collect::<Vec<_>>();
     ui.set_tools(strings(tools.iter().map(|p| p.label.into())));
-    let revisions = Rc::new(Revisions::default());
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    let tray = {
+        use txtreader_core::tray::{Event, Indicator};
+        let weak = ui.as_weak();
+        let tray = Indicator::connect_winit(state.borrow().screen().theme, move |event| {
+            let _ = weak.upgrade_in_event_loop(move |ui| match event {
+                Event::Quit => {
+                    let _ = slint::quit_event_loop();
+                }
+                Event::Toggle if ui.window().is_visible() => {
+                    let _ = ui.hide();
+                }
+                _ if !ui.window().is_visible() => {
+                    let _ = ui.show();
+                }
+                _ => {}
+            });
+        })
+        .map(Rc::new);
+        if let Some(indicator) = tray.clone() {
+            let model = state.clone();
+            ui.window().on_close_requested(move || {
+                model.borrow_mut().flush();
+                if !indicator.available() {
+                    let _ = slint::quit_event_loop();
+                }
+                slint::CloseRequestResponse::HideWindow
+            });
+        }
+        tray
+    };
+    let revisions = Rc::new(Revisions {
+        #[cfg(all(feature = "tray", target_os = "linux"))]
+        tray: tray.clone(),
+        ..Default::default()
+    });
     render(&ui, state.borrow().screen(), &revisions);
     let cache = revisions.clone();
     let weak = ui.as_weak();
@@ -551,12 +680,47 @@ fn main() -> Result<(), slint::PlatformError> {
     };
     let send = dispatch.clone();
     ui.on_select_row(move |i| send(Action::Item(i as usize)));
+    let target = Rc::new(RefCell::new(None));
+    let selected = target.clone();
+    let weak = ui.as_weak();
+    let model = state.clone();
+    ui.on_inspect_row(move |y| {
+        let ui = weak.unwrap();
+        let screen = model.borrow().screen();
+        let line = clicked_line(&ui, &screen, y);
+        let hit = screen
+            .highlights
+            .iter()
+            .find(|r| Some(r.start) == screen.active_hit)
+            .cloned()
+            .unwrap_or_default();
+        ui.invoke_select_match(hit.start as i32, hit.end as i32);
+        let Some(line) = line else {
+            selected.take();
+            return SharedString::default();
+        };
+        let marked =
+            txtreader_core::history::bookmark_slot(&screen.bookmarks, line.clone()).is_ok();
+        selected.replace(Some(Action::ToggleMarkAt {
+            line,
+            revision: screen.body_revision,
+        }));
+        commands::mark_label(marked).into()
+    });
+    let send = dispatch.clone();
+    ui.on_mark_row(move || {
+        if let Some(action) = target.take() {
+            send(action);
+        }
+    });
     let send = dispatch.clone();
     ui.on_jump(move |f| send(Action::Jump(f)));
     let send = dispatch.clone();
     ui.on_search(move |s| send(Action::Search(s.to_string())));
     let send = dispatch.clone();
     ui.on_pattern(move |s| send(Action::Rule(s.to_string())));
+    let send = dispatch.clone();
+    ui.on_choose_family(move |s| send(Action::FontFamily(s.trim().to_owned())));
     let send = dispatch.clone();
     ui.on_resize_body(move |w, h| {
         if w > 80. && h > 100. {
@@ -605,5 +769,10 @@ fn main() -> Result<(), slint::PlatformError> {
             render(&weak.unwrap(), s, &revisions);
         }
     });
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    if tray.is_some() {
+        ui.show()?;
+        return slint::run_event_loop_until_quit();
+    }
     ui.run()
 }

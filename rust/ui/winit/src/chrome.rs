@@ -4,10 +4,13 @@ use tiny_skia::{
     Transform,
 };
 use txtreader_core::theme::{CaptionButton, Edge, Theme, resize_edge};
-use winit::{
-    event_loop::ActiveEventLoop,
-    window::{CursorIcon, ResizeDirection as Direction, Window},
-};
+use winit::window::{CursorIcon, ResizeDirection as Direction, Window};
+
+pub enum Press {
+    Close,
+    Handled,
+    Miss,
+}
 
 fn color(c: u32) -> Color {
     let [_, r, g, b] = c.to_be_bytes();
@@ -44,10 +47,10 @@ impl Reader {
         }
     }
 
-    pub fn caption_press(&mut self, window: &Window, el: &ActiveEventLoop) -> bool {
+    pub fn caption_press(&self, window: &Window) -> Press {
         if let Some(dir) = self.edge(window) {
             let _ = window.drag_resize_window(dir);
-            return true;
+            return Press::Handled;
         }
         let bar = self.theme.caption(
             window
@@ -56,24 +59,21 @@ impl Reader {
                 .width,
         );
         if window.fullscreen().is_some() || self.pointer.1 >= bar.height {
-            return false;
+            return Press::Miss;
         }
         let y = (bar.height - bar.button_height) * 0.5;
         for (button, x) in bar.buttons {
             if Bounds(x, y, bar.button_width, bar.button_height).contains(self.pointer) {
                 match button {
-                    CaptionButton::Close => {
-                        self.desktop.flush();
-                        el.exit();
-                    }
+                    CaptionButton::Close => return Press::Close,
                     CaptionButton::Minimize => window.set_minimized(true),
                     CaptionButton::Maximize => window.set_maximized(!window.is_maximized()),
                 }
-                return true;
+                return Press::Handled;
             }
         }
         let _ = window.drag_window();
-        true
+        Press::Handled
     }
     pub fn frame_border(&mut self, w: f32, h: f32) {
         let p = self.theme.palette();

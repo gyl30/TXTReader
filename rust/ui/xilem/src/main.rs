@@ -19,6 +19,11 @@ struct State {
     desktop: Desktop,
     query: String,
     rule: String,
+    family: String,
+    book_revision: u64,
+    menu: Option<(u64, std::ops::Range<usize>, bool)>,
+    copy: bool,
+    mark_focus: bool,
     settings: bool,
     searching: bool,
     size: (f32, f32),
@@ -39,8 +44,6 @@ impl State {
     }
     fn open(&mut self, path: std::path::PathBuf) {
         self.desktop.dispatch(Action::Open(path));
-        self.rule = self.desktop.screen().rule;
-        self.query.clear();
     }
 }
 
@@ -185,6 +188,24 @@ fn options(s: &State, screen: &Screen, c: Controls) -> impl WidgetView<State> + 
                 s.desktop.dispatch(Action::Rule(s.rule.clone()))
             }),
         )),
+        flex_row((
+            c.input(
+                text_input(s.family.clone(), |s: &mut State, v| s.family = v)
+                    .placeholder("系统字体名称")
+                    .on_enter(|s: &mut State, v| {
+                        s.desktop.dispatch(Action::FontFamily(v.trim().to_owned()))
+                    }),
+            )
+            .flex(1.),
+            c.button("应用字体", false, true, |s| {
+                s.desktop
+                    .dispatch(Action::FontFamily(s.family.trim().to_owned()))
+            }),
+            c.button("自动选择", false, true, |s| {
+                s.family.clear();
+                s.desktop.dispatch(Action::FontFamily(String::new()));
+            }),
+        )),
     ))
 }
 
@@ -197,13 +218,29 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
     let bars = if state.desktop.fullscreen() {
         132.
     } else {
-        174. + if state.settings { 81. } else { 0. } + if state.searching { 42. } else { 0. }
+        174. + if state.settings { 123. } else { 0. } + if state.searching { 42. } else { 0. }
     };
     state.desktop.dispatch(Action::Resize {
         width: state.size.0 - side - 74.,
         height: state.size.1 - bars,
     });
     let mut screen = state.desktop.screen();
+    if !screen.enabled(&Action::DeleteMark) {
+        state.mark_focus = false;
+    }
+    if state.book_revision != screen.book_revision {
+        state.book_revision = screen.book_revision;
+        state.query.clear();
+        state.searching = false;
+        state.rule.clone_from(&screen.rule);
+    }
+    if state
+        .menu
+        .as_ref()
+        .is_some_and(|m| m.0 != screen.body_revision)
+    {
+        state.menu = None;
+    }
     state.events.fullscreen(screen.fullscreen);
     state.events.theme(screen.theme);
     let c = Controls(screen.theme);
@@ -218,12 +255,8 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
                 screen.selected == Some(i),
                 true,
                 move |s: &mut State| {
-                    let recent = s.desktop.tab() == Tab::Recent;
                     s.desktop.dispatch(Action::Item(i));
-                    if recent {
-                        s.rule = s.desktop.screen().rule;
-                        s.query.clear();
-                    }
+                    s.mark_focus = s.desktop.tab() == Tab::Marks;
                 },
             )
         })
@@ -246,6 +279,28 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
         .width(228.px())
         .background_color(color(p.sidebar))
     });
+    let menu = state.menu.clone().map(|(revision, line, selected)| {
+        let marked =
+            txtreader_core::history::bookmark_slot(&screen.bookmarks, line.clone()).is_ok();
+        flex_row((
+            c.button("复制", false, selected, |s| {
+                s.copy = true;
+                s.menu = None;
+            }),
+            c.button(commands::mark_label(marked), false, true, move |s| {
+                s.desktop.dispatch(Action::ToggleMarkAt {
+                    line: line.clone(),
+                    revision,
+                });
+                s.menu = None;
+            }),
+            c.button("书签列表", false, true, |s| {
+                s.desktop.dispatch(Action::Tab(Tab::Marks));
+                s.menu = None;
+            }),
+            c.button("取消", false, true, |s| s.menu = None),
+        ))
+    });
     let body = page::Page::take(&mut screen);
     let width = screen.width.min((state.size.0 - side - 74.).max(32.));
     let paper = sized_box(portal(sized_box(body).width(f64::from(width).px())))
@@ -259,6 +314,7 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
         (!screen.fullscreen).then(|| controls(state, &screen, c)),
         (state.searching && !screen.fullscreen).then(|| search_bar(state, &screen, c)),
         (state.settings && !screen.fullscreen).then(|| options(state, &screen, c)),
+        menu,
         content.flex(1.),
         label(format!(
             "{}   {}   {}",
@@ -314,10 +370,10 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
     );
     fork(
         fork(main, input),
-        (screen.dynamic || screen.scrolling).then(|| {
+        (screen.dynamic || screen.scrolling || screen.busy).then(|| {
             task(
                 |proxy| async move {
-                    let mut interval = xilem::tokio::time::interval(Duration::from_millis(100));
+                    let mut interval = xilem::tokio::time::interval(Duration::from_millis(32));
                     loop {
                         interval.tick().await;
                         if proxy.message(()).is_err() {
@@ -339,6 +395,11 @@ fn main() -> Result<(), xilem::winit::error::EventLoopError> {
         size: (1100., 780.),
         events: events.clone(),
         rule: desktop.screen().rule,
+        family: desktop.screen().font_family,
+        book_revision: 0,
+        menu: None,
+        copy: false,
+        mark_focus: false,
         desktop,
         query: String::new(),
         settings: false,
@@ -360,6 +421,8 @@ fn main() -> Result<(), xilem::winit::error::EventLoopError> {
         masonry,
         driver: events::Driver {
             inner,
+            #[cfg(all(feature = "tray", target_os = "linux"))]
+            tray: events.tray(theme),
             events,
             theme,
         },

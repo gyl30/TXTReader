@@ -2,15 +2,17 @@
 
 mod skin;
 use iced::{
-    Color, Element, Event, Fill, Size, Subscription, Task, event, keyboard, mouse, time,
+    Color, Element, Event, Fill, Font, Point, Size, Subscription, Task, event, keyboard, mouse,
+    time,
     widget::{
-        button, column, container, mouse_area, operation, rich_text, row, scrollable, slider, span,
-        text, text_editor, text_input,
+        button, column, container, mouse_area, operation, pick_list, pin, rich_text, row,
+        scrollable, slider, span, stack, text, text_editor, text_input,
     },
     window,
 };
 use skin::Skin;
-use std::time::Duration;
+use std::{sync::OnceLock, time::Duration};
+use txtreader_core::tracking::TrackedText;
 use txtreader_core::{Action, Desktop, Screen, Tab, commands};
 
 fn main() -> iced::Result {
@@ -19,6 +21,7 @@ fn main() -> iced::Result {
         .window(window::Settings {
             size: Size::new(1120., 780.),
             min_size: Some(Size::new(710., 440.)),
+            exit_on_close_request: !cfg!(all(feature = "tray", target_os = "linux")),
             ..Default::default()
         })
         .theme(|r: &Reader| Skin(r.screen.theme).theme())
@@ -26,10 +29,46 @@ fn main() -> iced::Result {
         .run()
 }
 
+// Iced Font stores a static family name. Keep one immutable set of installed
+// families for the process instead of leaking strings on every selection.
+fn families() -> &'static [String] {
+    static FONTS: OnceLock<Vec<String>> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut system = iced::advanced::graphics::text::font_system()
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut names: Vec<_> = system
+            .raw()
+            .db()
+            .faces()
+            .filter_map(|face| face.families.first().map(|(name, _)| name.clone()))
+            .collect();
+        names.sort();
+        names.dedup();
+        names.insert(0, "默认字体".to_owned());
+        names
+    })
+}
+
+fn font(s: &Screen) -> Font {
+    families()
+        .iter()
+        .find(|name| **name == s.font_family)
+        .map_or(Font::DEFAULT, |name| Font::with_name(name))
+}
+
 struct Reader {
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    tray: Option<txtreader_core::tray::Indicator>,
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    hidden: bool,
     desktop: Desktop,
     screen: Screen,
     page: text_editor::Content,
+    tracked: TrackedText,
+    mark_focus: Option<(u64, usize)>,
+    pointer: Point,
+    context: Option<(Point, Option<std::ops::Range<usize>>)>,
     size: Size,
     input: String,
     rule_mode: bool,
@@ -42,35 +81,64 @@ struct Reader {
 
 #[derive(Debug, Clone)]
 enum Message {
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    Tray(txtreader_core::tray::Event),
     Send(Action),
     Pick,
     Text(String),
     Select(text_editor::Action),
+    CopySelection,
+    ClearFocus,
+    Pointer(Point),
+    Context,
     Enter,
     Focus(bool),
     CloseSearch,
+    HideSearch,
     Settings,
     Size(Size),
     Key(String, bool, bool),
 }
 
 impl Reader {
-    fn new() -> Self {
+    fn new() -> (Self, Task<Message>) {
         let desktop = Desktop::new();
         let screen = desktop.screen();
-        Self {
-            page: text_editor::Content::with_text(&screen.body),
-            screen,
-            desktop,
-            size: Size::new(1120., 780.),
-            input: String::new(),
-            rule_mode: false,
-            editing: false,
-            settings: false,
-            searching: false,
-            area: None,
-            icon: None,
-        }
+        let tracked = TrackedText::new(&screen.body, screen.font_size, screen.letter_spacing);
+        #[cfg(all(feature = "tray", target_os = "linux"))]
+        let (tray, start) = {
+            let (sender, events) = iced::futures::channel::mpsc::unbounded();
+            let tray = txtreader_core::tray::Indicator::connect_winit(screen.theme, move |event| {
+                let _ = sender.unbounded_send(event);
+            });
+            (tray, Task::run(events, Message::Tray))
+        };
+        #[cfg(not(all(feature = "tray", target_os = "linux")))]
+        let start = Task::none();
+        (
+            Self {
+                #[cfg(all(feature = "tray", target_os = "linux"))]
+                tray,
+                #[cfg(all(feature = "tray", target_os = "linux"))]
+                hidden: false,
+                page: text_editor::Content::with_text(&tracked.text),
+                tracked,
+                mark_focus: None,
+                pointer: Point::ORIGIN,
+                context: None,
+                screen,
+                desktop,
+                size: Size::new(1120., 780.),
+                input: String::new(),
+                rule_mode: false,
+                editing: false,
+                settings: false,
+                searching: false,
+                area: None,
+                icon: None,
+            },
+            start,
+        )
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -81,6 +149,16 @@ impl Reader {
             Event::Window(window::Event::FileDropped(path)) => {
                 Some(Message::Send(Action::Open(path)))
             }
+            #[cfg(all(feature = "tray", target_os = "linux"))]
+            Event::Window(window::Event::CloseRequested) => {
+                Some(Message::Tray(txtreader_core::tray::Event::Toggle))
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                if status == event::Status::Ignored =>
+            {
+                Some(Message::ClearFocus)
+            }
+            Event::Window(window::Event::Unfocused) => Some(Message::ClearFocus),
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
                 if status == event::Status::Ignored
                     || key == keyboard::Key::Named(keyboard::key::Named::Escape) =>
@@ -97,26 +175,126 @@ impl Reader {
             }
             _ => None,
         });
-        if self.screen.scrolling || self.screen.dynamic {
+        if self.screen.scrolling || self.screen.dynamic || self.screen.busy {
             Subscription::batch([
                 events,
-                time::every(Duration::from_millis(100)).map(|_| Message::Send(Action::Tick)),
+                time::every(Duration::from_millis(if self.screen.scrolling {
+                    24
+                } else {
+                    100
+                }))
+                .map(|_| Message::Send(Action::Tick)),
             ])
         } else {
             events
         }
     }
 
+    fn clicked_line(&self) -> Option<std::ops::Range<usize>> {
+        use iced::advanced::{
+            graphics::text::Paragraph,
+            text::{Paragraph as _, Shaping, Text, Wrapping},
+        };
+        let s = &self.screen;
+        let (width, _) = self.area?;
+        let y = self.pointer.y - 18. + s.scroll_y;
+        let paragraph = Paragraph::with_text(Text {
+            content: &self.tracked.text,
+            bounds: Size::new(width.min(s.width).max(1.), f32::INFINITY),
+            size: s.font_size.into(),
+            line_height: text::LineHeight::Relative(s.line_spacing),
+            font: font(s),
+            align_x: Default::default(),
+            align_y: iced::alignment::Vertical::Top,
+            shaping: Shaping::Advanced,
+            wrapping: Wrapping::WordOrGlyph,
+        });
+        let run = paragraph
+            .buffer()
+            .layout_runs()
+            .find(|run| (run.line_top..run.line_top + run.line_height).contains(&y))?;
+        let start = self.tracked.offset(run.line_i, 0)?;
+        let lo = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
+        let hi = run.glyphs.iter().map(|g| g.end).max().unwrap_or(0);
+        let line = self.tracked.source(start + lo..start + hi);
+        (s.loaded && line.start < s.body.len()).then_some(line)
+    }
+
     fn update(&mut self, msg: Message) -> Task<Message> {
+        let focus_marks = matches!(&msg, Message::Key(key,false,_) if key == "'")
+            || matches!(msg, Message::Send(Action::Tab(Tab::Marks)));
         let old = self.screen.fullscreen;
         let mut focus = Task::none();
         match msg {
+            #[cfg(all(feature = "tray", target_os = "linux"))]
+            Message::Tray(event) => {
+                use txtreader_core::tray::Event;
+                if matches!(event, Event::Quit)
+                    || (matches!(event, Event::Toggle)
+                        && !self.hidden
+                        && !self.tray.as_ref().is_some_and(|t| t.available()))
+                {
+                    self.desktop.flush();
+                    return iced::exit();
+                }
+                if matches!(event, Event::Restore) && !self.hidden {
+                    return Task::none();
+                }
+                self.hidden = !self.hidden;
+                let mode = if self.hidden {
+                    self.desktop.flush();
+                    window::Mode::Hidden
+                } else if self.screen.fullscreen {
+                    window::Mode::Fullscreen
+                } else {
+                    window::Mode::Windowed
+                };
+                return window::oldest().and_then(move |id| window::set_mode(id, mode));
+            }
+            Message::Pointer(point) => {
+                self.pointer = point;
+                return Task::none();
+            }
+            Message::Context => {
+                self.mark_focus = None;
+                self.context = Some((self.pointer, self.clicked_line()));
+                return Task::none();
+            }
+            Message::ClearFocus => {
+                self.mark_focus = None;
+                return Task::none();
+            }
+            Message::CopySelection => {
+                let cursor = self.page.cursor();
+                if let Some(anchor) = cursor.selection
+                    && let Some(a) = self.tracked.offset(anchor.line, anchor.column)
+                    && let Some(b) = self
+                        .tracked
+                        .offset(cursor.position.line, cursor.position.column)
+                    && let Some(value) = self
+                        .screen
+                        .body
+                        .get(self.tracked.source(a.min(b)..a.max(b)))
+                {
+                    return iced::clipboard::write(value.to_owned());
+                }
+                return Task::none();
+            }
             Message::Pick => {
                 if let Some(path) = rfd::FileDialog::new().pick_file() {
                     return self.update(Message::Send(Action::Open(path)));
                 }
             }
             Message::Send(action) => {
+                if !matches!(action, Action::Tick) {
+                    self.context = None;
+                    self.mark_focus = match action {
+                        Action::Item(i) if self.screen.tab == Tab::Marks => {
+                            Some((self.screen.items_revision, i))
+                        }
+                        _ => None,
+                    };
+                }
                 if matches!(action, Action::Open(_))
                     || matches!(action, Action::Item(_)) && self.screen.tab == Tab::Recent
                 {
@@ -128,6 +306,8 @@ impl Reader {
                 self.desktop.dispatch(action)
             }
             Message::Select(action) => {
+                self.context = None;
+                self.mark_focus = None;
                 if let text_editor::Action::Scroll { lines } = action {
                     return self.update(Message::Send(Action::Lines(lines)));
                 }
@@ -142,9 +322,12 @@ impl Reader {
                 return Task::none();
             }
             Message::Size(size) => self.size = size,
-            Message::Settings => self.settings = !self.settings,
-            Message::CloseSearch => {
-                if !self.rule_mode {
+            Message::Settings => {
+                self.mark_focus = None;
+                self.settings = !self.settings;
+            }
+            Message::CloseSearch | Message::HideSearch => {
+                if matches!(msg, Message::CloseSearch) && !self.rule_mode {
                     self.input.clear();
                     self.desktop.dispatch(Action::Search(String::new()));
                 }
@@ -154,6 +337,8 @@ impl Reader {
                 focus = operation::focus("reader");
             }
             Message::Focus(rule) => {
+                self.context = None;
+                self.mark_focus = None;
                 self.searching = true;
                 self.rule_mode = rule;
                 self.editing = true;
@@ -180,16 +365,39 @@ impl Reader {
                 focus = operation::focus("reader");
             }
             Message::Key(k, ctrl, shift) => match (ctrl, k.as_str()) {
+                (_, "escape") if self.context.take().is_some() => return Task::none(),
+                (false, "delete")
+                    if !shift
+                        && self.screen.enabled(&Action::DeleteMark)
+                        && self.mark_focus
+                            == self
+                                .screen
+                                .selected
+                                .map(|i| (self.screen.items_revision, i)) =>
+                {
+                    return self.update(Message::Send(Action::DeleteMark));
+                }
                 (true, "o") => return self.update(Message::Pick),
                 (true, "r") => return self.update(Message::Focus(true)),
                 (false, "/") => return self.update(Message::Focus(false)),
-                (_, "escape") if self.searching => return self.update(Message::CloseSearch),
+                (_, "escape") if self.searching && !self.screen.clear_pending => {
+                    return self.update(Message::HideSearch);
+                }
                 _ => {
+                    self.mark_focus = None;
                     self.desktop.key(&k, ctrl, shift);
                 }
             },
         }
         let mut next = self.desktop.screen();
+        if next.book_revision != self.screen.book_revision {
+            self.editing = false;
+            self.searching = false;
+            self.rule_mode = false;
+            self.mark_focus = None;
+            self.context = None;
+            focus = operation::focus("reader");
+        }
         if !self.editing {
             self.input.clone_from(&next.query);
         }
@@ -208,10 +416,21 @@ impl Reader {
             next = self.desktop.screen();
         }
         if next.body_revision != self.screen.body_revision {
-            self.page = text_editor::Content::with_text(&next.body);
+            self.context = None;
+            self.tracked = TrackedText::new(&next.body, next.font_size, next.letter_spacing);
+            self.page = text_editor::Content::with_text(&self.tracked.text);
+        }
+        if focus_marks && next.enabled(&Action::DeleteMark) {
+            self.mark_focus = next.selected.map(|i| (next.items_revision, i));
+        } else if !next.enabled(&Action::DeleteMark) {
+            self.mark_focus = None;
         }
         self.screen = next;
         if self.icon != Some(self.screen.theme) {
+            #[cfg(all(feature = "tray", target_os = "linux"))]
+            if let Some(tray) = &self.tray {
+                tray.set_theme(self.screen.theme);
+            }
             self.icon = Some(self.screen.theme);
             let pixels = self.screen.theme.app_icon();
             if let Ok(icon) = window::icon::from_rgba(pixels.to_vec(), 32, 32) {
@@ -320,7 +539,6 @@ impl Reader {
                 let mut settings = row![].spacing(5);
                 for c in commands::APPEARANCE {
                     match c.action {
-                        Action::LetterSpacing(_) => continue,
                         Action::Theme => {
                             settings = settings.push(
                                 button(
@@ -340,6 +558,21 @@ impl Reader {
                 }
                 bars = bars.push(
                     settings
+                        .push(
+                            pick_list(
+                                families(),
+                                families().iter().find(|name| **name == s.font_family),
+                                |name: String| {
+                                    Message::Send(Action::FontFamily(if name == "默认字体" {
+                                        String::new()
+                                    } else {
+                                        name
+                                    }))
+                                },
+                            )
+                            .width(180)
+                            .placeholder("默认字体"),
+                        )
                         .push(
                             button("章节规则")
                                 .style(skin.button(false))
@@ -400,8 +633,11 @@ impl Reader {
         }
         let body: Element<'_, Message> = if s.highlights.is_empty() {
             text_editor(&self.page)
+                .id("reader")
                 .height(Fill)
                 .padding(0)
+                .font(font(s))
+                .wrapping(iced::advanced::text::Wrapping::WordOrGlyph)
                 .size(s.font_size)
                 .line_height(text::LineHeight::Relative(s.line_spacing))
                 .style(move |_, _| text_editor::Style {
@@ -411,15 +647,14 @@ impl Reader {
                     placeholder: Color::TRANSPARENT,
                     selection: rgb(s.match_tint),
                 })
-                .key_binding(|k| {
-                    text_editor::Binding::from_key_press(k).filter(|b| {
-                        matches!(
-                            b,
-                            text_editor::Binding::Copy
-                                | text_editor::Binding::SelectAll
-                                | text_editor::Binding::Select(_)
-                        )
-                    })
+                .key_binding(|k| match text_editor::Binding::from_key_press(k)? {
+                    text_editor::Binding::Copy => {
+                        Some(text_editor::Binding::Custom(Message::CopySelection))
+                    }
+                    b @ (text_editor::Binding::SelectAll | text_editor::Binding::Select(_)) => {
+                        Some(b)
+                    }
+                    _ => None,
                 })
                 .on_action(Message::Select)
                 .into()
@@ -427,32 +662,40 @@ impl Reader {
             let mut runs = Vec::new();
             let mut pos = 0;
             for r in &s.highlights {
-                runs.push(span(&s.body[pos..r.start]));
                 let current = s.active_hit == Some(r.start);
+                let r = self.tracked.display(r.clone());
+                runs.push(span(&self.tracked.text[pos..r.start]));
                 runs.push(
-                    span(&s.body[r.clone()])
+                    span(&self.tracked.text[r.clone()])
                         .background(rgb(if current { s.match_bg } else { s.match_tint }))
                         .color(rgb(if current { s.match_fg } else { s.ink })),
                 );
                 pos = r.end;
             }
-            runs.push(span(&s.body[pos..]));
+            runs.push(span(&self.tracked.text[pos..]));
             rich_text::<(), _, _, _>(runs)
                 .width(Fill)
+                .font(font(s))
+                .wrapping(iced::advanced::text::Wrapping::WordOrGlyph)
                 .size(s.font_size)
                 .line_height(text::LineHeight::Relative(s.line_spacing))
                 .color(rgb(s.ink))
                 .into()
         };
-        let page = container(container(body).max_width(s.width))
-            .padding(18)
-            .center_x(Fill)
-            .height(Fill)
-            .clip(true)
-            .style(move |_| container::background(rgb(s.paper)));
-        center = center.push(
+        let page = container(
+            container(pin(body).y(-s.scroll_y))
+                .max_width(s.width)
+                .clip(true),
+        )
+        .padding(18)
+        .center_x(Fill)
+        .height(Fill)
+        .clip(true)
+        .style(move |_| container::background(rgb(s.paper)));
+        let mut page = stack![
             mouse_area(page)
-                .on_right_press(Message::Send(Action::ToggleMark))
+                .on_move(Message::Pointer)
+                .on_right_press(Message::Context)
                 .on_scroll(|delta| {
                     let lines = match delta {
                         mouse::ScrollDelta::Lines { y, .. } => y * 3.,
@@ -460,7 +703,31 @@ impl Reader {
                     };
                     Message::Send(Action::Lines(-lines.round() as i32))
                 }),
-        );
+        ];
+        if let Some((point, line)) = &self.context {
+            let mut menu = column![].spacing(3);
+            if let Some(line) = line {
+                let marked =
+                    txtreader_core::history::bookmark_slot(&s.bookmarks, line.clone()).is_ok();
+                menu = menu.push(control(
+                    commands::mark_label(marked),
+                    Action::ToggleMarkAt {
+                        line: line.clone(),
+                        revision: s.body_revision,
+                    },
+                ));
+            }
+            let menu = menu.push(control("书签列表", Action::Tab(Tab::Marks)));
+            let (w, h) = self.area.unwrap_or_default();
+            let mut padding = iced::Padding::ZERO;
+            padding.left = point.x.min((w - 110.).max(0.));
+            padding.top = point.y.min((h - 90.).max(0.));
+            page = page.push(
+                container(container(menu).padding(5).style(move |_| skin.sidebar()))
+                    .padding(padding),
+            );
+        }
+        center = center.push(page);
         layout = layout.push(center);
         if chrome {
             let mut footer = row![control("上页", Action::Page(-1))]

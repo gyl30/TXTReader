@@ -6,6 +6,7 @@
 #include "window_chrome.h"
 #include <QtWidgets>
 #include <memory>
+#include <algorithm>
 #include <limits>
 
 static QString string(const rust::String& text) { return QString::fromUtf8(text.data(), static_cast<int>(text.size())); }
@@ -46,6 +47,7 @@ class Window final : public QMainWindow
     QString current_query;
     quint64 itemsRevision = std::numeric_limits<quint64>::max();
     quint64 bodyRevision = std::numeric_limits<quint64>::max();
+    quint64 bookRevision = 0;
     int lastMargin = -1;
     qreal lastHeight = 0;
 
@@ -89,7 +91,7 @@ class Window final : public QMainWindow
 
     void rule()
     {
-        if (auto rule = prompt_text(this, "章节规则", "按行匹配标题，留空恢复默认", string(model.snapshot(itemsRevision).rule)))
+        if (auto rule = prompt_text(this, "章节规则", "匹配章节标题，留空恢复默认", string(model.snapshot(itemsRevision).rule)))
             send(Command::Rule, 0, *rule);
     }
 
@@ -103,6 +105,7 @@ class Window final : public QMainWindow
         if (!selected)
             return;
         const auto& font = *selected;
+        model.family(font.family().toStdString());
         text->setFont(font);
         preferences.setValue("font", font);
         // Qt 的字体对话框以磅为单位。阅读核心统一保存像素字号。
@@ -204,6 +207,7 @@ class Window final : public QMainWindow
         next->setVisible(paged);
         previous->setEnabled(s.can_prev_group);
         next->setEnabled(s.can_next_group);
+        const bool showMarks = s.marks && !remove->isVisible();
         remove->setVisible(s.marks);
         remove->setEnabled(s.marks && s.selected >= 0);
         clear->setVisible(!s.clear_label.empty());
@@ -214,10 +218,11 @@ class Window final : public QMainWindow
         status->setText(status->fontMetrics().elidedText(string(s.status), Qt::ElideRight, status->width()));
         status->setToolTip(string(s.status));
         progress->setValue(qRound(s.progress * 10000));
-        if ((s.scrolling || s.dynamic) != timer.isActive())
+        timer.setInterval(s.scrolling || s.busy ? 24 : 100);
+        if ((s.scrolling || s.dynamic || s.busy) != timer.isActive())
         {
-            if (s.scrolling || s.dynamic)
-                timer.start(100);
+            if (s.scrolling || s.dynamic || s.busy)
+                timer.start();
             else
                 timer.stop();
         }
@@ -233,6 +238,14 @@ class Window final : public QMainWindow
             }
         }
         items->setCurrentRow(s.selected);
+        if (showMarks && s.selected >= 0 && sidebar->isVisible())
+            items->setFocus();
+        if (bookRevision != s.book_revision)
+        {
+            bookRevision = s.book_revision;
+            hideFind();
+            search->clear();
+        }
         if (current_query != string(s.query))
         {
             current_query = string(s.query);
@@ -245,6 +258,7 @@ class Window final : public QMainWindow
         if (colorsChanged)
             text->setStyleSheet(paper);
         QFont font = text->font();
+        font.setFamily(s.family.empty() ? QApplication::font().family() : string(s.family));
         font.setPixelSize(qRound(s.font));
         font.setLetterSpacing(QFont::AbsoluteSpacing, s.letter_spacing);
         text->setFont(font);
@@ -268,6 +282,8 @@ class Window final : public QMainWindow
             format.setRightMargin(margin);
             block.mergeBlockFormat(format);
         }
+        if (s.scrolling || changed)
+            text->verticalScrollBar()->setValue(qRound(s.scroll_y));
         if (!changed && !colorsChanged)
             return;
         QList<QTextEdit::ExtraSelection> ranges;
@@ -317,6 +333,12 @@ class Window final : public QMainWindow
                 hideFind();
                 return true;
             }
+            if (key->key() == Qt::Key_Delete && items->hasFocus() && items->isVisible() && remove->isEnabled())
+            {
+                if (!key->isAutoRepeat() && items->currentRow() == model.snapshot(itemsRevision).selected)
+                    send(Command::DeleteMark);
+                return true;
+            }
             if (search->hasFocus())
                 return false;
             if (key->key() == Qt::Key_Slash)
@@ -338,6 +360,8 @@ class Window final : public QMainWindow
             if (model.key(name.toStdString(), ctrl, key->modifiers() & Qt::ShiftModifier))
             {
                 refresh();
+                if (name == "'" && items->isVisible() && items->currentRow() >= 0)
+                    items->setFocus();
                 return true;
             }
         }
@@ -433,8 +457,30 @@ class Window final : public QMainWindow
                 [this](QPoint pos)
                 {
                     std::unique_ptr<QMenu> menu(text->createStandardContextMenu());
-                    menu->addAction(mark);
-                    menu->exec(text->mapToGlobal(pos));
+                    if (this->model.snapshot(itemsRevision).scrolling)
+                        send(Command::Auto);
+                    const auto page = this->model.snapshot(itemsRevision);
+                    auto cursor = text->cursorForPosition(pos);
+                    cursor.movePosition(QTextCursor::StartOfLine);
+                    const auto source = string(page.body);
+                    const auto start = source.left(cursor.position()).toUtf8().size();
+                    cursor.movePosition(QTextCursor::EndOfLine);
+                    const auto end = source.left(cursor.position()).toUtf8().size();
+                    const bool marked = std::any_of(page.bookmarks.begin(),
+                                                    page.bookmarks.end(),
+                                                    [=](size_t p) { return p == size_t(start) || (p > size_t(start) && p < size_t(end)); });
+                    menu->addSeparator();
+                    auto* toggle = menu->addAction(marked ? "取消书签" : "添加书签");
+                    toggle->setEnabled(size_t(start) < page.body.size());
+                    auto* list = menu->addAction("书签列表");
+                    auto* choice = menu->exec(text->viewport()->mapToGlobal(pos));
+                    if (choice == toggle)
+                    {
+                        this->model.mark_at(start, end, page.body_revision);
+                        refresh();
+                    }
+                    else if (choice == list)
+                        send(Command::Marks);
                 });
         status->setTextFormat(Qt::PlainText);
         status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);

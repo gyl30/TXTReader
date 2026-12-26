@@ -1,5 +1,6 @@
 mod canvas;
 mod chrome;
+mod reading;
 mod view;
 use canvas::{Bounds, Canvas};
 use softbuffer::{Context, Surface};
@@ -23,14 +24,22 @@ enum Control {
     Run(Action),
     Open,
     Find,
+    Copy,
+    FontFamily,
     Submit,
     Rule,
     Settings,
     Progress(Bounds),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Field {
+    Find,
+    Rule,
+    Font,
+}
 struct Editor {
-    rule: bool,
+    field: Field,
     input: String,
 }
 
@@ -43,6 +52,12 @@ struct Reader {
     pointer: (f32, f32),
     modifiers: ModifiersState,
     editor: Option<Editor>,
+    searching: bool,
+    book_revision: u64,
+    list_focus: Option<usize>,
+    menu: Option<reading::Menu>,
+    clipboard: Option<arboard::Clipboard>,
+    dragging: bool,
     settings: bool,
     list_offset: usize,
     list_extent: usize,
@@ -52,8 +67,17 @@ struct Reader {
 
 impl Reader {
     fn activate(&mut self, control: Control) {
+        self.list_focus = None;
         match control {
+            Control::Copy => self.copy(),
             Control::Run(cmd) => {
+                if let Action::Item(i) = &cmd {
+                    self.list_focus = Some(*i);
+                    self.editor = None;
+                }
+                if let Action::Search(text) = &cmd {
+                    self.searching = !text.is_empty();
+                }
                 if matches!(cmd, Action::Search(_) | Action::NextMatch(_)) {
                     self.editor = None;
                 }
@@ -61,10 +85,10 @@ impl Reader {
             }
             Control::Submit => {
                 if let Some(editor) = self.editor.take() {
-                    self.desktop.dispatch(if editor.rule {
-                        Action::Rule(editor.input)
-                    } else {
-                        Action::Search(editor.input)
+                    self.desktop.dispatch(match editor.field {
+                        Field::Rule => Action::Rule(editor.input),
+                        Field::Font => Action::FontFamily(editor.input.trim().to_owned()),
+                        Field::Find => Action::Search(editor.input),
                     });
                 }
             }
@@ -73,14 +97,18 @@ impl Reader {
                     self.desktop.dispatch(Action::Open(path));
                 }
             }
-            Control::Find | Control::Rule => {
-                let rule = matches!(control, Control::Rule);
-                let input = if rule {
-                    self.desktop.screen().rule
-                } else {
-                    self.desktop.query().to_owned()
+            Control::Find | Control::Rule | Control::FontFamily => {
+                let (field, input) = match control {
+                    Control::Rule => (Field::Rule, self.desktop.screen().rule),
+                    Control::FontFamily => {
+                        (Field::Font, self.desktop.preferences().font_family.clone())
+                    }
+                    _ => {
+                        self.searching = true;
+                        (Field::Find, self.desktop.query().to_owned())
+                    }
                 };
-                self.editor = Some(Editor { rule, input });
+                self.editor = Some(Editor { field, input });
             }
             Control::Settings => self.settings = !self.settings,
             Control::Progress(area) => self
@@ -98,9 +126,25 @@ impl Reader {
             Key::Character(c) => c.to_lowercase(),
             _ => return,
         };
+        if self.menu.take().is_some() && name == "escape" {
+            return;
+        }
         if let Some(edit) = self.editor.as_mut() {
             match event.logical_key {
-                Key::Named(NamedKey::Escape) => self.editor = None,
+                Key::Named(NamedKey::Escape) => {
+                    if edit.field == Field::Find {
+                        self.searching = false;
+                    }
+                    self.editor = None;
+                }
+                _ if ctrl && name == "v" => {
+                    if self.clipboard.is_none() {
+                        self.clipboard = arboard::Clipboard::new().ok();
+                    }
+                    if let Some(text) = self.clipboard.as_mut().and_then(|c| c.get_text().ok()) {
+                        edit.input.extend(text.chars().filter(|c| !c.is_control()));
+                    }
+                }
                 Key::Named(NamedKey::Backspace) => {
                     edit.input.pop();
                 }
@@ -114,13 +158,35 @@ impl Reader {
             }
             return;
         }
+        if name == "delete" && self.modifiers.is_empty() && !event.repeat {
+            if let Some(index) = self.list_focus.take() {
+                let s = self.desktop.screen();
+                if s.enabled(&Action::DeleteMark)
+                    && s.selected == Some(index)
+                    && self
+                        .controls
+                        .iter()
+                        .any(|(_, c)| matches!(c,Control::Run(Action::Item(i)) if *i==index))
+                {
+                    self.desktop.dispatch(Action::DeleteMark);
+                }
+            }
+            return;
+        }
+        self.list_focus = None;
         match (ctrl, name.as_str()) {
+            (true, "c") => self.copy(),
             (true, "o") => self.activate(Control::Open),
             (true, "r") => self.activate(Control::Rule),
+            (false, "'") => {
+                self.desktop.key("'", false, false);
+                self.list_focus = self.desktop.screen().selected;
+                self.list_offset = self.list_focus.unwrap_or(0);
+            }
             (false, "/") => self.activate(Control::Find),
             (false, "space") => self.desktop.dispatch(Action::Page(1)),
-            (false, "escape") if !self.desktop.fullscreen() && !self.desktop.query().is_empty() => {
-                self.desktop.dispatch(Action::Search(String::new()))
+            (false, "escape") if !self.desktop.fullscreen() && self.searching => {
+                self.searching = false
             }
             (false, "escape") if self.settings => self.settings = false,
             _ => {
@@ -130,13 +196,39 @@ impl Reader {
     }
 }
 
+#[cfg(all(feature = "tray", target_os = "linux"))]
+use txtreader_core::tray::{Event as AppEvent, Indicator};
+#[cfg(not(all(feature = "tray", target_os = "linux")))]
+type AppEvent = ();
+
 struct App {
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    tray: Option<Indicator>,
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    hidden: bool,
     reader: Reader,
     window: Option<Arc<Window>>,
     surface: Option<Surface<Arc<Window>, Arc<Window>>>,
 }
 
 impl App {
+    fn close(&mut self, el: &ActiveEventLoop) {
+        self.reader.desktop.flush();
+        #[cfg(all(feature = "tray", target_os = "linux"))]
+        if self.tray.as_ref().is_some_and(Indicator::available)
+            && let Some(window) = &self.window
+        {
+            self.hidden = true;
+            self.reader.next_tick = None;
+            self.reader.menu = None;
+            self.reader.list_focus = None;
+            self.reader.dragging = false;
+            window.set_visible(false);
+            return;
+        }
+        el.exit();
+    }
+
     fn redraw(&mut self) -> Result<(), Box<dyn Error>> {
         let (Some(window), Some(surface)) = (&self.window, &mut self.surface) else {
             return Ok(());
@@ -155,6 +247,10 @@ impl App {
         let previous = ui.theme;
         let state = ui.paint();
         if previous != ui.theme {
+            #[cfg(all(feature = "tray", target_os = "linux"))]
+            if let Some(tray) = &self.tray {
+                tray.set_theme(ui.theme);
+            }
             window.set_window_icon(
                 winit::window::Icon::from_rgba(ui.theme.app_icon().to_vec(), 32, 32).ok(),
             );
@@ -163,9 +259,10 @@ impl App {
         if window.fullscreen().is_some() != state.fullscreen {
             window.set_fullscreen(state.fullscreen.then_some(Fullscreen::Borderless(None)));
         }
-        if state.scrolling || state.dynamic {
+        if state.busy || state.scrolling || state.dynamic {
+            let ms = if state.scrolling { 25 } else { 100 };
             ui.next_tick
-                .get_or_insert(Instant::now() + Duration::from_millis(100));
+                .get_or_insert(Instant::now() + Duration::from_millis(ms));
         } else {
             ui.next_tick = None;
         }
@@ -181,7 +278,31 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<AppEvent> for App {
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    fn user_event(&mut self, el: &ActiveEventLoop, event: AppEvent) {
+        match event {
+            AppEvent::Quit => {
+                self.reader.desktop.flush();
+                el.exit();
+            }
+            AppEvent::Toggle if !self.hidden => {
+                if self.tray.as_ref().is_some_and(Indicator::available) {
+                    self.close(el);
+                }
+            }
+            _ if self.hidden => {
+                self.hidden = false;
+                if let Some(window) = &self.window {
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                    window.focus_window();
+                    window.request_redraw();
+                }
+            }
+            _ => {}
+        }
+    }
     fn resumed(&mut self, el: &ActiveEventLoop) {
         let window = self.window.get_or_insert_with(|| {
             Arc::new(
@@ -209,15 +330,13 @@ impl ApplicationHandler for App {
     fn suspended(&mut self, _: &ActiveEventLoop) {
         self.surface = None;
     }
-    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        let Some(window) = &self.window else { return };
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(window) = self.window.as_ref().filter(|w| w.id() == id) else {
+            return;
+        };
         let ui = &mut self.reader;
         match event {
-            WindowEvent::CloseRequested => {
-                ui.desktop.flush();
-                el.exit();
-                return;
-            }
+            WindowEvent::CloseRequested => return self.close(el),
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.redraw() {
                     eprintln!("绘制失败：{e}");
@@ -229,9 +348,22 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 let pos = position.to_logical::<f32>(window.scale_factor());
                 ui.pointer_moved(window, (pos.x, pos.y));
+                if ui.dragging
+                    && let Some(index) = ui.canvas.page.as_ref().and_then(|p| p.hit(ui.pointer))
+                {
+                    ui.canvas.selection.end = index;
+                    window.request_redraw();
+                }
                 return;
             }
-            WindowEvent::Focused(active) => ui.active = active,
+            WindowEvent::Focused(active) => {
+                ui.active = active;
+                if !active {
+                    ui.menu = None;
+                    ui.dragging = false;
+                    ui.list_focus = None;
+                }
+            }
             WindowEvent::CursorLeft { .. } => ui.pointer_moved(window, (-1., -1.)),
             WindowEvent::ModifiersChanged(m) => {
                 ui.modifiers = m.state();
@@ -248,8 +380,14 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => {
-                if ui.caption_press(window, el) {
-                    return;
+                ui.list_focus = None;
+                let menu = ui.menu.take().is_some();
+                if !menu {
+                    match ui.caption_press(window) {
+                        chrome::Press::Close => return self.close(el),
+                        chrome::Press::Handled => return,
+                        chrome::Press::Miss => {}
+                    }
                 }
                 if let Some((_, control)) = ui
                     .controls
@@ -258,16 +396,28 @@ impl ApplicationHandler for App {
                     .find(|(area, _)| area.contains(ui.pointer))
                 {
                     ui.activate(control.clone());
+                } else if !menu
+                    && let Some(page) = &ui.canvas.page
+                    && page.bounds.contains(ui.pointer)
+                    && let Some(index) = page.hit(ui.pointer)
+                {
+                    ui.editor = None;
+                    ui.dragging = true;
+                    ui.canvas.selection = index..index;
                 }
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => ui.dragging = false,
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Right,
                 ..
-            } if ui.pointer.0 >= ui.sidebar => {
-                ui.desktop.dispatch(Action::ToggleMark);
-            }
+            } => ui.popup(),
             WindowEvent::MouseWheel { delta, .. } => {
+                ui.menu = None;
                 let amount = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32,
@@ -299,10 +449,32 @@ impl ApplicationHandler for App {
             && t <= Instant::now()
         {
             self.reader.next_tick = None;
-            self.reader.desktop.dispatch(Action::Tick);
+            let ui = &mut self.reader;
+            let pending = ui.desktop.busy();
+            ui.desktop.dispatch(Action::Tick);
+            if pending {
+                let revision = ui.desktop.screen().book_revision;
+                if ui.book_revision != revision {
+                    ui.book_revision = revision;
+                    ui.editor = None;
+                    ui.searching = false;
+                    ui.menu = None;
+                    ui.controls.clear();
+                    ui.canvas.page = None;
+                    ui.dragging = false;
+                    ui.list_focus = None;
+                    ui.list_offset = 0;
+                }
+            }
             if let Some(window) = &self.window {
+                window.set_ime_allowed(ui.editor.is_some());
                 window.request_redraw();
             }
+        }
+        if self.reader.desktop.busy() {
+            self.reader
+                .next_tick
+                .get_or_insert(Instant::now() + Duration::from_millis(100));
         }
         el.set_control_flow(
             self.reader
@@ -322,13 +494,31 @@ fn main() -> Result<(), Box<dyn Error>> {
         pointer: (0., 0.),
         modifiers: ModifiersState::empty(),
         editor: None,
+        searching: false,
+        book_revision: 0,
+        list_focus: None,
+        menu: None,
+        clipboard: None,
+        dragging: false,
         settings: false,
         list_offset: 0,
         list_extent: 0,
         sidebar: 0.,
         next_tick: None,
     };
-    EventLoop::new()?.run_app(&mut App {
+    let event_loop = EventLoop::<AppEvent>::with_user_event().build()?;
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    let tray = {
+        let proxy = event_loop.create_proxy();
+        Indicator::connect_winit(reader.desktop.preferences().theme, move |event| {
+            let _ = proxy.send_event(event);
+        })
+    };
+    event_loop.run_app(&mut App {
+        #[cfg(all(feature = "tray", target_os = "linux"))]
+        tray,
+        #[cfg(all(feature = "tray", target_os = "linux"))]
+        hidden: false,
         reader,
         window: None,
         surface: None,

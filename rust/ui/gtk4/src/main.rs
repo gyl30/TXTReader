@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod reading_menu;
 mod theme;
 
 use gtk4::{
@@ -16,6 +17,8 @@ use std::{
 use txtreader_core::{Action, Desktop, Screen, Tab, commands};
 
 enum Message {
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    Tray(txtreader_core::tray::Event),
     Act(Action),
     Open,
     Rule,
@@ -25,6 +28,8 @@ enum Message {
     HideSearch,
     CloseSearch,
     ReadFocus,
+    Context(i32, i32),
+    DeleteSelected(usize),
 }
 
 fn button(row: &Row, label: &str, cb: impl Fn() + 'static) -> Button {
@@ -230,6 +235,7 @@ impl Ui {
         let tracking = gtk::TextTag::new(None);
         body.buffer().tag_table().add(&tracking);
         body.buffer().tag_table().add(&marker);
+        reading_menu::install(&body, tx.clone());
         let page = gtk::ScrolledWindow::builder()
             .child(&body)
             .hexpand(true)
@@ -248,6 +254,7 @@ impl Ui {
         page.add_controller(scroll);
         let key = gtk::EventControllerKey::new();
         key.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let marks = list.clone();
         let keys = tx.clone();
         let input = search.clone();
         let find_panel = find_bar.clone();
@@ -263,6 +270,15 @@ impl Ui {
                     Message::HideSearch
                 }
                 (_, _, true) => return Propagation::Proceed,
+                (false, _, false)
+                    if k == gdk::Key::Delete
+                        && marks.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN) =>
+                {
+                    let Some(row) = marks.selected_row() else {
+                        return Propagation::Proceed;
+                    };
+                    Message::DeleteSelected(row.index() as usize)
+                }
                 (false, Some('/'), _) => Message::SearchFocus,
                 _ => {
                     let name = match k {
@@ -487,7 +503,11 @@ impl Ui {
             self.status.set_tooltip_text(Some(&s.status));
         }
         self.progress.set_value(s.progress as f64);
-        if old.is_none_or(|p| p.query != s.query) {
+        if old.is_some_and(|p| p.book_revision != s.book_revision) {
+            self.find_bar.set_visible(false);
+            self.body.grab_focus();
+        }
+        if old.is_none_or(|p| p.query != s.query || p.book_revision != s.book_revision) {
             for b in &self.matches {
                 b.set_sensitive(!s.query.is_empty());
             }
@@ -513,6 +533,14 @@ impl Ui {
                 .and_then(|i| self.list.row_at_index(i as i32))
                 .as_ref(),
         );
+        if s.tab == Tab::Marks
+            && s.sidebar
+            && !s.fullscreen
+            && old.is_some_and(|p| p.tab != Tab::Marks)
+            && let Some(row) = self.list.selected_row()
+        {
+            row.grab_focus();
+        }
         if old.is_none_or(|p| p.font_family != s.font_family) {
             self.tracking.set_family(font_family(s));
         }
@@ -555,6 +583,11 @@ impl Ui {
                 };
                 buffer.apply_tag(marker, &a, &b);
             }
+        }
+        if (s.scrolling || old.is_some_and(|p| p.scrolling))
+            && let Some(scroll) = self.body.vadjustment()
+        {
+            scroll.set_value(f64::from(s.scroll_y));
         }
         let margin = ((self.body.width() - s.width as i32) / 2).max(16);
         self.body.set_left_margin(margin);
@@ -605,23 +638,69 @@ fn main() {
     let mut screen = model.screen();
     ui.render(&screen, None);
     let ctx = glib::MainContext::default();
+    let hidden = std::rc::Rc::new(std::cell::Cell::new(false));
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    let tray = {
+        let wake = ctx.clone();
+        let sender = tx.clone();
+        let indicator = txtreader_core::tray::Indicator::connect(screen.theme, move |event| {
+            let _ = sender.send(Message::Tray(event));
+            wake.wakeup();
+        })
+        .map(std::rc::Rc::new);
+        if let Some(tray) = indicator.clone() {
+            let hidden = hidden.clone();
+            ui.window.connect_close_request(move |window| {
+                if !tray.available() {
+                    return Propagation::Proceed;
+                }
+                hidden.set(true);
+                window.hide();
+                Propagation::Stop
+            });
+        }
+        indicator
+    };
     let mut last = Instant::now();
     let mut size = (0, 0);
     let mut timer = None;
-    while ui.window.is_visible() {
-        if screen.scrolling || screen.dynamic {
+    while ui.window.is_visible() || hidden.get() {
+        let interval = Duration::from_millis(if screen.scrolling || screen.busy {
+            24
+        } else {
+            100
+        });
+        if screen.scrolling || screen.dynamic || screen.busy {
             timer.get_or_insert_with(|| {
-                glib::timeout_add_local(Duration::from_millis(100), || glib::ControlFlow::Continue)
+                glib::timeout_add_local(Duration::from_millis(24), || glib::ControlFlow::Continue)
             });
         } else if let Some(id) = timer.take() {
             id.remove();
         }
         ctx.iteration(true);
         let mut changed = false;
+        let mut focus_marks = false;
         while let Ok(msg) = rx.try_recv() {
             match msg {
+                #[cfg(all(feature = "tray", target_os = "linux"))]
+                Message::Tray(event) => {
+                    use txtreader_core::tray::Event;
+                    match event {
+                        Event::Quit => {
+                            model.flush();
+                            return;
+                        }
+                        Event::Toggle if ui.window.is_visible() => {
+                            hidden.set(true);
+                            ui.window.hide();
+                        }
+                        _ if hidden.replace(false) => ui.window.present(),
+                        _ => {}
+                    }
+                }
                 Message::Act(a) => model.dispatch(a),
                 Message::Key(key, c, s) => {
+                    focus_marks = key == "'" && !c;
                     model.key(&key, c, s);
                 }
                 Message::Open => chooser.get_or_init(|| ui.file_chooser(tx.clone())).show(),
@@ -640,13 +719,24 @@ fn main() {
                     }
                     ui.body.grab_focus();
                 }
+                Message::Context(x, y) => {
+                    if screen.scrolling {
+                        model.dispatch(Action::Auto);
+                    }
+                    reading_menu::show(&ui.body, &model.screen(), &tx, x, y);
+                }
+                Message::DeleteSelected(i) => {
+                    if screen.selected == Some(i) && screen.enabled(&Action::DeleteMark) {
+                        model.dispatch(Action::DeleteMark);
+                    }
+                }
                 Message::ReadFocus => {
                     ui.body.grab_focus();
                 }
             }
             changed = true;
         }
-        if (screen.scrolling || screen.dynamic) && last.elapsed() >= Duration::from_millis(100) {
+        if (screen.scrolling || screen.dynamic || screen.busy) && last.elapsed() >= interval {
             model.dispatch(Action::Tick);
             last = Instant::now();
             changed = true;
@@ -662,7 +752,19 @@ fn main() {
         }
         if changed {
             let next = model.screen();
+            #[cfg(all(feature = "tray", target_os = "linux"))]
+            if next.theme != screen.theme
+                && let Some(tray) = &tray
+            {
+                tray.set_theme(next.theme);
+            }
             ui.render(&next, Some(&screen));
+            if focus_marks
+                && next.enabled(&Action::DeleteMark)
+                && let Some(row) = ui.list.selected_row()
+            {
+                row.grab_focus();
+            }
             screen = next;
         }
     }

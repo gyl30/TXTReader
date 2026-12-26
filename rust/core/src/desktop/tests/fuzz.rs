@@ -42,7 +42,7 @@ fn randomized_reader_sessions() {
                 Theme => themes.rotate_left(1),
                 Background if !dynamic => themes[0].1 = (themes[0].1 + 1) % PAPERS.len(),
                 Dynamic => dynamic = !dynamic,
-                Chapter(delta) => chapter = (chapter + delta).clamp(1, 6),
+                Chapter(delta) if (1..=6).contains(&(chapter + delta)) => chapter += delta,
                 ToggleMark | DeleteMark => {
                     if !marks.remove(&chapter) && matches!(action, ToggleMark) {
                         marks.insert(chapter);

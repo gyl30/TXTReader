@@ -3,14 +3,13 @@ use super::color;
 use makepad_widgets::{
     makepad_draw::text::{
         color::Color,
-        geom::Point,
         layouter::LaidoutText,
-        selection::{Cursor, Selection},
+        selection::{Cursor, CursorPosition, Selection},
     },
     *,
 };
 use std::{ops::Range, rc::Rc};
-use txtreader_core::Screen;
+use txtreader_core::{Screen, tracking::TrackedText};
 
 #[derive(Live, LiveHook, Widget)]
 pub struct ReadingText {
@@ -25,6 +24,18 @@ pub struct ReadingText {
     area: Area,
     #[rust]
     text: String,
+    #[rust]
+    tracked: TrackedText,
+    #[rust]
+    letter_spacing: f32,
+    #[rust]
+    line_height: f32,
+    #[rust]
+    scroll_y: f32,
+    #[rust]
+    font_family: String,
+    #[rust]
+    revision: u64,
     #[rust]
     hits: Vec<Range<usize>>,
     #[rust]
@@ -53,31 +64,63 @@ fn glyph_color(value: u32) -> Color {
 impl ReadingText {
     pub fn update(&mut self, page: &Screen) {
         let size = page.font_size * 0.75;
-        // The font's native ascent and descent total 1.2 em.
-        let spacing = page.line_spacing / 1.2;
+        let line_height = page.font_size * page.line_spacing;
+        self.scroll_y = page.scroll_y;
         let style = &mut self.draw_text.text_style;
-        if self.text != page.body {
+        if self.revision != page.body_revision
+            || self.text != page.body
+            || style.font_size != size
+            || self.letter_spacing != page.letter_spacing
+        {
+            self.revision = page.body_revision;
             self.text.clone_from(&page.body);
+            self.letter_spacing = page.letter_spacing;
+            self.tracked = TrackedText::new(&page.body, page.font_size, page.letter_spacing);
             self.selection = Selection::default();
             self.layout = None;
         }
         if style.font_size != size
-            || style.line_spacing != spacing
+            || self.font_family != page.font_family
+            || self.line_height != line_height
             || self.ink != page.ink
             || self.foreground != page.match_fg
             || self.active != page.active_hit
             || self.hits != page.highlights
         {
             self.layout = None;
+            self.font_family.clone_from(&page.font_family);
             self.hits.clone_from(&page.highlights);
             self.active = page.active_hit;
             self.ink = page.ink;
             self.foreground = page.match_fg;
             style.font_size = size;
-            style.line_spacing = spacing;
+            self.line_height = line_height;
         }
         self.background = page.match_bg;
         self.tint = page.match_tint;
+    }
+
+    pub fn selected_text(&self) -> Option<&str> {
+        let range = self
+            .tracked
+            .source(self.selection.start().index..self.selection.end().index);
+        self.text.get(range).filter(|text| !text.is_empty())
+    }
+
+    pub fn line_at(&self, cx: &Cx, point: DVec2) -> Option<Range<usize>> {
+        let layout = self.layout.as_ref()?;
+        let area = self.area.rect(cx);
+        if layout.rows.is_empty() || !area.contains(point) {
+            return None;
+        }
+        let row = layout
+            .rows
+            .get(((point.y - area.pos.y) as f32 / self.line_height) as usize)?;
+        let line = self
+            .tracked
+            .source(row.text.start_in_parent()..row.text.end_in_parent());
+        let text = self.text.get(line.clone())?.trim_end_matches('\n');
+        (line.start < self.text.len()).then_some(line.start..line.start + text.len())
     }
 
     fn layout(&mut self, cx: &mut Cx, width: f32) -> Rc<LaidoutText> {
@@ -86,11 +129,24 @@ impl ReadingText {
         {
             return layout.clone();
         }
-        let mut layout =
-            self.draw_text
-                .layout(cx, 0., 0., Some(width), true, Align::default(), &self.text);
+        let mut layout = super::fonts::layout(
+            cx,
+            &self.draw_text,
+            &self.font_family,
+            &self.tracked.text,
+            width,
+        );
+        // The core paginates and scrolls by a fixed line height. Font metrics and
+        // emoji fallback can differ on each row, so center every row in that cell.
+        let placed = Rc::make_mut(&mut layout);
+        placed.size_in_lpxs.height = placed.rows.len() as f32 * self.line_height;
+        for (index, row) in placed.rows.iter_mut().enumerate() {
+            let middle = (index as f32 + 0.5) * self.line_height;
+            row.origin_in_lpxs.y = middle + (row.ascender_in_lpxs + row.descender_in_lpxs) * 0.5;
+        }
         if let Some(hit) = self.hits.iter().find(|r| Some(r.start) == self.active) {
-            for row in &mut Rc::make_mut(&mut layout).rows {
+            let hit = self.tracked.display(hit.clone());
+            for row in &mut placed.rows {
                 for glyph in &mut row.glyphs {
                     let byte = row.text.start_in_parent() + glyph.cluster;
                     glyph.color = Some(glyph_color(if hit.contains(&byte) {
@@ -108,7 +164,8 @@ impl ReadingText {
 }
 
 impl Widget for ReadingText {
-    fn draw_walk(&mut self, cx: &mut Cx2d, _: &mut Scope, walk: Walk) -> DrawStep {
+    fn draw_walk(&mut self, cx: &mut Cx2d, _: &mut Scope, mut walk: Walk) -> DrawStep {
+        walk.margin.top -= f64::from(self.scroll_y);
         cx.begin_turtle(walk, Layout::default());
         let width = cx.turtle().width_left().max(1.) as f32;
         let layout = self.layout(cx, width);
@@ -131,6 +188,7 @@ impl Widget for ReadingText {
             } else {
                 self.tint
             };
+            let range = self.tracked.display(range.clone());
             fill(
                 Selection {
                     anchor: Cursor {
@@ -158,10 +216,16 @@ impl Widget for ReadingText {
 
     fn handle_event(&mut self, cx: &mut Cx, event: &Event, _: &mut Scope) {
         let Some(layout) = &self.layout else { return };
+        if layout.rows.is_empty() {
+            return;
+        }
         let origin = self.area.rect(cx).pos;
         let cursor = |abs: DVec2| {
             let p = abs - origin;
-            layout.point_in_lpxs_to_cursor(Point::new(p.x as f32, p.y as f32))
+            layout.position_to_cursor(CursorPosition {
+                row_index: ((p.y as f32 / self.line_height) as usize).min(layout.rows.len() - 1),
+                x_in_lpxs: p.x as f32,
+            })
         };
         match event.hits(cx, self.area) {
             Hit::FingerDown(e) if e.device.is_primary_hit() => {
@@ -177,12 +241,11 @@ impl Widget for ReadingText {
             }
             Hit::KeyDown(e) if e.key_code == KeyCode::KeyA && e.modifiers.is_primary() => {
                 self.selection = Selection::default();
-                self.selection.cursor.index = self.text.len();
+                self.selection.cursor.index = self.tracked.text.len();
             }
             Hit::TextCopy(event) => {
-                let range = self.selection.start().index..self.selection.end().index;
-                if !range.is_empty() {
-                    *event.response.borrow_mut() = self.text.get(range).map(str::to_owned);
+                if let Some(text) = self.selected_text() {
+                    *event.response.borrow_mut() = Some(text.to_owned());
                 }
                 return;
             }

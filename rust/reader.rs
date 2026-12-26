@@ -1,15 +1,19 @@
-use crate::{book::Book, viewport::Viewport};
+#[cfg(test)]
+use crate::book::Book;
+use crate::viewport::Viewport;
+use txtreader_core::jobs::Document;
 pub use txtreader_core::search::{Search, excerpt};
 
 pub struct Reader {
-    pub book: Book,
+    pub book: Document,
     pub view: Viewport,
     pub search: Search,
     pub scrolling: bool,
 }
 
 impl Reader {
-    pub fn new(book: Book, position: usize) -> Self {
+    pub fn new(book: impl Into<Document>, position: usize) -> Self {
+        let book = book.into();
         Self {
             view: Viewport::new(&book.text, position),
             book,
@@ -26,9 +30,12 @@ impl Reader {
     }
 
     pub fn change_chapter(&mut self, delta: isize) {
-        let index = self.chapter().saturating_add_signed(delta);
-        if let Some(chapter) = self.book.chapters.get(index) {
-            self.view.jump(chapter.offset);
+        if let Some(index) = txtreader_core::commands::chapter_target(
+            self.chapter(),
+            delta,
+            self.book.chapters.len(),
+        ) {
+            self.view.jump(self.book.chapters[index].offset);
         }
     }
 

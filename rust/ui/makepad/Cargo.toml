@@ -8,4 +8,5 @@ publish.workspace = true
 [dependencies]
 txtreader-core.workspace = true
 rfd.workspace = true
+fontdb = "0.23"
 makepad-widgets = "1"

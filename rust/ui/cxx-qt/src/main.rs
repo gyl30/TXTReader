@@ -50,6 +50,9 @@ mod ffi {
         items: Vec<String>,
         items_revision: u64,
         body_revision: u64,
+        book_revision: u64,
+        bookmarks: Vec<usize>,
+        family: String,
         can_prev_group: bool,
         can_next_group: bool,
         marks: bool,
@@ -70,6 +73,8 @@ mod ffi {
         theme: String,
         fullscreen: bool,
         scrolling: bool,
+        scroll_y: f32,
+        busy: bool,
         dynamic: bool,
         rule: String,
         query: String,
@@ -87,6 +92,8 @@ mod ffi {
         type Model;
         fn send(self: &mut Model, command: Command, n: i32, value: &str);
         fn key(self: &mut Model, key: &str, ctrl: bool, shift: bool) -> bool;
+        fn mark_at(self: &mut Model, start: usize, end: usize, revision: u64);
+        fn family(self: &mut Model, value: &str);
         fn resize(self: &mut Model, w: i32, h: i32);
         fn snapshot(self: &Model, previous_items: u64) -> Snapshot;
         fn flush(self: &mut Model);
@@ -96,6 +103,16 @@ mod ffi {
 struct Model(Desktop);
 
 impl Model {
+    fn mark_at(&mut self, start: usize, end: usize, revision: u64) {
+        self.0.dispatch(Action::ToggleMarkAt {
+            line: start..end,
+            revision,
+        });
+    }
+    fn family(&mut self, value: &str) {
+        self.0.dispatch(Action::FontFamily(value.to_owned()));
+    }
+
     fn send(&mut self, command: Command, n: i32, value: &str) {
         self.0.dispatch(match command {
             Command::Open => Action::Open(value.to_string().into()),
@@ -177,6 +194,9 @@ impl Model {
             can_next_group: s.can_next_group,
             items_revision: s.items_revision,
             body_revision: s.body_revision,
+            book_revision: s.book_revision,
+            bookmarks: s.bookmarks,
+            family: s.font_family,
             match_bg: s.match_bg,
             match_fg: s.match_fg,
             match_tint: s.match_tint,
@@ -199,6 +219,8 @@ impl Model {
             theme: s.theme.id().to_owned(),
             fullscreen: s.fullscreen,
             scrolling: s.scrolling,
+            scroll_y: s.scroll_y,
+            busy: s.busy,
             dynamic: s.dynamic,
             rule: s.rule,
             query: s.query,

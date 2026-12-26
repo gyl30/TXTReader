@@ -108,7 +108,7 @@ impl App {
                     ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
                 }
                 let title = if self.reader.is_some() {
-                    format!("{} · TXTReader", self.history.recent[0].display_name())
+                    format!("{} · TXTReader", self.history.current().display_name())
                 } else {
                     "TXTReader".to_owned()
                 };
@@ -167,6 +167,12 @@ impl App {
                         Minimize => ("最小化", ViewportCommand::Minimized(true)),
                     };
                     if key.clicked() {
+                        #[cfg(all(feature = "tray", target_os = "linux"))]
+                        if button == Close
+                            && self.tray.as_ref().is_some_and(|tray| tray.hide(ui.ctx()))
+                        {
+                            continue;
+                        }
                         ui.ctx().send_viewport_cmd(command);
                     }
                     let hover = key.hovered();
