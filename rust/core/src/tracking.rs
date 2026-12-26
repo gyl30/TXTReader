@@ -14,7 +14,29 @@ pub struct TrackedText {
 
 impl TrackedText {
     pub fn new(body: &str, font_size: f32, letter_spacing: f32) -> Self {
-        if letter_spacing <= 0. || !font_size.is_normal() || font_size < 1. {
+        Self::layout(body, font_size, letter_spacing, None)
+    }
+
+    pub fn for_screen(screen: &crate::Screen) -> Self {
+        Self::for_page(screen, screen.letter_spacing)
+    }
+
+    pub fn for_page(screen: &crate::Screen, letter_spacing: f32) -> Self {
+        Self::layout(
+            &screen.body,
+            screen.font_size,
+            letter_spacing,
+            screen.loaded.then_some(screen),
+        )
+    }
+
+    fn layout(
+        body: &str,
+        font_size: f32,
+        letter_spacing: f32,
+        page: Option<&crate::Screen>,
+    ) -> Self {
+        if (letter_spacing <= 0. && page.is_none()) || !font_size.is_normal() || font_size < 1. {
             return Self {
                 text: body.to_owned(),
                 gaps: Vec::new(),
@@ -28,6 +50,20 @@ impl TrackedText {
         let mut carry = 0.5;
         for (offset, cluster) in body.grapheme_indices(true) {
             let visible = !cluster.chars().any(char::is_control);
+            if visible
+                && page.is_some_and(|s| {
+                    if offset == 0 {
+                        s.indent
+                    } else {
+                        body.as_bytes()[offset - 1] == b'\n'
+                            && s.headings.binary_search(&offset).is_err()
+                    }
+                })
+                && !cluster.starts_with(char::is_whitespace)
+            {
+                result.text.push_str("　　");
+                result.gaps.push((offset, result.text.len()));
+            }
             if previous && visible {
                 carry += advance;
                 let count = carry as usize;

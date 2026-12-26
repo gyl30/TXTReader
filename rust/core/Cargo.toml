@@ -27,6 +27,8 @@ fastrand = "2"
 
 [features]
 tray = ["dep:ksni"]
+x11 = ["dep:x11rb"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.4", optional = true, features = ["blocking"] }
+x11rb = { version = "0.13", optional = true }

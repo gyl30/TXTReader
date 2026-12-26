@@ -1,4 +1,5 @@
 use crate::history::Preferences;
+use std::ops::Range;
 use unicode_width::UnicodeWidthChar;
 
 /// Preserve the original target across repeated width changes. The current
@@ -31,6 +32,42 @@ pub fn block_starts(text: &str, limit: usize) -> Vec<usize> {
         blocks.push(start);
     }
     blocks
+}
+
+pub(crate) fn paragraph_start(text: &str, at: usize) -> Option<usize> {
+    let base = text[..at]
+        .trim_end_matches(|c: char| c != '\n' && c.is_whitespace())
+        .len();
+    (base == 0 || text.as_bytes()[base - 1] == b'\n').then_some(base)
+}
+
+/// Nonempty paragraphs as absolute UTF-8 ranges. Preserve internal spaces
+/// where a block boundary divides a long paragraph.
+pub fn paragraph_ranges(
+    text: &str,
+    block: Range<usize>,
+) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut offset = block.start;
+    let trim_first = paragraph_start(text, offset).is_some();
+    let trim_last = text[block.end..].trim_start_matches(|c: char| c != '\n' && c.is_whitespace());
+    let trim_last = trim_last.is_empty() || trim_last.starts_with('\n');
+    text[block.clone()]
+        .split_inclusive('\n')
+        .filter_map(move |line| {
+            let base = offset;
+            offset += line.len();
+            let start = if trim_first || base > block.start {
+                offset - line.trim_start().len()
+            } else {
+                base
+            };
+            let end = if trim_last || line.ends_with('\n') {
+                base + line.trim_end().len()
+            } else {
+                offset
+            };
+            (start < end).then_some(start..end)
+        })
 }
 
 #[derive(PartialEq, Eq)]
@@ -76,26 +113,49 @@ pub struct Lines<'a> {
 }
 
 impl Lines<'_> {
+    pub fn row_end(&self, start: usize) -> usize {
+        let block = self.blocks.partition_point(|&at| at <= start);
+        let end = self.blocks.get(block).copied().unwrap_or(self.text.len());
+        start + self.layout.row_end(&self.text[start..end])
+    }
+
     pub fn forward(&self, mut at: usize, rows: usize) -> usize {
-        let mut block = self.blocks.partition_point(|&start| start <= at);
+        let text = self.text;
+        if rows > 0 && (at == 0 || text.as_bytes()[at - 1] == b'\n') {
+            at = text.len() - text[at..].trim_start().len();
+        }
+        let mut next_non_whitespace = at;
         for _ in 0..rows {
-            if at == self.text.len() {
+            if at == text.len() {
                 break;
             }
-            let end = self.blocks.get(block).copied().unwrap_or(self.text.len());
-            at += self.layout.row_end(&self.text[at..end]);
-            if at == end {
-                block += 1;
+            at = self.row_end(at);
+            if at >= next_non_whitespace {
+                next_non_whitespace = text.len() - text[at..].trim_start().len();
+                if next_non_whitespace == text.len()
+                    || text.as_bytes()[at - 1] == b'\n'
+                    || text[at..next_non_whitespace].contains('\n')
+                {
+                    at = next_non_whitespace;
+                }
             }
         }
         at
     }
 
     pub fn line_start(&self, offset: usize) -> usize {
-        if offset == 0 || self.text.as_bytes()[offset - 1] == b'\n' {
-            return offset;
+        if offset == 0 {
+            return 0;
         }
-        self.backward(self.text.ceil_char_boundary(offset + 1), 1)
+        let end = self.text.ceil_char_boundary(offset + 1);
+        let rest = &self.text[end..];
+        let after = self.text.len() - rest.trim_start().len();
+        if (after == self.text.len() || self.text[end..after].contains('\n'))
+            && self.text[offset..end].trim().is_empty()
+        {
+            return self.backward(self.text[..end].trim_end().len(), 1);
+        }
+        self.backward(end, 1)
     }
 
     /// Include the target's own line before counting back towards the top of the page.
@@ -114,11 +174,18 @@ impl Lines<'_> {
         let text = self.text;
         let mut starts = std::collections::VecDeque::with_capacity(rows);
         while rows > 0 && at > 0 {
-            let end = at - usize::from(text.as_bytes()[at - 1] == b'\n');
+            let trimmed = text[..at].trim_end().len();
+            if trimmed == 0 {
+                return 0;
+            }
+            if at == text.len() || text[trimmed..at].contains('\n') {
+                at = trimmed;
+            }
             let bound = self.blocks[self.blocks.partition_point(|&start| start < at) - 1];
-            let mut i = text[bound..end]
-                .rfind('\n')
-                .map_or(bound, |n| bound + n + 1);
+            let mut i = text[bound..at].rfind('\n').map_or(bound, |n| bound + n + 1);
+            if paragraph_start(text, i).is_some() {
+                i = at - text[i..at].trim_start().len();
+            }
             starts.clear();
             while i < at {
                 if starts.len() == rows {
@@ -127,7 +194,10 @@ impl Lines<'_> {
                 starts.push_back(i);
                 i += self.layout.row_end(&text[i..at]);
             }
-            at = starts[0];
+            at = starts.front().copied().unwrap_or(bound);
+            if text[..at].trim_end().is_empty() {
+                return 0;
+            }
             rows -= starts.len();
         }
         at
@@ -137,6 +207,21 @@ impl Lines<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_paragraphs_keep_internal_spaces_and_discard_only_padding() {
+        let text = "  \n\t　 甲    乙  \n\n丙　";
+        for limit in 4..=text.len() {
+            let mut blocks = block_starts(text, limit);
+            blocks.push(text.len());
+            let seen = blocks
+                .windows(2)
+                .flat_map(|pair| paragraph_ranges(text, pair[0]..pair[1]))
+                .map(|range| &text[range])
+                .collect::<String>();
+            assert_eq!(seen, "甲    乙丙");
+        }
+    }
 
     #[test]
     fn short_last_row_and_blank_lines_reverse_to_the_same_offsets() {

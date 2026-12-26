@@ -6,7 +6,7 @@ use eframe::egui::{
 };
 
 use crate::history::Preferences;
-use txtreader_core::{Anchor, block_starts, search::Search};
+use txtreader_core::{Anchor, block_starts, book::Chapter, paragraph_ranges, search::Search};
 
 pub enum MenuAction {
     ToggleBookmark(Range<usize>),
@@ -30,7 +30,7 @@ impl Scroll {
 }
 
 pub struct Viewport {
-    blocks: Vec<usize>,
+    blocks: Vec<Range<usize>>,
     anchor: Anchor,
     top: Range<usize>,
     pixels: f32,
@@ -42,7 +42,13 @@ pub struct Viewport {
 
 impl Viewport {
     pub fn new(text: &str, position: usize) -> Self {
-        let blocks = block_starts(text, 4096);
+        let mut starts = block_starts(text, 4096);
+        starts.push(text.len());
+        let blocks = starts
+            .windows(2)
+            .map(|pair| pair[0]..pair[1])
+            .filter(|range| !text[range.clone()].trim().is_empty())
+            .collect();
         let position = text.floor_char_boundary(position);
         Self {
             blocks,
@@ -98,6 +104,7 @@ impl Viewport {
         &mut self,
         ui: &mut Ui,
         text: &str,
+        chapters: &[Chapter],
         style: &Preferences,
         search: &Search,
         bookmarks: &[usize],
@@ -123,11 +130,15 @@ impl Viewport {
         }
         let track = Rect::from_min_max(body.right_top(), area.max);
         self.scrollbar(ui, track, text.len());
-        let width = style.width.min((body.width() - 24.).max(1.));
+        let margin = (style.font_size * 0.75).min(body.width() * 0.1);
+        let width = style.width.min((body.width() - 2. * margin).max(1.));
+        if self.position() == 0 && matches!(self.anchor, Anchor::Text(0)) {
+            body.min.y += (style.font_size * 1.4).min(body.height() * 0.2);
+        }
         let page = Page {
             origin: pos2(body.center().x - width / 2., body.top()),
             body,
-            blocks: self.layout(ui, text, style, width, body.height()),
+            blocks: self.layout(ui, text, chapters, style, width, body.height()),
         };
         if response.clicked() {
             self.selection = None;
@@ -150,11 +161,21 @@ impl Viewport {
             .selection
             .map(|(a, b)| a.min(b)..a.max(b))
             .filter(|r| !r.is_empty());
+        let selected_text = |range| {
+            let mut value = String::new();
+            for paragraph in paragraph_ranges(text, range) {
+                if !value.is_empty() {
+                    value.push('\n');
+                }
+                value.push_str(&text[paragraph]);
+            }
+            value
+        };
         if let Some(range) = &selected
             && !ui.ctx().text_edit_focused()
             && ui.input(|i| i.events.contains(&egui::Event::Copy))
         {
-            ui.ctx().copy_text(text[range.clone()].to_owned());
+            ui.ctx().copy_text(selected_text(range.clone()));
         }
         let paper = ui.visuals().panel_fill;
         let paper = u32::from_be_bytes([0, paper.r(), paper.g(), paper.b()]);
@@ -173,7 +194,7 @@ impl Viewport {
                 .clicked()
                 && let Some(range) = selected
             {
-                ui.ctx().copy_text(text[range].to_owned());
+                ui.ctx().copy_text(selected_text(range));
                 ui.close();
             }
             ui.separator();
@@ -232,31 +253,66 @@ impl Viewport {
         &mut self,
         ui: &Ui,
         text: &str,
+        chapters: &[Chapter],
         style: &Preferences,
         width: f32,
         height: f32,
     ) -> VecDeque<Block> {
-        let line = style.font_size * style.line_spacing;
+        let font_id = if style.font_family.is_empty() {
+            FontId::proportional(style.font_size)
+        } else {
+            FontId::new(style.font_size, egui::FontFamily::Name("Reading".into()))
+        };
+        let line = style.line_height();
+        let paragraph_gap = (style.font_size * 0.75).round();
+        let format = egui::TextFormat {
+            font_id,
+            line_height: Some(line),
+            extra_letter_spacing: style.letter_spacing,
+            color: ui.visuals().text_color(),
+            ..Default::default()
+        };
         let layout = |index: usize| {
-            let start = self.blocks[index];
-            let end = self.blocks.get(index + 1).copied().unwrap_or(text.len());
-            let source = text[start..end]
-                .strip_suffix('\n')
-                .unwrap_or(&text[start..end]);
-            let mut job = LayoutJob::simple(
-                source.to_owned(),
-                if style.font_family.is_empty() {
-                    FontId::proportional(style.font_size)
+            let block = self.blocks[index].clone();
+            let mut job = LayoutJob::default();
+            job.wrap.max_width = width;
+            let mut starts = Vec::new();
+            for range in paragraph_ranges(text, block.clone()) {
+                let first = starts.is_empty();
+                if !first {
+                    job.append("\n", 0., format.clone());
+                }
+                let chapter = chapters.partition_point(|c| c.offset <= range.start);
+                let heading = chapter > 0 && {
+                    let c = &chapters[chapter - 1];
+                    !matches!(c.title.as_str(), "[全文]" | "[前言]")
+                        && (c.offset == range.start || (index == 0 && first && c.offset == 0))
+                };
+                let continued =
+                    first && block.start > 0 && text.as_bytes()[block.start - 1] != b'\n';
+                let indent = if !continued && !heading {
+                    (style.font_size * 2.).min((width - style.font_size).max(0.))
                 } else {
-                    FontId::new(style.font_size, egui::FontFamily::Name("Reading".into()))
-                },
-                ui.visuals().text_color(),
-                width,
-            );
-            job.sections[0].format.line_height = Some(line);
-            job.sections[0].format.extra_letter_spacing = style.letter_spacing;
-            let galley = ui.painter().layout_job(job);
-            Block::new(start, galley)
+                    0.
+                };
+                starts.push(range.start);
+                job.append(&text[range], indent, format.clone());
+            }
+            let mut galley = ui.painter().layout_job(job);
+            let rows = Arc::make_mut(&mut galley);
+            let mut gap = 0.;
+            for row in &mut rows.rows {
+                row.pos.y += gap;
+                if row.ends_with_newline {
+                    gap += paragraph_gap;
+                }
+            }
+            if index + 1 < self.blocks.len() && text.as_bytes()[block.end - 1] == b'\n' {
+                gap += paragraph_gap;
+            }
+            rows.rect.max.y += gap;
+            rows.mesh_bounds.max.y += gap;
+            Block::new(starts, galley)
         };
         let pending = std::mem::take(&mut self.pending);
         let moving =
@@ -275,17 +331,34 @@ impl Viewport {
             Anchor::Text(pos) | Anchor::Match(pos) => pos,
             Anchor::End => text.len(),
         };
-        let mut index = self.blocks.partition_point(|&start| start <= offset) - 1;
+        let mut index = self
+            .blocks
+            .partition_point(|block| block.end <= offset)
+            .min(self.blocks.len() - 1);
         let mut current = layout(index);
-        let row = current.lines.partition_point(|range| range.start <= offset) - 1;
-        let stride = current.galley.rows[row].height();
+        let row = current
+            .lines
+            .partition_point(|range| range.end <= offset)
+            .min(current.lines.len() - 1);
+        let placed = &current.galley.rows[row];
+        let stride = placed.height();
+        let row_step = if pending.lines < 0. && row > 0 {
+            placed.min_y() - current.galley.rows[row - 1].min_y()
+        } else {
+            current
+                .galley
+                .rows
+                .get(row + 1)
+                .map_or(current.galley.size().y, |next| next.min_y())
+                - placed.min_y()
+        };
         let pixels = if self.anchor == Anchor::Text(self.top.start) && self.pixels < stride {
             self.pixels
         } else {
             0.
         };
         let delta = if moving {
-            pending.distance(height, stride)
+            pending.distance(height, row_step)
         } else {
             0.
         };
@@ -410,16 +483,19 @@ struct Block {
 
 impl Block {
     fn bottom(&self) -> f32 {
-        self.y + self.galley.rows.last().unwrap().max_y()
+        self.y + self.galley.size().y
     }
 
     fn row_at(&self, y: f32) -> usize {
         self.galley
             .rows
             .partition_point(|r| self.y + r.max_y() <= y)
+            .min(self.lines.len() - 1)
     }
 
-    fn new(mut start: usize, galley: Arc<Galley>) -> Self {
+    fn new(starts: Vec<usize>, galley: Arc<Galley>) -> Self {
+        let mut paragraphs = starts.into_iter();
+        let mut start = paragraphs.next().unwrap();
         let mut chars = galley.text().chars();
         let mut end = start;
         let lines = galley
@@ -433,7 +509,8 @@ impl Block {
                     .sum::<usize>();
                 let range = start..end;
                 if row.ends_with_newline {
-                    end += chars.next().map_or(0, char::len_utf8);
+                    chars.next();
+                    end = paragraphs.next().unwrap();
                 }
                 start = end;
                 range
@@ -492,8 +569,31 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run_ui(raw, |ui| {
-            view.show(ui, text, prefs, &Search::find(text, "句"), &[]);
+            view.show(ui, text, &[], prefs, &Search::find(text, "句"), &[]);
         });
+    }
+
+    #[test]
+    fn blank_paragraphs_never_become_scroll_targets() {
+        let text = format!(
+            "  序言　\n{}　第二句😀  \n{}",
+            "　\t\n\n".repeat(3000),
+            "末尾\n".repeat(20)
+        );
+        let mut view = Viewport::new(&text, 0);
+        let mut prefs = Preferences::default();
+        prefs.font_size = 21.;
+        draw(&mut view, &text, &prefs);
+        assert_eq!(&text[view.top_line()], "序言");
+        view.scroll_lines(1.);
+        draw(&mut view, &text, &prefs);
+        assert_eq!(&text[view.top_line()], "第二句😀");
+        view.scroll_lines(-1.);
+        draw(&mut view, &text, &prefs);
+        assert_eq!(&text[view.top_line()], "序言");
+        view.jump(8192);
+        draw(&mut view, &text, &prefs);
+        assert_eq!(&text[view.top_line()], "第二句😀");
     }
 
     #[test]
@@ -515,6 +615,7 @@ mod tests {
         let text = "句😀文".repeat(2903) + "\n尾声\n最后一句";
         let mut view = Viewport::new(&text, 0);
         let mut prefs = Preferences::default();
+        prefs.font_size = 18.;
         view.jump(8200);
         draw(&mut view, &text, &prefs);
         assert_eq!(view.position(), 8200);
@@ -550,12 +651,13 @@ mod tests {
     #[test]
     fn pages_use_the_measured_body_and_pixels_are_not_scaled() {
         let text = "句\n".repeat(2200);
-        let prefs = Preferences::default();
+        let mut prefs = Preferences::default();
+        prefs.font_size = 13.;
         let mut view = Viewport::new(&text, 4092);
         let ctx = egui::Context::default();
         let frame = |view: &mut Viewport, height| {
             let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-                view.layout(ui, &text, &prefs, 350., height);
+                view.layout(ui, &text, &[], &prefs, 350., height);
             });
         };
         frame(&mut view, 300.);
@@ -585,7 +687,7 @@ mod tests {
         view.center_on(target);
         for height in [500., 130., 270.] {
             let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-                let page = view.layout(ui, &text, &Preferences::default(), 350., height);
+                let page = view.layout(ui, &text, &[], &Preferences::default(), 350., height);
                 let block = page.iter().find(|b| b.lines[0].start == target).unwrap();
                 let center = block.y + block.galley.rows[0].height() / 2.;
                 assert!((center - height / 2.).abs() < 0.1);
@@ -606,7 +708,7 @@ mod tests {
         let ctx = egui::Context::default();
         let frame = |view: &mut Viewport, height| {
             let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-                view.layout(ui, &text, &Preferences::default(), 350., height);
+                view.layout(ui, &text, &[], &Preferences::default(), 350., height);
             });
         };
         view.jump(text.len());
@@ -623,9 +725,18 @@ mod tests {
 
     #[test]
     fn drag_and_copy_preserve_original_line_breaks() {
-        let text = "消夏\n临江仙😀\n晚风";
+        check_drag_copy("消夏\n临江仙😀\n晚风");
+    }
+
+    #[test]
+    fn copying_across_hidden_paragraphs_matches_the_visible_selection() {
+        check_drag_copy("消夏　  \n\n 　\t\n　 临江仙😀\n晚风");
+    }
+
+    fn check_drag_copy(text: &str) {
         let mut view = Viewport::new(text, 0);
-        let prefs = Preferences::default();
+        let mut prefs = Preferences::default();
+        prefs.font_size = 14.;
         let ctx = egui::Context::default();
         let mut frame = |events| {
             let raw = egui::RawInput {
@@ -634,7 +745,7 @@ mod tests {
                 ..Default::default()
             };
             ctx.run_ui(raw, |ui| {
-                view.show(ui, text, &prefs, &Search::find(text, "江"), &[]);
+                view.show(ui, text, &[], &prefs, &Search::find(text, "江"), &[]);
             })
         };
         let press = |pos, pressed| egui::Event::PointerButton {

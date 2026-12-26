@@ -43,41 +43,43 @@ impl App {
 
     pub(super) fn welcome(&mut self, ui: &mut Ui) {
         ScrollArea::vertical().show(ui, |ui| {
-            ui.add_space(ui.available_height() * 0.14);
-            ui.vertical_centered(|ui| {
-                ui.set_max_width(420.);
-                ui.label(
-                    RichText::new("TXTReader")
-                        .size(34.)
-                        .strong()
-                        .color(ui.visuals().hyperlink_color),
-                );
-                ui.add_space(8.);
-                ui.label("将文本文件拖到窗口，或从本机选择");
-                ui.add_space(12.);
-                if ui
-                    .add_sized([180., 42.], Button::new("打开文件   Ctrl+O"))
-                    .clicked()
-                {
-                    self.choose(ui.ctx());
-                }
-                if ui
-                    .button(format!(
-                        "切换主题 · {}",
-                        self.history.preferences.theme.name()
-                    ))
-                    .clicked()
-                {
-                    self.history.preferences.theme = self.history.preferences.theme.next();
-                }
-                if !self.history.recent.is_empty() {
-                    ui.add_space(32.);
-                    ui.strong("最近阅读");
+            let empty = self.history.recent.is_empty();
+            let height = ui.available_height();
+            ui.add_space(if empty {
+                (height * 0.5 - 86.).max(12.)
+            } else {
+                height * 0.12
+            });
+            ui.horizontal_top(|ui| {
+                ui.add_space(((ui.available_width() - 440.) * 0.5).max(0.));
+                ui.vertical(|ui| {
+                    ui.set_max_width(440.);
+                    ui.label(RichText::new("开始阅读").size(32.).strong());
                     ui.add_space(6.);
-                    if let Some(path) = self.recent(ui) {
-                        self.open(ui.ctx(), path);
+                    ui.label("选择一本 txt 小说，或者把文件拖进窗口。");
+                    ui.add_space(6.);
+                    let palette = self.history.preferences.theme.palette();
+                    let open = Button::new(
+                        RichText::new("打开文件")
+                            .color(crate::appearance::rgb(palette.accent_text)),
+                    )
+                    .fill(crate::appearance::rgb(palette.accent));
+                    if ui
+                        .add_sized([96., 38.], open)
+                        .on_hover_text("Ctrl+O")
+                        .clicked()
+                    {
+                        self.choose(ui.ctx());
                     }
-                }
+                    if !self.history.recent.is_empty() {
+                        ui.add_space(32.);
+                        ui.strong("最近阅读");
+                        ui.add_space(6.);
+                        if let Some(path) = self.recent(ui) {
+                            self.open(ui.ctx(), path);
+                        }
+                    }
+                });
             });
         });
     }
@@ -90,7 +92,7 @@ impl App {
             .frame(Frame::side_top_panel(ui.style()).inner_margin(8))
             .show(ui, |ui| {
                 if !self.fullscreen {
-                    ui.horizontal_wrapped(|ui| self.reading_tools(ui));
+                    ui.horizontal(|ui| self.reading_tools(ui));
                 }
                 if self.focus_search {
                     self.search_open = true;
@@ -102,14 +104,11 @@ impl App {
     }
 
     fn reading_tools(&mut self, ui: &mut Ui) {
-        ui.menu_button("打开", |ui| {
+        if ui.button("打开").on_hover_text("Ctrl+O").clicked() {
+            self.choose(ui.ctx());
+        }
+        ui.menu_button("最近", |ui| {
             ui.set_width(260.);
-            if ui.button("打开文件    Ctrl+O").clicked() {
-                ui.close();
-                self.choose(ui.ctx());
-            }
-            ui.separator();
-            ui.weak("最近阅读");
             ScrollArea::vertical().max_height(280.).show(ui, |ui| {
                 if let Some(path) = self.recent(ui) {
                     self.open(ui.ctx(), path);
@@ -118,7 +117,7 @@ impl App {
             });
         });
         if ui
-            .toggle_value(&mut self.history.preferences.sidebar, "侧栏")
+            .toggle_value(&mut self.history.preferences.sidebar, "目录")
             .changed()
         {
             self.reveal = true;
@@ -138,57 +137,61 @@ impl App {
             .bookmark_on_line(line.clone())
             .is_some();
         if ui
-            .selectable_label(marked, commands::mark_label(marked))
-            .on_hover_text("切换书签  M")
+            .selectable_label(marked, "书签")
+            .on_hover_text(format!("{}  M", commands::mark_label(marked)))
             .clicked()
         {
             self.toggle_mark(line);
         }
-        ui.separator();
-        if ui
-            .selectable_label(self.search_open, "查找")
-            .on_hover_text("全文搜索  /")
-            .clicked()
-        {
-            self.search_open = !self.search_open;
-            self.focus_search = self.search_open;
-        }
-        if ui.button("排版").clicked() {
-            self.settings = true;
-        }
-        let reader = self.reader.as_mut().unwrap();
-        if reader.scrolling {
-            if ui.button("暂停").on_hover_text("F5").clicked() {
-                reader.scrolling = false;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.menu_button("更多", |ui| {
+                if ui.button("章节规则    Ctrl+R").clicked() {
+                    self.rule_edit = Some(self.history.current().rule.clone());
+                    ui.close();
+                }
+                if ui.button("全屏    Ctrl+P").clicked() {
+                    self.fullscreen(ui.ctx());
+                    ui.close();
+                }
+            });
+            let reader = self.reader.as_mut().unwrap();
+            if reader.scrolling {
+                let speed = &mut self.history.preferences.speed;
+                for (name, delta) in [("加速", 5.), ("减速", -5.)] {
+                    if ui
+                        .button(name)
+                        .on_hover_text(format!("{speed:.0} px/s"))
+                        .clicked()
+                    {
+                        *speed = (*speed + delta).clamp(1., 300.);
+                    }
+                }
             }
-            ui.add(
-                Slider::new(&mut self.history.preferences.speed, 1.0..=300.)
-                    .integer()
-                    .suffix(" px/s"),
-            );
-        }
-        ui.menu_button("更多", |ui| {
-            if !self.reader.as_ref().unwrap().scrolling && ui.button("自动滚动    F5").clicked()
+            if ui
+                .selectable_label(reader.scrolling, "滚动")
+                .on_hover_text("自动滚动  F5")
+                .clicked()
             {
-                self.reader.as_mut().unwrap().scrolling = true;
-                ui.close();
+                reader.scrolling = !reader.scrolling;
             }
-            if ui.button("章节规则    Ctrl+R").clicked() {
-                self.rule_edit = Some(self.history.current().rule.clone());
-                ui.close();
+            if ui.button("排版").clicked() {
+                self.settings = true;
             }
-            if ui.button("全屏    Ctrl+P").clicked() {
-                self.fullscreen(ui.ctx());
-                ui.close();
+            if ui
+                .selectable_label(self.search_open, "搜索")
+                .on_hover_text("全文搜索  /")
+                .clicked()
+            {
+                self.search_open = !self.search_open;
+                self.focus_search = self.search_open;
             }
         });
     }
 
     fn find_bar(&mut self, ui: &mut Ui) {
-        ui.label("全文搜索");
         let mut field = TextEdit::singleline(&mut self.input)
-            .desired_width((ui.available_width() - 375.).clamp(90., 440.))
-            .hint_text("输入关键词，按回车查找")
+            .desired_width((ui.available_width() - 298.).max(90.))
+            .hint_text("搜索…")
             .show(ui);
         let response = field.response;
         if std::mem::take(&mut self.focus_search) {
@@ -205,26 +208,17 @@ impl App {
             self.search();
         }
         let reader = self.reader.as_mut().unwrap();
-        let search = &reader.search;
-        if !search.query.is_empty() {
-            if search.hits.is_empty() {
-                ui.label("无结果");
-            } else {
-                ui.label(format!(
-                    "{}/{}{}",
-                    search.selected + 1,
-                    search.hits.len(),
-                    if search.truncated { "+" } else { "" }
+        for cmd in commands::MATCHES {
+            if ui
+                .add_enabled(!reader.search.hits.is_empty(), Button::new(cmd.label))
+                .on_hover_text(cmd.shortcut)
+                .clicked()
+            {
+                reader.next_match(matches!(
+                    cmd.action,
+                    txtreader_core::Action::NextMatch(true)
                 ));
-                for cmd in commands::MATCHES {
-                    if ui.button(cmd.label).on_hover_text(cmd.shortcut).clicked() {
-                        reader.next_match(matches!(
-                            cmd.action,
-                            txtreader_core::Action::NextMatch(true)
-                        ));
-                        self.reveal = true;
-                    }
-                }
+                self.reveal = true;
             }
         }
         if ui.button("关闭查找").clicked() {
@@ -265,8 +259,12 @@ impl App {
         let progress = reader.book.percent(reader.view.top_line().start);
         let mut change = None;
         Panel::bottom("progress").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.strong(format!("{progress:.2}%"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(format!("进度：{progress:.2}%"));
+                if !reader.search.query.is_empty() {
+                    ui.separator();
+                    ui.label(reader.search.position_label());
+                }
                 ui.separator();
                 ui.menu_button(reader.book.encoding, |ui| {
                     for encoding in [
@@ -287,8 +285,9 @@ impl App {
                 .response
                 .on_hover_text("使用指定编码重新打开");
                 ui.separator();
-                ui.label(format!("{} / {} 章", index + 1, chapters.len()));
-                ui.add(Label::new(&chapters[index].title).truncate());
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(Label::new(&chapters[index].title).truncate());
+                });
             });
         });
         if let Some(encoding) = change {
@@ -308,13 +307,21 @@ impl App {
             .default_size(self.history.preferences.sidebar_width)
             .size_range(200.0..=max)
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(0., 0.);
                 ui.horizontal(|ui| {
                     for (tab, title) in [
                         (Tab::Chapters, "目录"),
                         (Tab::Marks, "书签"),
-                        (Tab::Matches, "结果"),
+                        (Tab::Matches, "搜索"),
                     ] {
-                        if ui.selectable_value(&mut self.tab, tab, title).clicked() {
+                        if ui
+                            .add_sized(
+                                [ui.max_rect().width() / 3., 28.],
+                                Button::selectable(self.tab == tab, title),
+                            )
+                            .clicked()
+                        {
+                            self.tab = tab;
                             self.reveal = true;
                         }
                     }
@@ -368,7 +375,9 @@ impl App {
                             .push_id((tab, offset), |ui| {
                                 ui.add_sized(
                                     [ui.available_width(), row_height],
-                                    Button::selectable(selected == Some(i), &label).truncate(),
+                                    Button::selectable(selected == Some(i), &label)
+                                        .right_text("")
+                                        .truncate(),
                                 )
                                 .on_hover_text(&label)
                             })
@@ -526,7 +535,7 @@ fn preferences(ui: &mut Ui, prefs: &mut Preferences) {
             }
         });
     ui.add(
-        Slider::new(&mut prefs.font_size, 12.0..=48.)
+        Slider::new(&mut prefs.font_size, 12.0..=96.)
             .integer()
             .text("字号"),
     );
@@ -537,7 +546,7 @@ fn preferences(ui: &mut Ui, prefs: &mut Preferences) {
             .text("字距"),
     );
     ui.add(
-        Slider::new(&mut prefs.width, 320.0..=1600.)
+        Slider::new(&mut prefs.width, 320.0..=4096.)
             .integer()
             .text("正文宽度"),
     );

@@ -3,7 +3,7 @@ use super::color;
 use makepad_widgets::{
     makepad_draw::text::{
         color::Color,
-        layouter::LaidoutText,
+        layouter::{LaidoutRow, LaidoutText},
         selection::{Cursor, CursorPosition, Selection},
     },
     *,
@@ -37,6 +37,10 @@ pub struct ReadingText {
     #[rust]
     revision: u64,
     #[rust]
+    visible: Option<txtreader_core::VisiblePage>,
+    #[rust]
+    max_width: f32,
+    #[rust]
     hits: Vec<Range<usize>>,
     #[rust]
     active: Option<usize>,
@@ -63,8 +67,10 @@ fn glyph_color(value: u32) -> Color {
 
 impl ReadingText {
     pub fn update(&mut self, page: &Screen) {
+        self.visible = Some(page.visible.clone());
+        self.max_width = page.width;
         let size = page.font_size * 0.75;
-        let line_height = page.font_size * page.line_spacing;
+        let line_height = page.line_height();
         self.scroll_y = page.scroll_y;
         let style = &mut self.draw_text.text_style;
         if self.revision != page.body_revision
@@ -75,7 +81,7 @@ impl ReadingText {
             self.revision = page.body_revision;
             self.text.clone_from(&page.body);
             self.letter_spacing = page.letter_spacing;
-            self.tracked = TrackedText::new(&page.body, page.font_size, page.letter_spacing);
+            self.tracked = TrackedText::for_screen(page);
             self.selection = Selection::default();
             self.layout = None;
         }
@@ -107,15 +113,26 @@ impl ReadingText {
         self.text.get(range).filter(|text| !text.is_empty())
     }
 
+    fn row_bottom(&self, row: &LaidoutRow) -> f32 {
+        row.origin_in_lpxs.y
+            + (self.line_height - row.ascender_in_lpxs - row.descender_in_lpxs) * 0.5
+    }
+
+    fn row_at(&self, layout: &LaidoutText, y: f32) -> usize {
+        layout.rows.partition_point(|row| self.row_bottom(row) <= y)
+    }
+
     pub fn line_at(&self, cx: &Cx, point: DVec2) -> Option<Range<usize>> {
         let layout = self.layout.as_ref()?;
         let area = self.area.rect(cx);
         if layout.rows.is_empty() || !area.contains(point) {
             return None;
         }
-        let row = layout
-            .rows
-            .get(((point.y - area.pos.y) as f32 / self.line_height) as usize)?;
+        let y = (point.y - area.pos.y) as f32;
+        let row = layout.rows.get(self.row_at(layout, y))?;
+        if y < self.row_bottom(row) - self.line_height {
+            return None;
+        }
         let line = self
             .tracked
             .source(row.text.start_in_parent()..row.text.end_in_parent());
@@ -136,14 +153,17 @@ impl ReadingText {
             &self.tracked.text,
             width,
         );
-        // The core paginates and scrolls by a fixed line height. Font metrics and
-        // emoji fallback can differ on each row, so center every row in that cell.
         let placed = Rc::make_mut(&mut layout);
-        placed.size_in_lpxs.height = placed.rows.len() as f32 * self.line_height;
-        for (index, row) in placed.rows.iter_mut().enumerate() {
-            let middle = (index as f32 + 0.5) * self.line_height;
-            row.origin_in_lpxs.y = middle + (row.ascender_in_lpxs + row.descender_in_lpxs) * 0.5;
+        let mut top = 0.;
+        for row in &mut placed.rows {
+            row.origin_in_lpxs.y =
+                top + (self.line_height + row.ascender_in_lpxs + row.descender_in_lpxs) * 0.5;
+            top += self.line_height;
+            if row.newline {
+                top += self.draw_text.text_style.font_size;
+            }
         }
+        placed.size_in_lpxs.height = top;
         if let Some(hit) = self.hits.iter().find(|r| Some(r.start) == self.active) {
             let hit = self.tracked.display(hit.clone());
             for row in &mut placed.rows {
@@ -165,10 +185,22 @@ impl ReadingText {
 
 impl Widget for ReadingText {
     fn draw_walk(&mut self, cx: &mut Cx2d, _: &mut Scope, mut walk: Walk) -> DrawStep {
+        let viewport_height = cx.turtle().height_left() as f32;
+        walk.width = Size::Fixed(cx.turtle().width_left().min(f64::from(self.max_width)));
         walk.margin.top -= f64::from(self.scroll_y);
         cx.begin_turtle(walk, Layout::default());
         let width = cx.turtle().width_left().max(1.) as f32;
         let layout = self.layout(cx, width);
+        if let Some(visible) = &self.visible
+            && viewport_height > 0.
+        {
+            let count = self.row_at(&layout, viewport_height).max(1);
+            let end = layout.rows.get(count).map_or(self.text.len(), |row| {
+                let start = row.text.start_in_parent();
+                self.tracked.source(start..start).start
+            });
+            visible.report(end);
+        }
         let origin = cx.turtle().pos();
         let mut fill = |selection, bg| {
             self.mark.color = bg;
@@ -223,7 +255,7 @@ impl Widget for ReadingText {
         let cursor = |abs: DVec2| {
             let p = abs - origin;
             layout.position_to_cursor(CursorPosition {
-                row_index: ((p.y as f32 / self.line_height) as usize).min(layout.rows.len() - 1),
+                row_index: self.row_at(layout, p.y as f32).min(layout.rows.len() - 1),
                 x_in_lpxs: p.x as f32,
             })
         };

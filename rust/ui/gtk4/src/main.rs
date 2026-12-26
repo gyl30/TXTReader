@@ -89,6 +89,10 @@ struct Ui {
     body: gtk::TextView,
     sidebar: Row,
     list: gtk::ListBox,
+    bottom: Row,
+    page: gtk::ScrolledWindow,
+    welcome: Row,
+    paragraph: gtk::TextTag,
     status: Label,
     progress: gtk::Scale,
     css: gtk::CssProvider,
@@ -127,19 +131,20 @@ impl Ui {
         button(&bar, "打开", move || {
             let _ = open.send(Message::Open);
         });
+        action(&bar, tx, "最近", Action::Tab(Tab::Recent));
         let [_, prev_chapter, next_chapter, mark] =
             commands::READING.map(|cmd| command(&bar, tx, cmd));
         let spacer = row();
         spacer.set_hexpand(true);
         bar.append(&spacer);
         let start = tx.clone();
-        button(&bar, "查找", move || {
+        button(&bar, "搜索", move || {
             let _ = start.send(Message::SearchFocus);
         })
         .set_tooltip_text(Some("搜索全文（/）"));
         let format = gtk::ToggleButton::with_label("排版");
         bar.append(&format);
-        let auto = action(&bar, tx, "自动滚动", Action::Auto);
+        let auto = action(&bar, tx, "滚动", Action::Auto);
         action(&bar, tx, "全屏", Action::Fullscreen);
         root.append(&bar);
         let find_bar = row();
@@ -192,7 +197,7 @@ impl Ui {
         root.append(&style);
         let middle = gtk::Paned::new(Horizontal);
         middle.set_vexpand(true);
-        middle.set_position(270);
+        middle.set_position(251);
         middle.set_resize_start_child(false);
         root.append(&middle);
         let sidebar = Row::new(Vertical, 6);
@@ -201,7 +206,7 @@ impl Ui {
         for cmd in commands::TABS {
             command(&tabs, tx, cmd);
         }
-        action(&tabs, tx, "最近", Action::Tab(Tab::Recent));
+
         sidebar.append(&tabs);
         let list = gtk::ListBox::new();
         let select = tx.clone();
@@ -233,6 +238,8 @@ impl Ui {
         let active = gtk::TextTag::new(None);
         body.buffer().tag_table().add(&active);
         let tracking = gtk::TextTag::new(None);
+        let paragraph = gtk::TextTag::new(None);
+        body.buffer().tag_table().add(&paragraph);
         body.buffer().tag_table().add(&tracking);
         body.buffer().tag_table().add(&marker);
         reading_menu::install(&body, tx.clone());
@@ -241,7 +248,29 @@ impl Ui {
             .hexpand(true)
             .vexpand(true)
             .build();
-        middle.set_end_child(Some(&page));
+        let column = Row::new(Vertical, 0);
+        let welcome = Row::new(Vertical, 12);
+        welcome.set_halign(gtk::Align::Center);
+        welcome.set_valign(gtk::Align::Center);
+        welcome.set_vexpand(true);
+        welcome.set_width_request(400);
+        let title = Label::new(Some("开始阅读"));
+        title.add_css_class("welcome-title");
+        title.set_xalign(0.);
+        welcome.append(&title);
+        let hint = Label::new(Some("选择一本 txt 小说，或者把文件拖进窗口。"));
+        hint.set_xalign(0.);
+        welcome.append(&hint);
+        let open = tx.clone();
+        let choose = button(&welcome, "打开文件", move || {
+            let _ = open.send(Message::Open);
+        });
+        choose.set_halign(gtk::Align::Start);
+        choose.add_css_class("theme");
+        choose.set_tooltip_text(Some("Ctrl+O"));
+        column.append(&welcome);
+        column.append(&page);
+        middle.set_end_child(Some(&column));
         let scroll = gtk::EventControllerScroll::new(
             gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
         );
@@ -381,6 +410,10 @@ impl Ui {
             body,
             sidebar,
             list,
+            page,
+            welcome,
+            bottom,
+            paragraph,
             status,
             progress,
             css,
@@ -461,6 +494,24 @@ impl Ui {
         dialog.present();
     }
 
+    fn report_visible(&self, s: &Screen) {
+        if !s.loaded || !self.body.is_mapped() {
+            return;
+        }
+        let buffer = self.body.buffer();
+        let start = buffer.start_iter();
+        let mut next = start;
+        let rect = self.body.visible_rect();
+        while self.body.forward_display_line(&mut next) {
+            let bounds = self.body.iter_location(&next);
+            if bounds.y() + bounds.height() > rect.y() + rect.height() {
+                s.report_visible(buffer.text(&start, &next, true).len());
+                return;
+            }
+        }
+        s.report_visible(s.body.len());
+    }
+
     fn render(&self, s: &Screen, old: Option<&Screen>) {
         if old.is_none_or(|p| p.title != s.title) {
             self.window.set_title(Some(&format!("{} · GTK4", s.title)));
@@ -473,6 +524,15 @@ impl Ui {
             }
         }
         self.bar.set_visible(!s.fullscreen);
+        self.header.set_visible(!s.fullscreen);
+        self.bottom
+            .set_visible(!s.fullscreen && (s.loaded || !s.status.is_empty()));
+        self.welcome.set_visible(!s.loaded);
+        self.page.set_visible(s.loaded);
+        if old.is_some_and(|p| p.fullscreen != s.fullscreen) {
+            self.find_bar.set_visible(false);
+            self.body.grab_focus();
+        }
         self.style
             .set_visible(!s.fullscreen && self.format.is_active());
         self.mark.set_label(s.mark_label());
@@ -482,11 +542,8 @@ impl Ui {
             }
         }
         self.speed.set_visible(s.scrolling);
-        self.auto.set_label(if s.scrolling {
-            "暂停"
-        } else {
-            "自动滚动"
-        });
+        self.auto
+            .set_label(if s.scrolling { "暂停" } else { "滚动" });
         self.clear.set_visible(s.enabled(&Action::ClearRecent));
         self.clear.set_label(&s.clear_label());
         self.delete.set_visible(s.tab == Tab::Marks);
@@ -497,7 +554,7 @@ impl Ui {
         self.next.set_sensitive(s.can_next_group);
         self.footer
             .set_visible(s.paged() || s.tab == Tab::Marks || s.enabled(&Action::ClearRecent));
-        self.sidebar.set_visible(s.sidebar && !s.fullscreen);
+        self.sidebar.set_visible(s.sidebar);
         if old.is_none_or(|p| p.status != s.status) {
             self.status.set_text(&s.status);
             self.status.set_tooltip_text(Some(&s.status));
@@ -507,9 +564,13 @@ impl Ui {
             self.find_bar.set_visible(false);
             self.body.grab_focus();
         }
-        if old.is_none_or(|p| p.query != s.query || p.book_revision != s.book_revision) {
+        if old.is_none_or(|p| {
+            p.query != s.query
+                || p.book_revision != s.book_revision
+                || p.has_matches != s.has_matches
+        }) {
             for b in &self.matches {
-                b.set_sensitive(!s.query.is_empty());
+                b.set_sensitive(s.has_matches);
             }
             self.search.set_text(&s.query);
         }
@@ -565,6 +626,20 @@ impl Ui {
             buffer.set_text(&s.body);
             let (start, end) = buffer.bounds();
             buffer.apply_tag(&self.tracking, &start, &end);
+            self.paragraph.set_indent((s.font_size * 2.) as i32);
+            let mut offset = 0;
+            let mut a = start;
+            for line in s.body.split_inclusive('\n') {
+                let mut b = a;
+                b.forward_line();
+                if (offset == 0 && s.indent)
+                    || (offset > 0 && s.headings.binary_search(&offset).is_err())
+                {
+                    buffer.apply_tag(&self.paragraph, &a, &b);
+                }
+                a = b;
+                offset += line.len();
+            }
             // Rust search returns ordered byte ranges. GTK indexes Unicode scalars.
             let mut bytes = 0;
             let mut chars = 0;
@@ -589,11 +664,20 @@ impl Ui {
         {
             scroll.set_value(f64::from(s.scroll_y));
         }
-        let margin = ((self.body.width() - s.width as i32) / 2).max(16);
+        let margin =
+            ((self.body.width() - s.width as i32) / 2).max((self.body.width() / 14).clamp(16, 44));
         self.body.set_left_margin(margin);
         self.body.set_right_margin(margin);
-        let gap = (s.font_size * (s.line_spacing - 1.3)).max(0.) as i32;
-        self.body.set_pixels_below_lines(gap);
+        let gap = (s.line_height() - s.font_size * txtreader_core::history::FONT_LINE_RATIO)
+            .max(0.)
+            .round() as i32;
+        self.body.set_top_margin(if s.headings.first() == Some(&0) {
+            s.font_size as i32
+        } else {
+            12
+        });
+        self.body
+            .set_pixels_below_lines(gap + (s.font_size * 0.75) as i32);
         self.body.set_pixels_inside_wrap(gap);
         self.background.set_sensitive(!s.dynamic);
         if old.is_none_or(|p| p.theme != s.theme) {
@@ -680,6 +764,7 @@ fn main() {
         ctx.iteration(true);
         let mut changed = false;
         let mut focus_marks = false;
+        ui.report_visible(&screen);
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 #[cfg(all(feature = "tray", target_os = "linux"))]
@@ -736,7 +821,9 @@ fn main() {
             }
             changed = true;
         }
-        if (screen.scrolling || screen.dynamic || screen.busy) && last.elapsed() >= interval {
+        if model.needs_reflow()
+            || (screen.scrolling || screen.dynamic || screen.busy) && last.elapsed() >= interval
+        {
             model.dispatch(Action::Tick);
             last = Instant::now();
             changed = true;
@@ -745,7 +832,7 @@ fn main() {
         if size != new_size && new_size.0 > 48 && new_size.1 > 32 {
             size = new_size;
             model.dispatch(Action::Resize {
-                width: (size.0 - 32) as f32,
+                width: (size.0 - 2 * (size.0 / 14).clamp(16, 44)) as f32,
                 height: (size.1 - 24) as f32,
             });
             changed = true;

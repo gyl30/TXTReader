@@ -46,9 +46,11 @@ def send(*keys):
 
 def run_reader(binary, root, check_tray):
     sample = root / "阅读测试.txt"
-    sample.write_text("".join(
-        f"第{n}章 远山\n" + "山色空濛 🌉 moonlight\n" * 80 for n in (1, 2)
-    ))
+    gap = "　\t\n\n" * 1024
+    text = "".join(
+        f"第{n}章 远山\n" + gap + "山色空濛 🌉 moonlight\n" * 80 for n in (1, 2)
+    )
+    sample.write_text(text, encoding="utf-8")
     path = root / "txtreader-rust/history.json"
     path.parent.mkdir()
     path.write_text('{"preferences":{"sidebar":true},"recent":[]}')
@@ -67,11 +69,12 @@ def run_reader(binary, root, check_tray):
             send("j", "j", "j", "j", "bracketleft", "bracketleft")
             send("m")
             initial = wait_for(bookmarks, "书签未写入")
-            assert len(initial) == 1 and initial[0] > 0, initial
+            first_body = text.encode().index("山色".encode())
+            assert len(initial) == 1 and initial[0] >= first_body, initial
             send("apostrophe", "ctrl+p")
             send("Delete", "ctrl+p")
             time.sleep(2.2)
-            assert bookmarks() == initial, "隐藏书签列表时发生误删"
+            assert bookmarks() == initial, "全屏时发生书签误删"
             wid = wait_for(window, "退出全屏后未恢复窗口")
             subprocess.run(["xdotool", "windowfocus", wid], check=True)
             send("apostrophe")

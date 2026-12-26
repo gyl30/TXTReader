@@ -15,12 +15,14 @@ class Window final : public QMainWindow
 {
     Model& model;
     QToolBar* toolbar = addToolBar("阅读");
-    QToolBar* style = nullptr;
     QToolBar* findBar = nullptr;
     QToolBar* footer = nullptr;
     QAction* chapters[2] = {};
     QAction* matches[2] = {};
-    QAction* styleToggle = nullptr;
+    QStackedWidget* pages = new QStackedWidget;
+    QTabBar* tabs = new QTabBar;
+    QListWidget* recent = new QListWidget;
+    QLabel* recentTitle = new QLabel("最近阅读");
     QAction* mark = nullptr;
     QAction* automatic = nullptr;
     QAction* slower = nullptr;
@@ -28,10 +30,11 @@ class Window final : public QMainWindow
     QAction* previous = nullptr;
     QAction* next = nullptr;
     QAction* remove = nullptr;
-    QAction* clear = nullptr;
     QAction* themeAction = nullptr;
     QAction* backgroundAction = nullptr;
     QAction* clearSearch = nullptr;
+    QAction* searchAction = nullptr;
+    QAction* toggleSidebar = nullptr;
     QString activeTheme;
     QLineEdit* search = new QLineEdit;
     QSplitter* split = new QSplitter;
@@ -57,7 +60,8 @@ class Window final : public QMainWindow
         refresh();
     }
 
-    QAction* action(QToolBar* bar, const QString& name, Command cmd, int value = 0)
+    template <typename Container>
+    QAction* action(Container* bar, const QString& name, Command cmd, int value = 0)
     {
         return bar->addAction(name, [this, cmd, value] { send(cmd, value); });
     }
@@ -179,6 +183,113 @@ class Window final : public QMainWindow
         themeAction->setToolTip("当前主题为" + theme.name + "，点击切换");
     }
 
+    QMenu* menu(const QString& title)
+    {
+        auto* button = toolbar->addAction(title);
+        auto* choices = new QMenu(this);
+        button->setMenu(choices);
+        static_cast<QToolButton*>(toolbar->widgetForAction(button))->setPopupMode(QToolButton::InstantPopup);
+        return choices;
+    }
+
+    void populateRecent(QMenu* recents)
+    {
+        recents->clear();
+        const auto names = model.recent();
+        if (names.empty())
+        {
+            recents->addAction("暂无最近阅读")->setEnabled(false);
+            return;
+        }
+        for (size_t i = 0; i < names.size(); ++i)
+            recents->addAction(string(names[i]).replace("&", "&&"),
+                               [this, i]
+                               {
+                                   model.open_recent(i);
+                                   refresh();
+                               });
+        recents->addSeparator();
+        recents->addAction(
+            "清空最近阅读",
+            [this]
+            {
+                const auto question = QString("清空全部 %1 条阅读记录？").arg(model.recent().size());
+                if (QMessageBox::question(this, "清空最近阅读", question, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
+                    send(Command::ClearRecent);
+            });
+    }
+
+    void setupWelcome()
+    {
+        auto* welcome = new QWidget;
+        auto* content = new QWidget;
+        content->setMaximumWidth(440);
+        auto* column = new QVBoxLayout(content);
+        column->setSpacing(12);
+        auto* title = new QLabel("开始阅读");
+        title->setObjectName("welcomeTitle");
+        auto* open = new QPushButton("打开文件");
+        open->setObjectName("welcomeOpenButton");
+        open->setToolTip("Ctrl+O");
+        recentTitle->setObjectName("welcomeRecentTitle");
+        recent->setObjectName("welcomeRecentList");
+        recent->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        column->addStretch(1);
+        column->addWidget(title);
+        column->addWidget(new QLabel("选择一本 txt 小说，或者把文件拖进窗口。"));
+        column->addWidget(open, 0, Qt::AlignLeft);
+        column->addSpacing(24);
+        column->addWidget(recentTitle);
+        column->addWidget(recent, 4);
+        column->addStretch(1);
+        auto* row = new QHBoxLayout(welcome);
+        row->addStretch(1);
+        row->addWidget(content, 100);
+        row->addStretch(1);
+        pages->addWidget(welcome);
+        connect(open, &QPushButton::clicked, this, &Window::choose);
+        const auto read = [this](QListWidgetItem* item)
+        {
+            model.open_recent(recent->row(item));
+            refresh();
+        };
+        connect(recent, &QListWidget::itemClicked, this, read);
+        connect(recent, &QListWidget::itemActivated, this, read);
+    }
+
+    void dragEnterEvent(QDragEnterEvent* event) override
+    {
+        if (event->mimeData()->urls().value(0).isLocalFile())
+            event->acceptProposedAction();
+    }
+
+    void dropEvent(QDropEvent* event) override
+    {
+        const auto file = event->mimeData()->urls().value(0).toLocalFile();
+        if (!file.isEmpty())
+        {
+            send(Command::Open, 0, file);
+            event->acceptProposedAction();
+        }
+    }
+
+    void reportVisible(const Snapshot& s)
+    {
+        if (!s.loaded || s.body.empty() || text->viewport()->height() < 1)
+            return;
+        auto cursor = QTextCursor(text->document());
+        while (cursor.movePosition(QTextCursor::Down))
+        {
+            cursor.movePosition(QTextCursor::StartOfLine);
+            if (text->cursorRect(cursor).bottom() >= text->viewport()->height())
+            {
+                model.visible(s.body_revision, string(s.body).left(cursor.position()).toUtf8().size());
+                return;
+            }
+        }
+        model.visible(s.body_revision, s.body.size());
+    }
+
     void refresh()
     {
         const auto s = model.snapshot(itemsRevision);
@@ -187,19 +298,27 @@ class Window final : public QMainWindow
         setWindowTitle(string(s.title) + " · CXX-Qt");
         if (isFullScreen() != s.fullscreen)
         {
+            hideFind();
             if (s.fullscreen)
                 showFullScreen();
             else
                 showNormal();
         }
         toolbar->setVisible(!s.fullscreen);
-        style->setVisible(!s.fullscreen && styleToggle->isChecked());
-        mark->setText(string(s.mark_label));
+        pages->setCurrentIndex(s.loaded ? 1 : 0);
+        if (s.tab >= 0)
+        {
+            QSignalBlocker block(tabs);
+            tabs->setCurrentIndex(s.tab);
+        }
+        mark->setToolTip(string(s.mark_label) + "（M）");
         mark->setEnabled(s.loaded);
-        automatic->setText(s.scrolling ? "暂停" : "自动滚动");
+        searchAction->setEnabled(s.loaded);
+        toggleSidebar->setEnabled(s.loaded);
+        automatic->setText(s.scrolling ? "暂停" : "滚动");
         automatic->setEnabled(s.loaded);
         for (auto* chapter : chapters) chapter->setEnabled(s.loaded);
-        for (auto* match : matches) match->setEnabled(!s.query.empty());
+        for (auto* match : matches) match->setEnabled(s.has_matches);
         slower->setVisible(s.scrolling);
         faster->setVisible(s.scrolling);
         const bool paged = s.can_prev_group || s.can_next_group;
@@ -209,26 +328,23 @@ class Window final : public QMainWindow
         next->setEnabled(s.can_next_group);
         const bool showMarks = s.marks && !remove->isVisible();
         remove->setVisible(s.marks);
-        remove->setEnabled(s.marks && s.selected >= 0);
-        clear->setVisible(!s.clear_label.empty());
-        clear->setText(string(s.clear_label));
-        footer->setVisible(paged || s.marks || !s.clear_label.empty());
-        sidebar->setVisible(s.sidebar && !s.fullscreen);
-        statusBar()->setVisible(!s.fullscreen);
+        remove->setEnabled(s.marks && !s.fullscreen && s.selected >= 0);
+        footer->setVisible(paged || s.marks);
+        sidebar->setVisible(s.sidebar);
+        statusBar()->setVisible(!s.fullscreen && (s.loaded || !s.status.empty()));
         status->setText(status->fontMetrics().elidedText(string(s.status), Qt::ElideRight, status->width()));
         status->setToolTip(string(s.status));
         progress->setValue(qRound(s.progress * 10000));
-        timer.setInterval(s.scrolling || s.busy ? 24 : 100);
-        if ((s.scrolling || s.dynamic || s.busy) != timer.isActive())
-        {
-            if (s.scrolling || s.dynamic || s.busy)
-                timer.start();
-            else
-                timer.stop();
-        }
         if (itemsRevision != s.items_revision)
         {
             itemsRevision = s.items_revision;
+            if (!s.loaded)
+            {
+                recent->clear();
+                for (const auto& name : model.recent()) recent->addItem(string(name));
+                recent->setVisible(recent->count() > 0);
+                recentTitle->setVisible(recent->count() > 0);
+            }
             items->clear();
             for (const auto& item : s.items)
             {
@@ -238,7 +354,7 @@ class Window final : public QMainWindow
             }
         }
         items->setCurrentRow(s.selected);
-        if (showMarks && s.selected >= 0 && sidebar->isVisible())
+        if (showMarks && !s.fullscreen && s.selected >= 0 && sidebar->isVisible())
             items->setFocus();
         if (bookRevision != s.book_revision)
         {
@@ -258,7 +374,7 @@ class Window final : public QMainWindow
         if (colorsChanged)
             text->setStyleSheet(paper);
         QFont font = text->font();
-        font.setFamily(s.family.empty() ? QApplication::font().family() : string(s.family));
+        font.setFamily(s.family.empty() ? QStringLiteral("Noto Sans CJK SC") : string(s.family));
         font.setPixelSize(qRound(s.font));
         font.setLetterSpacing(QFont::AbsoluteSpacing, s.letter_spacing);
         text->setFont(font);
@@ -267,23 +383,47 @@ class Window final : public QMainWindow
         {
             bodyRevision = s.body_revision;
             text->setPlainText(string(s.body));
+            auto* root = text->document()->rootFrame();
+            auto frame = root->frameFormat();
+            frame.setTopMargin(!s.headings.empty() && s.headings[0] == 0 ? s.font : 4.);
+            root->setFrameFormat(frame);
         }
-        const int margin = qMax(12, (text->viewport()->width() - qRound(s.width)) / 2);
-        const qreal lineHeight = s.spacing * s.font;
+        const int margin = qMax(qBound(16, text->viewport()->width() / 14, 44), (text->viewport()->width() - qRound(s.width)) / 2);
+        const qreal lineHeight = s.line_height;
         if (changed || lastMargin != margin || lastHeight != lineHeight)
         {
             lastMargin = margin;
             lastHeight = lineHeight;
-            auto block = text->textCursor();
-            block.select(QTextCursor::Document);
+            auto block = QTextCursor(text->document());
             QTextBlockFormat format;
             format.setLineHeight(lineHeight, QTextBlockFormat::FixedHeight);
             format.setLeftMargin(margin);
             format.setRightMargin(margin);
-            block.mergeBlockFormat(format);
+            format.setBottomMargin(s.font * 0.75);
+            const auto source = string(s.body);
+            size_t start = 0;
+            block.beginEditBlock();
+            do
+            {
+                const auto paragraph = block.block();
+                const bool heading = std::binary_search(s.headings.begin(), s.headings.end(), start);
+                format.setTextIndent(
+                    (start == 0 ? s.indent : !heading) ? qMin(2.0 * s.font, qMax(0.0, text->viewport()->width() - 2.0 * margin - 2.0 * s.font)) : 0.);
+                format.setTopMargin(heading ? s.font : 0.);
+                block.setBlockFormat(format);
+                start += source.mid(paragraph.position(), paragraph.length()).toUtf8().size();
+            } while (block.movePosition(QTextCursor::NextBlock));
+            block.endEditBlock();
         }
         if (s.scrolling || changed)
             text->verticalScrollBar()->setValue(qRound(s.scroll_y));
+        reportVisible(s);
+        const bool fast = s.scrolling || model.busy();
+        timer.setInterval(fast ? 24 : 100);
+        if (fast || s.dynamic)
+            timer.start();
+        else
+            timer.stop();
         if (!changed && !colorsChanged)
             return;
         QList<QTextEdit::ExtraSelection> ranges;
@@ -341,7 +481,7 @@ class Window final : public QMainWindow
             }
             if (search->hasFocus())
                 return false;
-            if (key->key() == Qt::Key_Slash)
+            if (key->key() == Qt::Key_Slash && searchAction->isEnabled())
             {
                 showFind();
                 return true;
@@ -372,18 +512,26 @@ class Window final : public QMainWindow
     explicit Window(Model& model) : model(model)
     {
         toolbar->addAction("打开", [this] { choose(); });
-        action(toolbar, "侧栏", Command::ToggleSidebar);
+        auto* recents = menu("最近");
+        connect(recents, &QMenu::aboutToShow, this, [this, recents] { populateRecent(recents); });
+        toggleSidebar = action(toolbar, "目录", Command::ToggleSidebar);
+        toolbar->addSeparator();
         chapters[0] = action(toolbar, "上章", Command::Chapter, -1);
         chapters[1] = action(toolbar, "下章", Command::Chapter, 1);
-        mark = action(toolbar, "添加书签", Command::Mark);
+        mark = action(toolbar, "书签", Command::Mark);
+        toolbar->addSeparator();
         auto* spacer = new QWidget;
         spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         toolbar->addWidget(spacer);
-        toolbar->addAction("查找", this, &Window::showFind)->setToolTip("搜索全文（/）");
-        styleToggle = toolbar->addAction("排版");
-        styleToggle->setCheckable(true);
-        automatic = action(toolbar, "自动滚动", Command::Auto);
-        action(toolbar, "全屏", Command::Fullscreen);
+        searchAction = toolbar->addAction("搜索", this, &Window::showFind);
+        searchAction->setToolTip("搜索全文（/）");
+        auto* style = menu("排版");
+        automatic = action(toolbar, "滚动", Command::Auto);
+        slower = action(toolbar, "减速", Command::Speed, -1);
+        faster = action(toolbar, "加速", Command::Speed, 1);
+        auto* more = menu("更多");
+        more->addAction("章节规则", [this] { rule(); });
+        action(more, "全屏", Command::Fullscreen);
         addToolBarBreak();
         findBar = addToolBar("全文搜索");
         findBar->setMovable(false);
@@ -398,12 +546,14 @@ class Window final : public QMainWindow
         };
         connect(search, &QLineEdit::returnPressed, this, find);
         findBar->addAction("查找", find);
-        matches[0] = action(findBar, "上一条", Command::Find, -1);
-        matches[1] = action(findBar, "下一条", Command::Find, 1);
-        clearSearch = findBar->addAction("关闭查找", this, &Window::closeFind);
-        addToolBarBreak();
-        style = addToolBar("排版");
-        connect(styleToggle, &QAction::toggled, style, &QToolBar::setVisible);
+        matches[0] = action(findBar, "上一个", Command::Find, -1);
+        matches[1] = action(findBar, "下一个", Command::Find, 1);
+        clearSearch = search->addAction(QIcon(), QLineEdit::TrailingPosition);
+        clearSearch->setToolTip("清除");
+        clearSearch->setVisible(false);
+        connect(clearSearch, &QAction::triggered, search, &QLineEdit::clear);
+        connect(search, &QLineEdit::textChanged, this, [this](const QString& value) { clearSearch->setVisible(!value.isEmpty()); });
+        findBar->addAction("关闭查找", this, &Window::closeFind);
         style->addAction("字体", this, &Window::chooseFont);
         action(style, "字号−", Command::FontSize, -1);
         action(style, "字号+", Command::FontSize, 1);
@@ -416,32 +566,44 @@ class Window final : public QMainWindow
         themeAction = style->addAction("主题", [this] { send(Command::Theme); });
         backgroundAction = style->addAction("背景", [this] { send(Command::Background); });
         action(style, "动态", Command::Dynamic);
-        style->addAction("章节规则", [this] { rule(); });
+
         split->setObjectName("readingSplitter");
         sidebar->setObjectName("readingSidebar");
         search->setObjectName("searchInput");
         toolbar->setMovable(false);
-        style->setMovable(false);
-        setCentralWidget(split);
+        setCentralWidget(pages);
+        setupWelcome();
+        pages->addWidget(split);
+        setAcceptDrops(true);
+        text->setAcceptDrops(false);
+        split->setHandleWidth(1);
+        split->setChildrenCollapsible(false);
         split->addWidget(sidebar);
         split->addWidget(text);
         split->setStretchFactor(0, 0);
         split->setStretchFactor(1, 1);
         sidebar->setMinimumWidth(212);
         auto* layout = new QVBoxLayout(sidebar);
-        auto* tabs = new QToolBar;
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+        sidebar->setAttribute(Qt::WA_StyledBackground);
+        tabs->setObjectName("sidebarTabs");
+        tabs->setDrawBase(false);
+        tabs->setExpanding(true);
+        tabs->addTab("目录");
+        tabs->addTab("书签");
+        tabs->addTab("搜索");
+        connect(
+            tabs, &QTabBar::currentChanged, this, [this](int i) { send(i == 0   ? Command::Chapters
+                                                                       : i == 1 ? Command::Marks
+                                                                                : Command::Matches); });
         layout->addWidget(tabs);
-        action(tabs, "目录", Command::Chapters);
-        action(tabs, "书签", Command::Marks);
-        action(tabs, "结果", Command::Matches);
-        action(tabs, "最近", Command::Recent);
         layout->addWidget(items);
         footer = new QToolBar;
         layout->addWidget(footer);
         previous = action(footer, "上组", Command::ListPage, -1);
         next = action(footer, "下组", Command::ListPage, 1);
         remove = action(footer, "删除书签", Command::DeleteMark);
-        clear = action(footer, "清空最近", Command::ClearRecent);
         items->setTextElideMode(Qt::ElideRight);
         items->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         connect(items, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) { send(Command::Item, items->row(item)); });
@@ -449,6 +611,8 @@ class Window final : public QMainWindow
         activate->setContext(Qt::WidgetShortcut);
         connect(activate, &QShortcut::activated, this, [this] { send(Command::Item, items->currentRow()); });
         text->setReadOnly(true);
+        text->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        text->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         text->setFont(preferences.value("font", text->font()).value<QFont>());
         text->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(text,
@@ -485,12 +649,10 @@ class Window final : public QMainWindow
         status->setTextFormat(Qt::PlainText);
         status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         statusBar()->addWidget(status, 2);
-        auto* pages = new QToolBar;
-        slower = action(pages, "减速", Command::Speed, -1);
-        faster = action(pages, "加速", Command::Speed, 1);
-        action(pages, "上页", Command::Page, -1);
-        action(pages, "下页", Command::Page, 1);
-        statusBar()->addWidget(pages);
+        auto* pageActions = new QToolBar;
+        action(pageActions, "上页", Command::Page, -1);
+        action(pageActions, "下页", Command::Page, 1);
+        statusBar()->addWidget(pageActions);
         statusBar()->addWidget(progress, 1);
         progress->setRange(0, 10000);
         connect(progress, &QSlider::sliderMoved, this, [this](int value) { send(Command::Jump, value); });
@@ -501,12 +663,13 @@ class Window final : public QMainWindow
                 this,
                 [this]
                 {
-                    this->model.resize(text->viewport()->width() - 36, text->viewport()->height() - 16);
+                    this->model.resize(text->viewport()->width() - 2 * qBound(16, text->viewport()->width() / 14, 44),
+                                       text->viewport()->height() - 16);
                     refresh();
                 });
-        QMainWindow::setMinimumSize(660, 430);
-        QMainWindow::resize(1100, 760);
-        split->setSizes({240, 840});
+        QMainWindow::setMinimumSize(720, 430);
+        QMainWindow::resize(1100, 768);
+        split->setSizes({251, 849});
         window_chrome::install(this);
         qApp->installEventFilter(this);
         text->setFocus();

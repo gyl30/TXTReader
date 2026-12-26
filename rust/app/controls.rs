@@ -5,6 +5,8 @@ use eframe::egui::{self, Key, Modifiers, ViewportCommand};
 impl App {
     pub(super) fn fullscreen(&mut self, ctx: &egui::Context) {
         self.fullscreen = !self.fullscreen;
+        self.search_open = false;
+        self.focus_search = false;
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
     }
 

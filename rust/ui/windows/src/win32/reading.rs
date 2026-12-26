@@ -1,5 +1,7 @@
 use super::*;
-use windows::Win32::UI::Controls::{EM_CHARFROMPOS, EM_LINEFROMCHAR, EM_LINEINDEX, EM_LINELENGTH};
+use windows::Win32::UI::Controls::{
+    EM_CHARFROMPOS, EM_LINEFROMCHAR, EM_LINEINDEX, EM_LINELENGTH, EM_POSFROMCHAR,
+};
 
 pub(super) fn family(s: &Screen) -> &str {
     if s.font_family.is_empty() {
@@ -72,6 +74,46 @@ fn line_at(body: HWND, point: POINT, text: &str) -> Option<std::ops::Range<usize
         (offset == units).then_some(text.len())
     };
     Some(byte(start)?..byte(start.checked_add(len)?)?)
+}
+
+pub(super) fn report_visible(body: HWND, screen: &Screen) -> Result<()> {
+    let mut rect = RECT::default();
+    unsafe {
+        GetClientRect(body, &mut rect)?;
+    }
+    let mut chars = screen.body.char_indices();
+    let mut units = 0;
+    for row in 1..=screen.body.len() {
+        let mut pos = POINT::default();
+        let index = unsafe {
+            let start = SendMessageW(body, EM_LINEINDEX, Some(WPARAM(row)), None).0;
+            if start < 0 {
+                break;
+            }
+            SendMessageW(
+                body,
+                EM_POSFROMCHAR,
+                Some(WPARAM(&raw mut pos as usize)),
+                Some(LPARAM(start)),
+            );
+            start as usize
+        };
+        if pos.y + screen.line_height().ceil() as i32 > rect.bottom {
+            if let Some((offset, _)) = chars.find(|(_, ch)| {
+                if units >= index {
+                    return true;
+                }
+                units += ch.len_utf16();
+                false
+            }) {
+                screen.report_visible(offset);
+                return Ok(());
+            }
+            break;
+        }
+    }
+    screen.report_visible(screen.body.len());
+    Ok(())
 }
 
 pub(super) fn popup(owner: HWND, body: HWND, pos: POINT, s: &Screen) -> Result<Option<Action>> {

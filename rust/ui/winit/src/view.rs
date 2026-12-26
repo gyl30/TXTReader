@@ -1,4 +1,4 @@
-use super::{Bounds, Control, Reader};
+use super::{Bounds, Control, Panel as Tools, Reader};
 use txtreader_core::{Action::*, Screen, Tab as Panel, commands};
 
 impl Reader {
@@ -18,23 +18,43 @@ impl Reader {
         };
         let Bounds(x, y, w, h) = area;
         let p = self.theme.palette();
-        self.canvas.fill(area, p.border);
+        let flat = matches!(
+            self.theme,
+            txtreader_core::theme::Theme::Light | txtreader_core::theme::Theme::Dark
+        ) && self.menu.is_none();
+        let entry = matches!(control, Control::Run(Tab(_) | Item(_)));
+        self.canvas
+            .fill(area, if flat { p.window } else { p.border });
         self.canvas.fill(
             Bounds(x + 1., y + 1., w - 2., h - 2.),
-            if selected {
+            if flat && selected && entry {
+                p.selected
+            } else if selected {
                 p.accent
             } else if enabled && area.contains(self.pointer) {
                 p.hover
+            } else if flat {
+                if entry { p.sidebar } else { p.window }
             } else {
                 p.base
             },
         );
+        if flat && selected && entry {
+            self.canvas.fill(
+                if matches!(control, Control::Run(Tab(_))) {
+                    Bounds(x, y + h - 2., w, 2.)
+                } else {
+                    Bounds(x, y, 3., h)
+                },
+                p.accent,
+            );
+        }
         self.canvas.label(
             Bounds(x + 8., y, w - 12., h),
             label,
             if !enabled {
                 p.muted
-            } else if selected {
+            } else if selected && !(flat && entry) {
                 p.accent_text
             } else {
                 p.text
@@ -62,17 +82,16 @@ impl Reader {
 
     fn sidebar(&mut self, state: &Screen, top: f32, h: f32) {
         for (i, (name, tab)) in [
-            ("最近", Panel::Recent),
             ("目录", Panel::Chapters),
             ("书签", Panel::Marks),
-            ("结果", Panel::Matches),
+            ("搜索", Panel::Matches),
         ]
         .into_iter()
         .enumerate()
         {
             self.button(
                 state,
-                Bounds(10. + i as f32 * 52., top, 48., 32.),
+                Bounds(10. + i as f32 * 77., top, 76., 32.),
                 name,
                 Control::Run(Tab(tab)),
                 state.tab == tab,
@@ -94,7 +113,7 @@ impl Reader {
                 Bounds(
                     10.,
                     top + 38. + (i - self.list_offset) as f32 * 32.,
-                    204.,
+                    228.,
                     30.,
                 ),
                 title,
@@ -128,7 +147,7 @@ impl Reader {
     }
 
     pub fn paint(&mut self) -> Screen {
-        use Control::{Find, Open as Browse, Rule as EditRule, Run, Settings};
+        use Control::{Find, Open as Browse, Rule as EditRule, Run, Toggle};
         let width = self.canvas.pixels.width() as f32 / self.canvas.scale;
         let height = self.canvas.pixels.height() as f32 / self.canvas.scale;
         self.controls.clear();
@@ -136,26 +155,38 @@ impl Reader {
         self.theme = prefs.theme;
         let p = self.theme.palette();
         self.canvas.fill(Bounds(0., 0., width, height), p.window);
-        let mut top = 8.;
         let tools = !self.desktop.fullscreen();
+        let mut top = if tools { 8. } else { 0. };
+        let split = width < 850.;
+        if !tools {
+            self.panel = Tools::Reading;
+            if self.editor.is_none() {
+                self.searching = false;
+            }
+        }
         let searching = self.editor.is_some() || (tools && self.searching);
         if tools {
             top += self.theme.caption(width).height + 38.;
-            if self.settings {
-                top += 38.;
+            if self.panel != Tools::Reading {
+                top += if split && self.panel == Tools::Settings {
+                    76.
+                } else {
+                    38.
+                };
             }
         }
         if searching {
             top += 40.;
         }
         self.sidebar = if self.desktop.sidebar_visible() {
-            224.
+            248.
         } else {
             0.
         };
-        let h = height - top - 60.;
+        let h = height - top - if tools { 42. } else { 0. };
         let area = Bounds(self.sidebar, top, width - self.sidebar, h);
-        let line_width = (area.2 - 48.).min(prefs.width);
+        let margin = (prefs.font_size * 0.75).min(area.2 * 0.1);
+        let line_width = (area.2 - 2. * margin).min(prefs.width);
         self.desktop.dispatch(Resize {
             width: line_width,
             height: h - 36.,
@@ -175,22 +206,64 @@ impl Reader {
                 &state,
                 12.,
                 y,
-                std::iter::once(("打开", Browse)).chain(reading).chain([
-                    ("搜索", Find),
-                    ("排版", Settings),
-                    ("字体", Control::FontFamily),
-                    ("章节规则", EditRule),
-                ]),
+                [("打开", Browse), ("最近", Run(Tab(Panel::Recent)))]
+                    .into_iter()
+                    .chain(reading),
             );
-            if self.settings {
-                self.toolbar(
+            let x = width - if state.scrolling { 316. } else { 214. };
+            let mut x = self.toolbar(
+                &state,
+                x,
+                y,
+                [
+                    ("搜索", Find),
+                    ("排版", Toggle(Tools::Settings)),
+                    (if state.scrolling { "暂停" } else { "滚动" }, Run(Auto)),
+                ],
+            );
+            if state.scrolling {
+                x = self.toolbar(
                     &state,
-                    12.,
-                    y + 38.,
-                    commands::APPEARANCE
-                        .iter()
-                        .map(|cmd| (cmd.label, Run(cmd.action.clone()))),
+                    x,
+                    y,
+                    commands::SPEED
+                        .into_iter()
+                        .map(|cmd| (cmd.label, Run(cmd.action))),
                 );
+            }
+            self.toolbar(&state, x, y, [("更多", Toggle(Tools::More))]);
+            match self.panel {
+                Tools::More => {
+                    self.toolbar(
+                        &state,
+                        width - 298.,
+                        y + 38.,
+                        [
+                            ("章节规则", EditRule),
+                            ("卷首", Run(Home)),
+                            ("卷尾", Run(End)),
+                            ("全屏", Run(Fullscreen)),
+                        ],
+                    );
+                }
+                Tools::Settings => {
+                    for (row, cmds) in commands::APPEARANCE
+                        .chunks(if split { 6 } else { 11 })
+                        .enumerate()
+                    {
+                        let y = y + 38. * (row + 1) as f32;
+                        let x = self.toolbar(
+                            &state,
+                            12.,
+                            y,
+                            cmds.iter().map(|cmd| (cmd.label, Run(cmd.action.clone()))),
+                        );
+                        if !split || row == 1 {
+                            self.toolbar(&state, x, y, [("字体", Control::FontFamily)]);
+                        }
+                    }
+                }
+                Tools::Reading => {}
             }
         }
         if searching {
@@ -254,63 +327,87 @@ impl Reader {
                 .fill(Bounds(0., top, self.sidebar, h), p.sidebar);
             self.sidebar(&state, top, h);
         }
+        if !state.loaded {
+            self.canvas.page = None;
+            let x = self.sidebar + ((area.2 - 420.) * 0.5).max(20.);
+            let y = top + h * 0.5 - 65.;
+            self.canvas.text(
+                Bounds(x, y, 260., 48.),
+                "开始阅读",
+                super::canvas::TextStyle {
+                    size: 30.,
+                    stride: 48.,
+                    tracking: 0.,
+                    ink: p.text,
+                },
+                None,
+            );
+            self.canvas.label(
+                Bounds(x, y + 50., area.2 - 36., 28.),
+                "选择一本 txt 小说，或者把文件拖进窗口。",
+                p.muted,
+            );
+            self.button(
+                &state,
+                Bounds(x, y + 94., 86., 34.),
+                "打开文件",
+                Browse,
+                true,
+            );
+            self.canvas.label(
+                Bounds(12., height - 40., width - 24., 30.),
+                &state.status,
+                p.text,
+            );
+            if tools {
+                self.frame_border(width, height);
+            }
+            return state;
+        }
         self.canvas.fill(area, state.paper);
+        let inset = if state.headings.first() == Some(&0) {
+            (state.font_size * 1.1).min(h * 0.15)
+        } else {
+            0.
+        };
         let body = Bounds(
             area.0 + (area.2 - line_width) * 0.5,
-            top + 18.,
+            top + inset,
             line_width,
-            h - 36.,
+            h - inset,
         );
         self.canvas.text(
             body,
             &state.body,
             super::canvas::TextStyle {
                 size: state.font_size,
-                stride: state.font_size * state.line_spacing,
+                stride: state.line_height(),
                 tracking: state.letter_spacing,
                 ink: state.ink,
             },
             Some(&state),
         );
-        let bar = Bounds(0., height - 56., width, 6.);
+        if !tools {
+            self.draw_menu(&state, width, height);
+            return state;
+        }
+        let bar = Bounds(0., height - 42., width, 4.);
         self.canvas.fill(bar, p.border);
         self.canvas
-            .fill(Bounds(0., bar.1, state.progress * width, 6.), p.accent);
+            .fill(Bounds(0., bar.1, state.progress * width, 4.), p.accent);
         self.controls.push((bar, Control::Progress(bar)));
-        let mut x = self.toolbar(
-            &state,
-            12.,
-            height - 40.,
-            [
-                ("卷首", Run(Home)),
-                ("上页", Run(Page(-1))),
-                (if state.scrolling { "暂停" } else { "滚动" }, Run(Auto)),
-                ("下页", Run(Page(1))),
-                ("卷尾", Run(End)),
-                (
-                    if state.fullscreen { "退出" } else { "全屏" },
-                    Run(Fullscreen),
-                ),
-            ],
-        );
-        if state.scrolling {
-            x = self.toolbar(
-                &state,
-                x,
-                height - 40.,
-                commands::SPEED
-                    .iter()
-                    .map(|c| (c.label, Run(c.action.clone()))),
-            );
-        }
         self.canvas.label(
-            Bounds(x, height - 40., width - x - 12., 30.),
+            Bounds(12., height - 36., width - 134., 30.),
             &state.status,
             p.text,
         );
-        if !state.fullscreen {
-            self.frame_border(width, height);
-        }
+        self.toolbar(
+            &state,
+            width - 112.,
+            height - 36.,
+            [("上页", Run(Page(-1))), ("下页", Run(Page(1)))],
+        );
+        self.frame_border(width, height);
         self.draw_menu(&state, width, height);
         state
     }

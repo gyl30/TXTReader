@@ -210,6 +210,7 @@ impl App {
         let action = reader.view.show(
             ui,
             &reader.book.text,
+            &reader.book.chapters,
             prefs,
             &reader.search,
             &self.history.current().bookmarks,
@@ -251,8 +252,10 @@ impl App {
             self.toolbar(ui);
         }
         self.notifications(ui);
-        if chrome && self.reader.is_some() {
-            self.status(ui);
+        if self.reader.is_some() {
+            if !self.fullscreen {
+                self.status(ui);
+            }
             if self.history.preferences.sidebar {
                 self.sidebar(ui);
             }

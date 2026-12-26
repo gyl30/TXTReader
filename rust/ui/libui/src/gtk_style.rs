@@ -78,6 +78,7 @@ impl Style {
             button {{ {buttons} color: @ink; box-shadow: none; text-shadow: none; min-width: 18px; padding: 1px 10px; }}
             button:hover, menuitem:hover {{ background: @hover; color: @ink; }}
             button:disabled {{ color: #{:06x}; }}
+            label#reader-heading {{ font-size: 32px; font-weight: bold; }}
             button#reader-theme, menuitem:selected, selection {{ color: @contrast; background: @accent; }}
             button#reader-theme:hover {{ box-shadow: inset 0 0 0 1px @contrast; }}
             entry, textview, textview text {{ background: @base; color: @ink; border-color: @edge; }}
@@ -133,6 +134,24 @@ unsafe extern "C" {
 unsafe extern "C" {
     fn g_list_nth_data(list: Handle, index: u32) -> Handle;
     fn g_list_free(list: Handle);
+}
+
+pub fn welcome(window: &libui::controls::Window, title: &Label, open: &Button) {
+    // SAFETY: GTK copies the names of these live widgets on the UI thread.
+    unsafe {
+        bind_key::<0x6f>(
+            libui_ffi::uiControlHandle(window.ptr().cast()) as Handle,
+            open,
+        );
+        gtk_widget_set_name(
+            libui_ffi::uiControlHandle(title.ptr().cast()) as Handle,
+            c"reader-heading".as_ptr(),
+        );
+        gtk_widget_set_name(
+            libui_ffi::uiControlHandle(open.ptr().cast()) as Handle,
+            c"reader-theme".as_ptr(),
+        );
+    }
 }
 
 pub fn ellipsize(label: &Label, list: &Combobox) {
@@ -222,7 +241,7 @@ unsafe extern "C" fn shortcut<const KEY: u32>(
         if gdk_event_get_keyval(event, &mut key) != 0
             && (key == KEY || (KEY == 0xff0d && key == 0xff8d))
             && gdk_event_get_state(event, &mut modifiers) != 0
-            && modifiers & (1 | 4 | 8) == if KEY == 0x70 { 4 } else { 0 }
+            && modifiers & (1 | 4 | 8) == if matches!(KEY, 0x70 | 0x6f) { 4 } else { 0 }
             && gtk_widget_is_visible(widget) != 0
             && gtk_widget_is_visible(button) != 0
             && gtk_widget_is_sensitive(button) != 0

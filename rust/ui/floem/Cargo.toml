@@ -6,6 +6,6 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-txtreader-core.workspace = true
+txtreader-core = { workspace = true, features = ["x11"] }
 floem = { version = "0.2", default-features = false, features = ["vger"] }
 rfd.workspace = true

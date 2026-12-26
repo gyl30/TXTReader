@@ -123,7 +123,7 @@ struct PageLayout {
     width: f64,
     capacity: usize,
     tracked: TrackedText,
-    lines: Vec<Range<usize>>,
+    lines: Vec<(Range<usize>, f64)>,
 }
 
 impl PageLayout {
@@ -132,10 +132,22 @@ impl PageLayout {
         let mut lines = Vec::new();
         let mut start = 0;
         'page: for logical in tracked.text.split('\n') {
+            let offset = tracked.source(start..start).start;
+            let indent = if offset == 0 {
+                s.indent
+            } else {
+                s.headings.binary_search(&offset).is_err()
+            };
+            let mut inset = if indent {
+                (2. * f64::from(s.font_size)).min(width / 2.)
+            } else {
+                0.
+            };
             let end = start + logical.len();
             loop {
-                let stop = tracked.row_end(start..end, |text| measure(text, font) <= width);
-                lines.push(start..stop);
+                let stop = tracked.row_end(start..end, |text| measure(text, font) <= width - inset);
+                lines.push((start..stop, inset));
+                inset = 0.;
                 if lines.len() >= capacity {
                     break 'page;
                 }
@@ -185,9 +197,10 @@ extern "C" fn draw(h: *mut uiAreaHandler, _: *mut uiArea, p: *mut uiAreaDrawPara
     if w < 48. || h < 48. {
         return;
     }
+    let available = w - 2. * (w / 14.).clamp(16., 44.);
     if page.size.replace((w, h)) != (w, h) {
         let _ = page.tx.send(Message::Act(Action::Resize {
-            width: (w - 36.) as f32,
+            width: available as f32,
             height: (h - 24.) as f32,
         }));
     }
@@ -237,10 +250,15 @@ extern "C" fn draw(h: *mut uiAreaHandler, _: *mut uiArea, p: *mut uiAreaDrawPara
         Italic: uiTextItalicNormal,
         Stretch: uiTextStretchNormal,
     };
-    let width = f64::from(s.width).min(w - 36.);
-    let step = f64::from(s.font_size * s.line_spacing);
+    let width = f64::from(s.width).min(available);
+    let step = f64::from(s.line_height());
     let (r, g, b) = color(s.ink);
-    let mut y = 10. - f64::from(s.scroll_y);
+    let top = if s.headings.first() == Some(&0) {
+        f64::from(s.font_size)
+    } else {
+        10.
+    };
+    let mut y = top - f64::from(s.scroll_y);
     let capacity = (h / step).ceil() as usize + 2;
     let mut cache = page.layout.borrow_mut();
     if cache
@@ -265,7 +283,15 @@ extern "C" fn draw(h: *mut uiAreaHandler, _: *mut uiArea, p: *mut uiAreaDrawPara
         .collect();
     let mut rows = page.rows.borrow_mut();
     rows.clear();
-    for &Range { start, end } in &layout.lines {
+    let mut visible = s.body.len();
+    for &(Range { start, end }, inset) in &layout.lines {
+        if start > 0 && tracked.text[..start].ends_with('\n') {
+            y += f64::from(s.font_size) * 0.75;
+        }
+        if start > 0 && y + step > h {
+            visible = tracked.source(start..start).start;
+            break;
+        }
         let top = y;
         let line = &tracked.text[start..end];
         if !line.is_empty()
@@ -309,13 +335,13 @@ extern "C" fn draw(h: *mut uiAreaHandler, _: *mut uiArea, p: *mut uiAreaDrawPara
                 let mut params = uiDrawTextLayoutParams {
                     String: text,
                     DefaultFont: &mut font,
-                    Width: width,
+                    Width: width - inset,
                     Align: uiDrawTextAlignLeft,
                 };
                 let layout = uiDrawNewTextLayout(&mut params);
                 let (mut measured, mut height) = (0., 0.);
                 uiDrawTextLayoutExtents(layout, &mut measured, &mut height);
-                uiDrawText(p.Context, layout, (w - width) / 2., y);
+                uiDrawText(p.Context, layout, (w - width) / 2. + inset, y);
                 uiDrawFreeTextLayout(layout);
                 uiFreeAttributedString(text);
                 y += step.max(height);
@@ -324,8 +350,6 @@ extern "C" fn draw(h: *mut uiAreaHandler, _: *mut uiArea, p: *mut uiAreaDrawPara
             y += step;
         }
         rows.push((top..y, tracked.source(start..end)));
-        if y >= h {
-            break;
-        }
     }
+    s.report_visible(visible);
 }

@@ -2,11 +2,13 @@ use crate::{
     Action, Screen, Tab, background, book,
     history::{History, Store},
     jobs::{Document, Latest, OpenRequest, OpenResult, Searches},
-    layout::{Anchor, Layout, Lines, block_starts},
+    layout::{Anchor, Layout, Lines, block_starts, paragraph_ranges, paragraph_start},
     search::{Search, excerpt},
 };
 
 use std::{
+    collections::VecDeque,
+    ops::Range,
     path::PathBuf,
     sync::{Arc, OnceLock},
     time::Instant,
@@ -17,6 +19,7 @@ const LIST_SIZE: usize = 200;
 struct Reading {
     book: Document,
     position: usize,
+    first_text: usize,
     search: Search,
     anchor: Anchor,
     blocks: Vec<usize>,
@@ -38,8 +41,9 @@ impl Reading {
         }
     }
 
-    fn top_line(&self, layout: &Layout) -> std::ops::Range<usize> {
-        self.position..self.lines(layout).forward(self.position, 1)
+    fn top_line(&self, layout: &Layout) -> Range<usize> {
+        let start = self.position.max(self.first_text);
+        start..self.lines(layout).row_end(start)
     }
 
     fn page_end(&self, layout: &Layout) -> usize {
@@ -71,16 +75,90 @@ impl Reading {
     }
 }
 
+struct PageParagraph {
+    display_start: usize,
+    source: Range<usize>,
+}
+
 #[derive(Default)]
 struct Page {
+    start: usize,
     stop: usize,
+    body: String,
+    paragraphs: Vec<PageParagraph>,
+    indent: bool,
+    headings: Vec<usize>,
     at_end: bool,
     active_hit: Option<usize>,
-    highlights: Vec<std::ops::Range<usize>>,
+    highlights: Vec<Range<usize>>,
+}
+
+impl Page {
+    fn new(r: &Reading, stop: usize, at_end: bool) -> Self {
+        let text = &r.book.text;
+        let start = r.position;
+        let paragraph = paragraph_start(text, start);
+        let mut page = Self {
+            start,
+            stop,
+            at_end,
+            ..Self::default()
+        };
+        for range in paragraph_ranges(text, start..stop) {
+            page.paragraphs.push(PageParagraph {
+                display_start: page.body.len(),
+                source: range.clone(),
+            });
+            page.body.push_str(&text[range.clone()]);
+            if text[range.end..stop].contains('\n') {
+                page.body.push('\n');
+            }
+        }
+        for c in r.book.chapters[r.chapter()..]
+            .iter()
+            .take_while(|c| c.offset < stop)
+        {
+            if c.offset >= paragraph.unwrap_or(start)
+                && !matches!(c.title.as_str(), "[全文]" | "[前言]")
+            {
+                page.headings.push(page.display(c.offset));
+            }
+        }
+        page.indent = paragraph.is_some() && page.headings.first() != Some(&0);
+        for (hit, active) in r.search.visible(start..stop) {
+            let local = page.display(hit.start)..page.display(hit.end);
+            if !local.is_empty() {
+                if active {
+                    page.active_hit = Some(local.start);
+                }
+                page.highlights.push(local);
+            }
+        }
+        page
+    }
+
+    fn display(&self, offset: usize) -> usize {
+        let i = self.paragraphs.partition_point(|p| p.source.end < offset);
+        self.paragraphs.get(i).map_or(self.body.len(), |p| {
+            p.display_start + offset.saturating_sub(p.source.start)
+        })
+    }
+
+    fn source(&self, offset: usize) -> usize {
+        if offset == self.body.len() {
+            return self.stop;
+        }
+        let i = self
+            .paragraphs
+            .partition_point(|p| p.display_start <= offset);
+        let p = &self.paragraphs[i - 1];
+        p.source.start + (offset - p.display_start)
+    }
 }
 
 #[derive(Default)]
 struct ViewCache {
+    visible: crate::VisiblePage,
     items: OnceLock<Arc<Vec<String>>>,
     page: OnceLock<Page>,
     items_revision: u64,
@@ -90,6 +168,7 @@ struct ViewCache {
 
 pub struct Desktop {
     cache: ViewCache,
+    previous_pages: VecDeque<usize>,
     clear_pending: bool,
     history: History,
     store: Option<Store>,
@@ -131,6 +210,7 @@ impl Desktop {
     fn with_history(history: History, store: Option<Store>, notice: String) -> Self {
         Self {
             cache: ViewCache::default(),
+            previous_pages: VecDeque::new(),
             clear_pending: false,
             history,
             store,
@@ -174,6 +254,7 @@ impl Desktop {
         let record = self.history.current();
         let mut reading = Reading {
             blocks: block_starts(&book.text, 64 * 1024),
+            first_text: book.text.len() - book.text.trim_start().len(),
             book,
             position: record.position,
             search: Search::default(),
@@ -248,9 +329,43 @@ impl Desktop {
         }
     }
 
+    pub fn clear_recent_confirmed(&mut self) {
+        self.history.clear_recent(self.reading.is_some());
+        self.clear_pending = false;
+        if self.tab == Tab::Recent {
+            self.cache.items.take();
+            self.cache.items_revision += 1;
+        }
+        self.dirty = true;
+        self.flush();
+    }
+
+    pub fn recent(&self) -> &[crate::history::Record] {
+        &self.history.recent
+    }
+
+    pub fn report_visible(&self, revision: u64, end: usize) {
+        if revision == self.cache.body_revision && self.cache.page.get().is_some() {
+            self.cache.visible.report(end);
+        }
+    }
+
+    fn visible_end(&self) -> Option<usize> {
+        let r = self.reading.as_ref()?;
+        let page = self.cache.page.get()?;
+        if page.start != r.position {
+            return None;
+        }
+        let end = self.cache.visible.end(&page.body)?;
+        Some(page.source(end + usize::from(page.body[end..].starts_with('\n'))))
+    }
+
     pub fn dispatch(&mut self, action: Action) {
         use Action::*;
         let before = self.history.preferences.clone();
+        let size = self.size;
+        let turning = matches!(action, Page(1 | -1));
+        let reindex = matches!(action, Rule(_));
         if matches!(
             action,
             Chapter(_)
@@ -273,6 +388,12 @@ impl Desktop {
             .reading
             .as_ref()
             .map(|r| (r.position, r.search.active()));
+        if matches!(action, Tick | Resize { .. })
+            && let Some(start) = self.reflow_target()
+            && let Some(r) = &mut self.reading
+        {
+            r.position = start;
+        }
         let mut new_book = false;
         let mut new_search = matches!(action, Search(_));
         if matches!(action, Tick) {
@@ -299,8 +420,7 @@ impl Desktop {
             || new_search
             || matches!(action, Rule(_))
             || (self.tab == crate::Tab::Marks
-                && matches!(action, ToggleMark | ToggleMarkAt { .. } | DeleteMark))
-            || (self.clear_pending && matches!(action, ClearRecent));
+                && matches!(action, ToggleMark | ToggleMarkAt { .. } | DeleteMark));
         if !matches!(action, ClearRecent | Tick | Resize { .. }) {
             self.clear_pending = false;
         }
@@ -318,7 +438,7 @@ impl Desktop {
             );
         match action {
             Open(path) => self.open(path),
-            Tab(tab) => {
+            Tab(tab) if self.reading.is_some() => {
                 self.fullscreen = false;
                 self.tab = tab;
                 prefs.sidebar = true;
@@ -334,12 +454,12 @@ impl Desktop {
             Item(i) => self.item(i, &layout),
             ToggleSidebar => prefs.sidebar = !prefs.sidebar,
             FontFamily(name) => prefs.font_family = name,
-            Font(n) => prefs.font_size = (prefs.font_size + n as f32).clamp(12., 48.),
+            Font(n) => prefs.font_size = (prefs.font_size + n as f32 * 8. / 3.).clamp(12., 96.),
             Spacing(n) => prefs.line_spacing = (prefs.line_spacing + n as f32 * 0.1).clamp(1., 3.),
             LetterSpacing(n) => {
                 prefs.letter_spacing = (prefs.letter_spacing + n as f32 * 0.5).clamp(0., 12.)
             }
-            Width(n) => prefs.width = (prefs.width + n as f32 * 40.).clamp(320., 1600.),
+            Width(n) => prefs.width = (prefs.width + n as f32 * 40.).clamp(320., 4096.),
             Speed(n) => prefs.speed = (prefs.speed + n as f32 * 5.).clamp(1., 300.),
             Background if !prefs.dynamic => {
                 prefs.set_background((prefs.background() + 1) % background::PAPERS.len())
@@ -355,13 +475,11 @@ impl Desktop {
             }
             ClearRecent if self.tab == crate::Tab::Recent && self.clear_count() > 0 => {
                 if self.clear_pending {
-                    self.history.clear_recent(self.reading.is_some());
-                    self.clear_pending = false;
-                    self.dirty = true;
+                    self.clear_recent_confirmed();
                 } else {
                     self.clear_pending = true;
-                    return;
                 }
+                return;
             }
             _ => self.read_action(action),
         }
@@ -377,34 +495,33 @@ impl Desktop {
                 self.dirty = true;
             }
         }
-        if self.scroll.is_some()
-            && self
-                .reading
-                .as_ref()
-                .is_some_and(|r| r.page_end(&new_layout) == r.book.text.len())
-        {
-            self.scroll = None;
-        }
         if list_changed || prev_list != (self.tab, self.list_base) {
             self.cache.items.take();
             self.cache.items_revision += 1;
         }
-        if new_book
-            || was_scrolling != self.scroll.is_some()
+        let moved = prev_position
+            != self
+                .reading
+                .as_ref()
+                .map(|r| (r.position, r.search.active()));
+        let reflow = size != self.size
             || before.font_family != self.history.preferences.font_family
             || before.font_size != self.history.preferences.font_size
             || before.letter_spacing != self.history.preferences.letter_spacing
             || before.line_spacing != self.history.preferences.line_spacing
-            || before.width != self.history.preferences.width
+            || before.width != self.history.preferences.width;
+        if new_book || reflow || reindex || (!turning && moved) {
+            self.previous_pages.clear();
+        }
+        if new_book
+            || reflow
+            || moved
             || new_search
-            || prev_position
-                != self
-                    .reading
-                    .as_ref()
-                    .map(|r| (r.position, r.search.active()))
-            || layout != new_layout
+            || reindex
+            || was_scrolling != self.scroll.is_some()
         {
             self.cache.page.take();
+            self.cache.visible = crate::VisiblePage::default();
             self.cache.body_revision += 1;
         }
         self.dirty |= before != self.history.preferences;
@@ -415,11 +532,12 @@ impl Desktop {
 
     fn read_action(&mut self, action: Action) {
         use Action::*;
+        let visible_end = self.visible_end();
         let Some(r) = &mut self.reading else { return };
         let prefs = &self.history.preferences;
         let layout = Layout::new(self.size, prefs);
         let speed = prefs.speed;
-        let stride = prefs.font_size * prefs.line_spacing;
+        let stride = prefs.line_height();
         let sidebar = prefs.sidebar;
         let record = self.history.current_mut();
         let text = &r.book.text;
@@ -431,6 +549,23 @@ impl Desktop {
                 {
                     r.move_to_row(r.book.chapters[i].offset);
                 }
+            }
+            Page(1) => {
+                let end = visible_end.unwrap_or_else(|| r.page_end(&layout));
+                if end < text.len() {
+                    if self.previous_pages.len() == 512 {
+                        self.previous_pages.pop_front();
+                    }
+                    self.previous_pages.push_back(r.position);
+                    r.move_to_row(end);
+                }
+            }
+            Page(-1) => {
+                let start = self
+                    .previous_pages
+                    .pop_back()
+                    .unwrap_or_else(|| r.lines(&layout).backward(r.position, layout.rows));
+                r.move_to_row(start);
             }
             Page(n) => lines = n.saturating_mul(layout.rows as i32),
             HalfPage(n) => lines = n.saturating_mul(layout.rows.div_ceil(2) as i32),
@@ -473,20 +608,16 @@ impl Desktop {
                 if revision != self.cache.body_revision || line.start > line.end {
                     return;
                 }
-                let stop = r
-                    .lines(&layout)
-                    .forward(r.position, layout.rows + usize::from(self.scroll.is_some()));
-                let page = &text[r.position..stop];
-                let Some(row) = page.get(line.clone()) else {
+                let Some(page) = self.cache.page.get() else {
                     return;
                 };
-                if line.start == page.len()
-                    || row.contains('\n')
-                    || (row.is_empty() && !page[line.start..].starts_with('\n'))
-                {
+                let Some(row) = page.body.get(line.clone()) else {
+                    return;
+                };
+                if row.is_empty() || row.contains('\n') {
                     return;
                 }
-                record.toggle_bookmark(r.position + line.start..r.position + line.end);
+                record.toggle_bookmark(page.source(line.start)..page.source(line.end));
                 self.dirty = true;
             }
             DeleteMark if self.tab == crate::Tab::Marks && sidebar && !self.fullscreen => {
@@ -513,7 +644,9 @@ impl Desktop {
                 Err(e) => self.notice = e.to_string(),
             },
             Auto => {
-                self.scroll = if self.scroll.is_some() || r.page_end(&layout) == text.len() {
+                self.scroll = if self.scroll.is_some()
+                    || visible_end.unwrap_or_else(|| r.page_end(&layout)) == text.len()
+                {
                     None
                 } else {
                     Some(Instant::now())
@@ -523,6 +656,10 @@ impl Desktop {
             }
             Tick => {
                 let Some(last) = &mut self.scroll else { return };
+                if visible_end.unwrap_or_else(|| r.page_end(&layout)) == text.len() {
+                    self.scroll = None;
+                    return;
+                }
                 self.pixels += last.elapsed().as_secs_f32().min(1.) * speed;
                 *last = Instant::now();
 
@@ -540,23 +677,16 @@ impl Desktop {
             if lines < 0 {
                 r.move_to_row(r.lines(&layout).backward(r.position, n));
             } else {
-                let end = r.page_end(&layout);
+                let end = visible_end.unwrap_or_else(|| r.page_end(&layout));
                 if end == len {
                     self.scroll = None;
                     return;
                 }
-                let next = if n == layout.rows {
-                    end
-                } else {
-                    r.lines(&layout).forward(r.position, n)
-                };
+                let next = r.lines(&layout).forward(r.position, n).min(end);
                 if next < len {
                     r.move_to_row(next);
                 } else {
                     r.place(Anchor::End, &layout);
-                }
-                if self.scroll.is_some() && r.page_end(&layout) == len {
-                    self.scroll = None;
                 }
             }
         }
@@ -565,7 +695,11 @@ impl Desktop {
 
     /// Window chrome needed to measure the reading area before building a page.
     pub fn sidebar_visible(&self) -> bool {
-        !self.fullscreen && (self.history.preferences.sidebar || self.reading.is_none())
+        if self.reading.is_some() {
+            self.history.preferences.sidebar
+        } else {
+            !self.history.recent.is_empty()
+        }
     }
 
     pub fn preferences(&self) -> &crate::history::Preferences {
@@ -576,8 +710,22 @@ impl Desktop {
         self.reading.as_ref().map_or("", |r| &r.search.query)
     }
 
+    pub fn needs_reflow(&self) -> bool {
+        self.reflow_target().is_some()
+    }
+
+    fn reflow_target(&self) -> Option<usize> {
+        let r = self.reading.as_ref()?;
+        let end = self.visible_end()?;
+        match r.anchor {
+            Anchor::Match(at) if at > r.position && at + r.search.query.len() > end => Some(at),
+            Anchor::End if end < r.book.text.len() => Some(end),
+            _ => None,
+        }
+    }
+
     pub fn busy(&self) -> bool {
-        self.opening.busy() || self.searches.busy()
+        self.opening.busy() || self.searches.busy() || self.needs_reflow()
     }
 
     pub fn fullscreen(&self) -> bool {
@@ -627,7 +775,10 @@ impl Desktop {
         let colors = background::highlights(prefs.background(), paper);
         let mut screen = Screen {
             title: "TXTReader".into(),
-            body: "打开本地文本，或从最近阅读中选择一本书。".into(),
+            body: "开始阅读\n选择一本 txt 小说，或者把文件拖进窗口。".into(),
+            visible: self.cache.visible.clone(),
+            indent: false,
+            headings: Vec::new(),
             status: String::new(),
             items: self.list_items(end),
             items_revision: self.cache.items_revision,
@@ -649,7 +800,7 @@ impl Desktop {
                 .filter(|i| (self.list_base..end).contains(i))
                 .map(|i| i - self.list_base),
             tab: self.tab,
-            sidebar: prefs.sidebar || self.reading.is_none(),
+            sidebar: self.sidebar_visible(),
             font_family: prefs.font_family.clone(),
             font_size: prefs.font_size,
             line_spacing: prefs.line_spacing,
@@ -690,49 +841,37 @@ impl Desktop {
                 } else {
                     end
                 };
-                let mut page = Page {
-                    stop,
-                    at_end: end == text.len(),
-                    ..Page::default()
-                };
-                for (hit, active) in r.search.visible(r.position..stop) {
-                    let local = hit.start - r.position..hit.end - r.position;
-                    if active {
-                        page.active_hit = Some(local.start);
-                    }
-                    page.highlights.push(local);
-                }
-                page
+                Page::new(r, stop, end == text.len())
             });
             let stop = page.stop;
+            screen.headings.clone_from(&page.headings);
+            screen.indent = page.indent;
             let from = record.bookmarks.partition_point(|&at| at < r.position);
             let to = record.bookmarks.partition_point(|&at| at < stop);
-            screen
-                .bookmarks
-                .extend(record.bookmarks[from..to].iter().map(|at| at - r.position));
+            screen.bookmarks.extend(
+                record.bookmarks[from..to]
+                    .iter()
+                    .map(|&at| page.display(at)),
+            );
             screen.highlights.clone_from(&page.highlights);
             screen.active_hit = page.active_hit;
-            screen.body = text[r.position..stop].to_owned();
-            screen.progress = if page.at_end {
-                1.
-            } else {
-                (r.book.percent(r.position) / 100.) as f32
-            };
+            screen.body.clone_from(&page.body);
+            screen.progress =
+                if page.at_end && self.visible_end().is_none_or(|end| end == text.len()) {
+                    1.
+                } else {
+                    (r.book.percent(r.position) / 100.) as f32
+                };
             screen.status = format!(
-                "{:.2}%   {}   {}/{}",
+                "{:.2}%   {}   第 {} / {} 章",
                 r.book.percent(r.position),
                 r.book.encoding,
                 chapter + 1,
                 r.book.chapters.len()
             );
             if !screen.query.is_empty() {
-                let n = r.search.hits.len();
-                screen.status.push_str(&format!(
-                    "   搜索 {}/{}{}",
-                    if n == 0 { 0 } else { r.search.selected + 1 },
-                    n,
-                    if r.search.truncated { "+" } else { "" }
-                ));
+                screen.status.push_str("   搜索 ");
+                screen.status.push_str(&r.search.position_label());
             }
             screen.status.push_str("  ");
             screen.status.push_str(&r.book.chapters[chapter].title);

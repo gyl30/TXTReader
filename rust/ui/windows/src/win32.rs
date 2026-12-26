@@ -35,6 +35,8 @@ const DISMISS: usize = 8;
 const STATUS: usize = 9;
 const FONT_FAMILY: usize = 10;
 const RESET_FONT: usize = 11;
+const START: usize = 12;
+const WELCOME: usize = 13;
 // The SDK defines TBM_GETPOS as WM_USER, which windows-rs does not re-export.
 const TBM_GETPOS: u32 = WM_USER;
 const FIRST_ACTION: usize = 100;
@@ -123,7 +125,7 @@ fn child(parent: HWND, class: PCWSTR, caption: &str, id: usize, style: i32) -> R
             &HSTRING::from(caption),
             WS_CHILD
                 | WS_VISIBLE
-                | if id == STATUS {
+                | if matches!(id, STATUS | WELCOME) {
                     WINDOW_STYLE(0)
                 } else {
                     WS_TABSTOP
@@ -174,14 +176,15 @@ fn rich_text(hwnd: HWND, s: &Screen, replace: bool) {
     {
         *dest = ch;
     }
-    let spacing = PARAFORMAT2 {
+    let mut spacing = PARAFORMAT2 {
         Base: PARAFORMAT {
             cbSize: size_of::<PARAFORMAT2>() as u32,
-            dwMask: PFM_LINESPACING,
+            dwMask: PFM_LINESPACING | PFM_SPACEAFTER | PFM_STARTINDENT | PFM_OFFSET,
             ..Default::default()
         },
+        dySpaceAfter: (s.font_size * 0.75 * 15.) as i32,
         bLineSpacingRule: 4,
-        dyLineSpacing: (s.font_size * s.line_spacing * 15.) as i32,
+        dyLineSpacing: (s.line_height() * 15.) as i32,
         ..Default::default()
     };
     unsafe {
@@ -203,13 +206,35 @@ fn rich_text(hwnd: HWND, s: &Screen, replace: bool) {
             Some(WPARAM(SCF_ALL as usize)),
             Some(LPARAM(&fmt as *const _ as isize)),
         );
-        SendMessageW(hwnd, EM_SETSEL, None, Some(LPARAM(-1)));
-        SendMessageW(
-            hwnd,
-            EM_SETPARAFORMAT,
-            None,
-            Some(LPARAM(&spacing as *const _ as isize)),
-        );
+        let mut offset = 0;
+        let mut position = 0;
+        for line in s.body.split_inclusive('\n') {
+            let indent = if offset == 0 {
+                s.indent
+            } else {
+                s.headings.binary_search(&offset).is_err()
+            };
+            spacing.Base.dxStartIndent = if indent {
+                (s.font_size * 30.) as i32
+            } else {
+                0
+            };
+            spacing.Base.dxOffset = -spacing.Base.dxStartIndent;
+            SendMessageW(
+                hwnd,
+                EM_SETSEL,
+                Some(WPARAM(position)),
+                Some(LPARAM(position as isize)),
+            );
+            SendMessageW(
+                hwnd,
+                EM_SETPARAFORMAT,
+                None,
+                Some(LPARAM(&spacing as *const _ as isize)),
+            );
+            offset += line.len();
+            position += line.encode_utf16().count();
+        }
         fmt.Base.dwEffects = CFE_EFFECTS::default();
         // RichEdit uses UTF-16 offsets. Count each span only once.
         let (mut byte, mut units) = (0, 0);
@@ -257,6 +282,7 @@ struct Window {
     restore: Option<RECT>,
     query: HWND,
     body: HWND,
+    welcome: HWND,
     list: HWND,
     progress: HWND,
     status: HWND,
@@ -311,9 +337,17 @@ impl Window {
                 Ok(())
             };
             button(OPEN, "打开", 56)?;
+            button(START, "打开文件", 110)?;
+            let welcome = child(
+                hwnd,
+                w!("STATIC"),
+                "开始阅读\r\n选择一本 txt 小说，或者把文件拖进窗口。",
+                WELCOME,
+                0,
+            )?;
             for (action, caption) in [
                 (Action::Tab(Tab::Recent), "最近"),
-                (ToggleSidebar, "侧栏"),
+                (ToggleSidebar, "目录"),
                 (Chapter(-1), "上章"),
                 (Chapter(1), "下章"),
                 (Page(-1), "上页"),
@@ -327,7 +361,7 @@ impl Window {
                 )?;
                 actions.push(action);
             }
-            button(SEARCH, "查找", 56)?;
+            button(SEARCH, "搜索", 56)?;
             let query = child(hwnd, w!("EDIT"), "", 0, ES_AUTOHSCROLL | WS_BORDER.0 as i32)?;
             button(APPLY, "查找", 84)?;
             for cmd in txtreader_core::commands::MATCHES {
@@ -371,6 +405,7 @@ impl Window {
                 restore: None,
                 query,
                 body,
+                welcome,
                 list,
                 status,
                 progress,
@@ -432,7 +467,7 @@ impl Window {
             GetClientRect(self.hwnd, &mut rect)?;
         }
         let full = s.fullscreen;
-        let sidebar = s.sidebar && !full;
+        let sidebar = s.sidebar;
         let bar = if full { 0 } else { 45 };
         let extra = if !full && self.editor.is_some() {
             40
@@ -447,7 +482,16 @@ impl Window {
         let width = (rect.right - left - 26).min(s.width as i32).max(1);
         let height = (rect.bottom - bar * 2 - extra - 18).max(1);
         let x = left + (rect.right - left - width) / 2;
-        place(self.body, x, bar + extra + 9, width, height, true);
+        place(self.body, x, bar + extra + 9, width, height, s.loaded);
+        let welcome_x = left + ((rect.right - left - 400) / 2).max(12);
+        place(
+            self.welcome,
+            welcome_x,
+            rect.bottom / 2 - 60,
+            (rect.right - welcome_x - 10).min(400),
+            48,
+            !s.loaded,
+        );
         place(self.list, 6, bar + extra + 9, left - 10, height, sidebar);
         place(
             self.status,
@@ -479,6 +523,10 @@ impl Window {
         let mut top = 8;
         let mut second = query_width + 13;
         for b in &self.buttons {
+            if b.id == START {
+                place(b.handle, welcome_x, rect.bottom / 2, b.width, 32, !s.loaded);
+                continue;
+            }
             let action = self.action(b.id);
             let hit = matches!(action, Some(NextMatch(_)));
             let editor = matches!(b.id, APPLY | DISMISS) || hit;
@@ -631,19 +679,21 @@ impl Window {
             }
         }
         let replace = previous.is_none_or(|p| p.body_revision != s.body_revision);
-        if replace
-            || previous.is_some_and(|p| {
-                p.ink != s.ink
-                    || p.font_family != s.font_family
-                    || p.line_spacing != s.line_spacing
-                    || p.letter_spacing != s.letter_spacing
-                    || p.font_size != s.font_size
-                    || !s.highlights.is_empty()
-                        && (p.match_bg, p.match_fg, p.match_tint)
-                            != (s.match_bg, s.match_fg, s.match_tint)
-            })
+        if s.loaded
+            && (replace
+                || previous.is_some_and(|p| {
+                    p.ink != s.ink
+                        || p.font_family != s.font_family
+                        || p.line_spacing != s.line_spacing
+                        || p.letter_spacing != s.letter_spacing
+                        || p.font_size != s.font_size
+                        || !s.highlights.is_empty()
+                            && (p.match_bg, p.match_fg, p.match_tint)
+                                != (s.match_bg, s.match_fg, s.match_tint)
+                }))
         {
             rich_text(self.body, &s, replace);
+            reading::report_visible(self.body, &s)?;
         }
         // Scroll the RichEdit layout itself so the native selection and
         // EM_CHARFROMPOS use the same coordinates as the glyphs.
@@ -700,7 +750,7 @@ impl Window {
 
     fn command(&mut self, id: usize) {
         match id {
-            OPEN => {
+            OPEN | START => {
                 if let Some(path) = file_dialog(self.hwnd) {
                     self.reader.dispatch(Open(path));
                 }

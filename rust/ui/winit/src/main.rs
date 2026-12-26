@@ -19,6 +19,13 @@ use winit::{
     window::{Fullscreen, Window, WindowId},
 };
 
+#[derive(Clone, Copy, PartialEq)]
+enum Panel {
+    Reading,
+    Settings,
+    More,
+}
+
 #[derive(Clone)]
 enum Control {
     Run(Action),
@@ -28,7 +35,7 @@ enum Control {
     FontFamily,
     Submit,
     Rule,
-    Settings,
+    Toggle(Panel),
     Progress(Bounds),
 }
 
@@ -58,7 +65,7 @@ struct Reader {
     menu: Option<reading::Menu>,
     clipboard: Option<arboard::Clipboard>,
     dragging: bool,
-    settings: bool,
+    panel: Panel,
     list_offset: usize,
     list_extent: usize,
     sidebar: f32,
@@ -68,6 +75,9 @@ struct Reader {
 impl Reader {
     fn activate(&mut self, control: Control) {
         self.list_focus = None;
+        if self.panel == Panel::More && !matches!(control, Control::Toggle(_)) {
+            self.panel = Panel::Reading;
+        }
         match control {
             Control::Copy => self.copy(),
             Control::Run(cmd) => {
@@ -110,7 +120,13 @@ impl Reader {
                 };
                 self.editor = Some(Editor { field, input });
             }
-            Control::Settings => self.settings = !self.settings,
+            Control::Toggle(panel) => {
+                self.panel = if self.panel == panel {
+                    Panel::Reading
+                } else {
+                    panel
+                }
+            }
             Control::Progress(area) => self
                 .desktop
                 .dispatch(Action::Jump((self.pointer.0 - area.0) / area.2)),
@@ -188,7 +204,7 @@ impl Reader {
             (false, "escape") if !self.desktop.fullscreen() && self.searching => {
                 self.searching = false
             }
-            (false, "escape") if self.settings => self.settings = false,
+            (false, "escape") if self.panel != Panel::Reading => self.panel = Panel::Reading,
             _ => {
                 self.desktop.key(&name, ctrl, self.modifiers.shift_key());
             }
@@ -259,7 +275,7 @@ impl App {
         if window.fullscreen().is_some() != state.fullscreen {
             window.set_fullscreen(state.fullscreen.then_some(Fullscreen::Borderless(None)));
         }
-        if state.busy || state.scrolling || state.dynamic {
+        if ui.desktop.busy() || state.scrolling || state.dynamic {
             let ms = if state.scrolling { 25 } else { 100 };
             ui.next_tick
                 .get_or_insert(Instant::now() + Duration::from_millis(ms));
@@ -317,8 +333,8 @@ impl ApplicationHandler<AppEvent> for App {
                             )
                             .ok(),
                         )
-                        .with_inner_size(LogicalSize::new(1060, 760))
-                        .with_min_inner_size(LogicalSize::new(760, 420)),
+                        .with_inner_size(LogicalSize::new(1100, 768))
+                        .with_min_inner_size(LogicalSize::new(720, 430)),
                 )
                 .expect("无法创建窗口"),
             )
@@ -402,6 +418,7 @@ impl ApplicationHandler<AppEvent> for App {
                     && let Some(index) = page.hit(ui.pointer)
                 {
                     ui.editor = None;
+                    ui.panel = Panel::Reading;
                     ui.dragging = true;
                     ui.canvas.selection = index..index;
                 }
@@ -458,6 +475,7 @@ impl ApplicationHandler<AppEvent> for App {
                     ui.book_revision = revision;
                     ui.editor = None;
                     ui.searching = false;
+                    ui.panel = Panel::Reading;
                     ui.menu = None;
                     ui.controls.clear();
                     ui.canvas.page = None;
@@ -500,7 +518,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         menu: None,
         clipboard: None,
         dragging: false,
-        settings: false,
+        panel: Panel::Reading,
         list_offset: 0,
         list_extent: 0,
         sidebar: 0.,

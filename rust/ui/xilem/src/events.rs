@@ -32,6 +32,7 @@ pub enum Input {
     EditRule,
     Search,
     Resize(f32, f32),
+    Measured,
     #[cfg(all(feature = "tray", target_os = "linux"))]
     Tray(TrayEvent),
 }
@@ -64,7 +65,7 @@ impl Events {
     pub fn theme(&self, value: Theme) {
         *self.0.theme.lock().unwrap() = value;
     }
-    fn send(&self, input: Input) {
+    pub(super) fn send(&self, input: Input) {
         if let Some(proxy) = self.0.proxy.get() {
             let _ = proxy.message(input);
         }
@@ -109,6 +110,11 @@ pub fn handle(s: &mut State, input: Input) {
             *s.events.0.field.lock().unwrap() = Some(usize::from(rule && s.searching));
         }
         Input::Resize(width, height) => s.size = (width, height),
+        Input::Measured => {
+            if s.desktop.needs_reflow() {
+                s.desktop.dispatch(Action::Tick);
+            }
+        }
     }
 }
 

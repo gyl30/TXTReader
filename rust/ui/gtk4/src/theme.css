@@ -5,7 +5,7 @@ headerbar windowcontrols button { border: none; background: transparent; color: 
 headerbar windowcontrols button:hover { background: @hover; color: @ink; }
 headerbar windowcontrols button.close:hover { background: #c42b1c; color: white; }
 button, entry, spinbutton { color: @ink; background: @base; border: 1px solid @edge; border-radius: 4px; box-shadow: none; text-shadow: none; }
-button { min-height: 26px; min-width: 20px; padding: 1px 10px; background: @win; }
+button { min-height: 26px; min-width: 20px; padding: 1px 6px; background: @win; }
 button:hover, modelbutton:hover { background: @hover; }
 button:active, button:checked { background: @selected; }
 button:disabled, entry placeholder, .status { color: @muted; }
@@ -22,3 +22,4 @@ paned > separator, scale trough { background: @edge; }
 scale highlight, scale slider { background: @accent; border-color: @accent; }
 scrollbar, scrollbar trough { background: transparent; }
 scrollbar slider { background: @muted; }
+label.welcome-title { font-weight: bold; font-size: 32px; }

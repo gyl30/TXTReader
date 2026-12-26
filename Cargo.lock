@@ -13116,6 +13116,7 @@ dependencies = [
  "thiserror 2.0.24",
  "unicode-segmentation",
  "unicode-width 0.2.3",
+ "x11rb",
 ]
 
 [[package]]

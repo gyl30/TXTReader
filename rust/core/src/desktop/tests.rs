@@ -52,6 +52,21 @@ fn novel(dir: &Path) -> PathBuf {
 }
 
 #[test]
+fn welcome_keeps_recent_books_when_reading_shortcuts_are_pressed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    d.flush();
+    drop(d);
+    let mut d = session(dir.path());
+    let recent = d.screen().items;
+    assert_eq!(recent.len(), 1);
+    d.key("'", false, false);
+    assert_eq!(d.screen().items, recent);
+    assert_eq!(d.tab(), crate::Tab::Recent);
+}
+
+#[test]
 fn navigation_search_bookmark_and_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = novel(dir.path());
@@ -120,7 +135,7 @@ fn paging_visits_every_byte_once_and_stops_at_end() {
     d.dispatch(Home);
     d.dispatch(Auto);
     d.scroll = Some(Instant::now() - std::time::Duration::from_secs(1));
-    d.dispatch(Speed(2));
+    d.dispatch(Speed(20));
     d.dispatch(Tick);
     assert!(d.screen().progress > 0.);
     d.dispatch(Jump(1.));
@@ -209,7 +224,7 @@ fn palettes_layout_and_chrome_are_independent() {
     let s = session(dir.path()).screen();
     assert!(s.dynamic);
     assert!(!s.fullscreen);
-    assert_eq!((s.font_size, s.width), (48., 320.));
+    assert_eq!((s.font_size, s.width), (96., 320.));
 }
 
 #[test]
@@ -431,7 +446,7 @@ fn end_tracks_the_last_page_until_the_reader_moves_away() {
         d.dispatch(action);
         for height in [230., 84., 396.] {
             d.dispatch(Resize {
-                width: 140.,
+                width: 420.,
                 height,
             });
             assert_eq!(d.screen().progress, 1.);
@@ -442,7 +457,7 @@ fn end_tracks_the_last_page_until_the_reader_moves_away() {
         }
         d.dispatch(Page(-1));
         d.dispatch(Resize {
-            width: 140.,
+            width: 420.,
             height: 140.,
         });
         assert!(d.screen().progress < 1.);
@@ -711,4 +726,163 @@ fn scrolling_moves_within_a_row_without_invalidating_text_or_losing_the_tail() {
     d.dispatch(Auto);
     assert_eq!(d.screen().scroll_y, 0.);
     assert_eq!(original.body, d.screen().body);
+}
+
+#[test]
+fn page_turns_follow_the_rendered_wraps_and_ignore_old_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let path = dir.path().join("夜航.txt");
+    let text = "第1章 夜航\n001 WELCOME TO MOONLIGHT BAY 夜\n002 江水\n003 新月\n";
+    std::fs::write(&path, text).unwrap();
+    d.dispatch(Open(path));
+    let first = d.screen();
+    let second = text.find("BAY").unwrap();
+    first.report_visible(second);
+    d.dispatch(Page(1));
+    let page = d.screen();
+    assert_eq!(page.body, &text[second..]);
+    assert!(!page.indent);
+    assert_eq!(first.headings, [0]);
+    let third = page.body.find("002").unwrap();
+    page.report_visible(third);
+    first.report_visible(1);
+    d.report_visible(first.body_revision, 1);
+    d.dispatch(Page(1));
+    assert!(d.screen().body.starts_with("002"));
+    assert!(d.screen().indent);
+    d.dispatch(Page(-1));
+    assert_eq!(d.screen().body, page.body);
+    d.dispatch(Page(-1));
+    assert_eq!(d.screen().body, first.body);
+}
+
+#[test]
+fn rendering_preserves_source_offsets_across_indents_and_heading_changes() {
+    use crate::tracking::TrackedText;
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let text = "第1章 山\n风起🌉\n第2章 海\n浪涌\n";
+    let path = dir.path().join("短篇.txt");
+    std::fs::write(&path, text).unwrap();
+    d.dispatch(Open(path));
+    let screen = d.screen();
+    let page = TrackedText::for_page(&screen, 0.);
+    assert_eq!(page.text, "第1章 山\n　　风起🌉\n第2章 海\n　　浪涌\n");
+    let start = text.find("风起").unwrap();
+    let range = start..start + "风起🌉".len();
+    let shown = page.display(range.clone());
+    assert_eq!(&page.text[shown.clone()], "风起🌉");
+    assert_eq!(page.source(shown), range);
+    d.dispatch(Search("浪".into()));
+    assert_eq!(d.screen().items[0], "浪涌");
+    d.dispatch(Fullscreen);
+    assert!(d.screen().sidebar);
+    d.dispatch(ToggleSidebar);
+    assert!(!d.screen().sidebar);
+}
+
+#[test]
+fn measured_clipping_reveals_the_active_match_and_book_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let path = dir.path().join("查找.txt");
+    let text = "甲乙\n丙丁\n最后一行\n";
+    std::fs::write(&path, text).unwrap();
+    d.dispatch(Open(path));
+    d.dispatch(Search("丙丁".into()));
+    let first = d.screen();
+    first.report_visible("甲乙\n丙".len());
+    assert!(d.needs_reflow());
+    d.dispatch(Tick);
+    assert_eq!(d.screen().active_hit, Some(0));
+    d.dispatch(End);
+    d.screen().report_visible("甲乙\n丙丁\n".len());
+    assert!(d.needs_reflow());
+    d.dispatch(Tick);
+    assert_eq!(d.screen().body, "最后一行\n");
+    assert_eq!(d.screen().progress, 1.);
+}
+
+#[test]
+fn invalid_measurements_cannot_split_a_utf8_character_or_escape_a_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    for end in [0, 1, usize::MAX] {
+        d.dispatch(Home);
+        let page = d.screen();
+        let expected = page.body.len();
+        d.report_visible(page.body_revision, end);
+        d.dispatch(Page(1));
+        assert_eq!(d.history.current().position, expected);
+    }
+}
+
+#[test]
+fn blank_paragraphs_do_not_fill_pages_or_shift_bookmarks_and_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("间隔.txt");
+    let gap = "\n　 \t\n".repeat(5000);
+    let text = format!("{gap}第1章 天\n{gap}　 风🌉  \n{gap}第2章 海\n　浪起\n{gap}");
+    std::fs::write(&path, &text).unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+    let first = d.screen();
+    assert_eq!(first.body, "第1章 天\n风🌉\n第2章 海\n浪起\n");
+    let sea = first.body.find("第2章").unwrap();
+    let wind = first.body.find('风').unwrap();
+    assert_eq!(first.headings, [0, sea]);
+    d.dispatch(ToggleMark);
+    assert_eq!(d.recent()[0].bookmarks, [text.find('第').unwrap()]);
+    d.dispatch(ToggleMark);
+    d.dispatch(ToggleMarkAt {
+        line: wind..wind + "风🌉".len(),
+        revision: first.body_revision,
+    });
+    assert_eq!(d.recent()[0].bookmarks, [text.find('风').unwrap()]);
+    assert_eq!(d.screen().bookmarks, [wind]);
+    first.report_visible(wind);
+    d.dispatch(Page(1));
+    assert_eq!(d.screen().body, &first.body[wind..]);
+    assert!(d.screen().marked);
+    assert_eq!(d.recent()[0].position, text.find('风').unwrap());
+    d.dispatch(Page(-1));
+    assert_eq!(d.screen().body, first.body);
+    d.dispatch(Search("浪起".into()));
+    let s = d.screen();
+    assert_eq!(s.active_hit, s.body.find("浪起"));
+    assert_eq!(&s.body[s.highlights[0].clone()], "浪起");
+    d.dispatch(Tab(crate::Tab::Chapters));
+    d.dispatch(Item(1));
+    assert_eq!(d.screen().body, "第2章 海\n浪起\n");
+    d.dispatch(End);
+    assert_eq!(d.screen().progress, 1.);
+    assert!(d.screen().body.ends_with("浪起\n"));
+}
+
+#[test]
+fn single_row_pages_step_over_empty_paragraphs_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("行.txt");
+    std::fs::write(&path, "  \n甲\n　\n \n乙\n\n丙\n\n").unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+    d.dispatch(Resize {
+        width: 360.,
+        height: 32.,
+    });
+    assert_eq!(d.screen().body, "甲\n");
+    d.screen().report_visible("甲".len());
+    for (action, row) in [
+        (Page(1), "乙"),
+        (Page(1), "丙"),
+        (Lines(-1), "乙"),
+        (Lines(-1), "甲"),
+        (Lines(1), "乙"),
+        (End, "丙"),
+    ] {
+        d.dispatch(action);
+        assert_eq!(d.screen().body.trim(), row);
+    }
 }

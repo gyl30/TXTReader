@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-txtreader-core.workspace = true
+txtreader-core = { workspace = true, features = ["x11"] }
 rfd.workspace = true
 fontdb = "0.23"
 makepad-widgets = "1"

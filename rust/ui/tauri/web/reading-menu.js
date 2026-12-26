@@ -46,6 +46,37 @@ function readingLine(body, y) {
     return start === undefined ? null : [start, end];
 }
 
+// Measure text nodes rather than element boxes, which also include paragraph spacing.
+function visibleEnd(body) {
+    const bottom = body.parentElement.getBoundingClientRect().bottom;
+    const range = document.createRange();
+    const nodes = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    const bytes = new TextEncoder();
+    let offset = 0;
+    while (nodes.nextNode()) {
+        const node = nodes.currentNode;
+        if (!node.length) continue;
+        range.selectNodeContents(node);
+        if (range.getBoundingClientRect().bottom > bottom) {
+            let lo = 0, hi = node.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                range.setStart(node, mid);
+                range.setEnd(node, mid + 1);
+                const boxes = range.getClientRects();
+                const rect = boxes[boxes.length - 1] ?? range.getBoundingClientRect();
+                if (rect.bottom <= bottom) lo = mid + 1;
+                else hi = mid;
+            }
+            const end = offset + bytes.encode(node.data.slice(0, lo)).length;
+            if (end) return end;
+            return readingLine(body, body.getBoundingClientRect().top)?.[1] ?? 0;
+        }
+        offset += bytes.encode(node.data).length;
+    }
+    return offset;
+}
+
 function installReadingMenu(send) {
     const reader = document.getElementById("reader");
     const menu = document.createElement("div");
@@ -102,6 +133,19 @@ function installReadingMenu(send) {
     window.addEventListener("blur", close);
     window.addEventListener("resize", close);
     document.addEventListener("scroll", close, true);
-    const observer = new MutationObserver(close);
-    observer.observe(document.getElementById("body"), {attributeFilter: ["data-revision"]});
+    const body = document.getElementById("body");
+    function measure() {
+        if (!body.dataset.revision || !body.clientHeight) return;
+        send(["visible", visibleEnd(body), 0, Number(body.dataset.revision)]);
+    }
+    const observer = new MutationObserver(() => {
+        close();
+        body.parentElement.scrollTop = 0;
+        measure();
+    });
+    observer.observe(body, {attributeFilter: ["data-revision"]});
+    const sizes = new ResizeObserver(measure);
+    sizes.observe(body);
+    sizes.observe(body.parentElement);
+    measure();
 }

@@ -32,12 +32,15 @@ live_design! {
                             height:Fit, spacing:6, align:{y:0.5}
                             open_book=<Button>{text:"打开"}
                             recent=<Button>{text:"最近"}
-                            sidebar=<Button>{text:"侧栏"}
+                            sidebar=<Button>{text:"目录"}
                             prev=<Button>{text:"上章"}
                             next=<Button>{text:"下章"}
                             mark=<Button>{text:"书签"}
+                            <View>{width:Fill,height:1}
                             search=<Button>{text:"搜索"}
                             settings=<Button>{text:"排版"}
+                            play=<Button>{text:"滚动"}
+                            focus=<Button>{text:"全屏"}
                         }
                         find_bar=<View>{
                             visible:false, height:Fit, spacing:6, align:{y:0.5}
@@ -70,35 +73,45 @@ live_design! {
                             }
                         }
                         <View>{
-                            spacing:12
+                            spacing:12,align:{x:0.5}
                             side=<SolidView>{
-                                width:245, flow:Down, spacing:8,
-                                <View>{
-                                    height:Fit,spacing:3,
-                                    chapters=<Button>{text:"目录"} marks=<Button>{text:"书签"} matches=<Button>{text:"结果"}
+                                width:245, flow:Down, spacing:8,align:{y:0.5}
+                                welcome=<View>{
+                                    height:Fit,flow:Down,spacing:12,margin:{top:36,bottom:12},
+                                    welcome_title=<Label>{text:"开始阅读",draw_text:{text_style:{font_size:24.0}}}
+                                    welcome_hint=<Label>{text:"选择一本 txt 小说开始阅读。"}
+                                    welcome_open=<Button>{text:"打开文件"}
                                 }
-                                list=<PortalList>{
-                                    Row=<View>{height:Fit,padding:2,entry=<Button>{width:Fill, height:Fit,flow:RightWrap,label_walk:{width:Fill,height:Fit}}}
-                                }
-                                <View>{
+                                tabs=<View>{
                                     height:Fit,spacing:3,
-                                    up=<Button>{text:"上组"} down=<Button>{text:"下组"} remove=<Button>{text:"删除书签"} clear=<Button>{text:"清空最近"}
+                                    chapters=<Button>{text:"目录"} marks=<Button>{text:"书签"} matches=<Button>{text:"搜索"}
+                                }
+                                entries=<View>{
+                                    flow:Down,spacing:8,
+                                    recent_header=<View>{height:Fit,welcome_recent=<Label>{text:"最近阅读"}}
+                                    list=<PortalList>{
+                                        Row=<View>{height:Fit,padding:2,entry=<Button>{width:Fill, height:Fit,flow:RightWrap,label_walk:{width:Fill,height:Fit}}}
+                                    }
+                                    <View>{
+                                        height:Fit,spacing:3,
+                                        up=<Button>{text:"上组"} down=<Button>{text:"下组"} remove=<Button>{text:"删除书签"} clear=<Button>{text:"清空最近"}
+                                    }
                                 }
                             }
                             sheet=<SolidView>{
                                 draw_bg:{color:#faf7ee}
                                 padding:24,align:{x:0.5}
-                                column=<ScrollYView>{
+                                column=<View>{
+                                    clip_x:true,clip_y:true,align:{x:0.5}
                                     body_text=<ReadingPage>{}
                                 }
                             }
                         }
-                        <View>{
+                        footer=<View>{
                             height:Fit,spacing:6,align:{y:0.5}
                             first=<Button>{text:"卷首"} page_up=<Button>{text:"上页"}
-                            play=<Button>{text:"自动滚动"} slower=<Button>{text:"减速"} faster=<Button>{text:"加速"} page_down=<Button>{text:"下页"} last=<Button>{text:"卷尾"}
+                            slower=<Button>{text:"减速"} faster=<Button>{text:"加速"} page_down=<Button>{text:"下页"} last=<Button>{text:"卷尾"}
                             status=<Label>{width:Fill,draw_text:{wrap:Ellipsis}}
-                            focus=<Button>{text:"专注"}
                         }
                     }
                     reading_menu=<SolidView>{
@@ -134,6 +147,8 @@ pub struct App {
     searching: bool,
     #[rust]
     paper_size: DVec2,
+    #[rust]
+    layout_frame: NextFrame,
     #[rust]
     menu: Option<menu::ReadingMenu>,
 }
@@ -219,7 +234,7 @@ fn style_button(cx: &mut Cx, button: &ButtonRef, theme: AppTheme, selected: bool
 }
 
 impl App {
-    fn apply_theme(&self, cx: &mut Cx, theme: AppTheme) {
+    fn apply_theme(&self, cx: &mut Cx, theme: AppTheme, loaded: bool) {
         let p = theme.palette();
         let window = color(p.window);
         let sidebar = color(p.sidebar);
@@ -232,9 +247,11 @@ impl App {
         self.ui
             .view(id!(body))
             .apply_over(cx, live! {draw_bg:{color:(window)}});
+        let side_width = if loaded { 245. } else { 440. };
+        let side_color = if loaded { sidebar } else { window };
         self.ui
             .view(id!(side))
-            .apply_over(cx, live! {draw_bg:{color:(sidebar)}});
+            .apply_over(cx, live! {width:(side_width),draw_bg:{color:(side_color)}});
         self.ui
             .view(id!(reading_menu))
             .apply_over(cx, live! {draw_bg:{color:(sidebar)}});
@@ -244,6 +261,16 @@ impl App {
         self.ui
             .button(id!(theme_switch))
             .set_text(cx, &format!("主题 · {}", theme.name()));
+        self.ui
+            .label(id!(welcome_title))
+            .apply_over(cx, live! {draw_text:{color:(text)}});
+        self.ui
+            .label(id!(welcome_hint))
+            .apply_over(cx, live! {draw_text:{color:(muted)}});
+        self.ui
+            .label(id!(welcome_recent))
+            .apply_over(cx, live! {draw_text:{color:(text)}});
+        style_button(cx, &self.ui.button(id!(welcome_open)), theme, true);
         for (id, action) in commands() {
             style_button(
                 cx,
@@ -285,6 +312,22 @@ impl App {
             return;
         };
         let state = reader.screen();
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.fullscreen != state.fullscreen)
+        {
+            use makepad_platform::os::linux::x11::xlib_app::get_xlib_app_global;
+            // Makepad 1.0 ignores FullscreenWindow on X11. This app owns one window.
+            let mut windows = get_xlib_app_global().window_map.keys().copied();
+            if let (Some(id), None) = (windows.next(), windows.next())
+                && let Ok(xid) = u32::try_from(id)
+                && let Err(error) = txtreader_core::x11::set_fullscreen(xid, state.fullscreen)
+            {
+                eprintln!("切换全屏失败，{error}");
+            }
+        }
         if self
             .menu
             .as_ref()
@@ -317,14 +360,16 @@ impl App {
         if self
             .snapshot
             .as_ref()
-            .is_none_or(|s| s.theme != state.theme)
+            .is_none_or(|s| s.theme != state.theme || s.loaded != state.loaded)
         {
-            self.apply_theme(cx, state.theme);
+            self.apply_theme(cx, state.theme, state.loaded);
         }
         for (id, action) in commands() {
             self.ui.button(id).set_enabled(cx, state.enabled(&action));
         }
         self.ui.button(id!(search)).set_enabled(cx, state.loaded);
+        self.ui.button(id!(sidebar)).set_enabled(cx, state.loaded);
+        self.ui.button(id!(recent)).set_visible(cx, state.loaded);
         self.ui.button(id!(mark)).set_text(cx, state.mark_label());
         self.ui
             .button(id!(clear))
@@ -346,35 +391,31 @@ impl App {
             .set_visible(cx, self.searching && !state.fullscreen);
         self.ui
             .view(id!(side))
-            .set_visible(cx, state.sidebar && !state.fullscreen);
+            .set_visible(cx, !state.loaded || state.sidebar);
+        self.ui.view(id!(tabs)).set_visible(cx, state.loaded);
+        self.ui.view(id!(entries)).set_visible(cx, state.sidebar);
         self.ui.view(id!(tools)).set_visible(cx, !state.fullscreen);
+        for id in [id!(welcome), id!(recent_header)] {
+            self.ui.view(id).set_visible(cx, !state.loaded);
+        }
+        self.ui.view(id!(sheet)).set_visible(cx, state.loaded);
+        self.ui.view(id!(footer)).set_visible(
+            cx,
+            !state.fullscreen && (state.loaded || !state.status.is_empty()),
+        );
         self.ui
             .view(id!(options))
             .set_visible(cx, self.options && !state.fullscreen);
+        self.ui.label(id!(status)).set_text(cx, &state.status);
         self.ui
-            .label(id!(status))
-            .set_text(cx, &format!("{}  {}", state.status, state.title));
-        self.ui.button(id!(play)).set_text(
-            cx,
-            if state.scrolling {
-                "暂停"
-            } else {
-                "自动滚动"
-            },
-        );
-        self.ui
-            .button(id!(focus))
-            .set_text(cx, if state.fullscreen { "恢复" } else { "专注" });
+            .button(id!(play))
+            .set_text(cx, if state.scrolling { "暂停" } else { "滚动" });
         let paper = color(state.paper);
-        self.ui
-            .view(id!(sheet))
-            .apply_over(cx, live! {draw_bg:{color:(paper)}});
-        if self.paper_size.x > 48. {
-            let width = (self.paper_size.x - 48.).min(f64::from(state.width));
-            self.ui
-                .view(id!(column))
-                .apply_over(cx, live! {width:(width)});
-        }
+        let margin = (f64::from(state.font_size) * 0.8).min(40.);
+        self.ui.view(id!(sheet)).apply_over(
+            cx,
+            live! {draw_bg:{color:(paper)},padding:{left:(margin),right:(margin)}},
+        );
         if let Some(mut body) = self.ui.widget(id!(body_text)).borrow_mut::<ReadingText>() {
             body.update(&state);
         }
@@ -432,7 +473,8 @@ impl App {
         if self.menu_action(cx, a) {
             return;
         }
-        if self.ui.button(id!(open_book)).clicked(a) {
+        if self.ui.button(id!(open_book)).clicked(a) || self.ui.button(id!(welcome_open)).clicked(a)
+        {
             self.open(cx);
             return;
         }
@@ -580,6 +622,9 @@ impl App {
 
 impl AppMain for App {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event) {
+        if self.layout_frame.is_event(event).is_some() {
+            self.ui.redraw(cx);
+        }
         if self.menu_event(cx, event) {
             return;
         }
@@ -619,16 +664,20 @@ impl AppMain for App {
                         input.select_all(cx);
                     }
                 }
-                let size = self.ui.view(id!(sheet)).area().rect(cx).size;
-                if size.x > 48. && size.y > 48. && size != self.paper_size {
+                let size = self.ui.view(id!(column)).area().rect(cx).size;
+                if size.x > 0. && size.y > 0. && size != self.paper_size {
                     self.paper_size = size;
+                    self.layout_frame = cx.new_next_frame();
                     self.run(
                         cx,
                         Command::Resize {
-                            width: (size.x - 48.) as f32,
-                            height: (size.y - 54.) as f32,
+                            width: size.x as f32,
+                            height: size.y as f32,
                         },
                     );
+                } else if self.reader.as_ref().is_some_and(Desktop::needs_reflow) {
+                    self.layout_frame = cx.new_next_frame();
+                    self.run(cx, Command::Tick);
                 }
                 return;
             }

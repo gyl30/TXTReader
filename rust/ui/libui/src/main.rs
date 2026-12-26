@@ -73,6 +73,9 @@ fn state(button: &mut Button, visible: bool, enabled: bool) {
 
 struct Ui {
     window: Window,
+    bar: Row,
+    footer: Row,
+    welcome: VerticalBox,
     tools: VerticalBox,
     formatting: bool,
     find_bar: Row,
@@ -114,16 +117,17 @@ impl Ui {
         root.set_padded(true);
         let mut bar = row();
         button(&mut bar, "打开", tx, || Message::Open);
-        action(&mut bar, tx, "导航", Action::ToggleSidebar);
+        action(&mut bar, tx, "最近", Action::Tab(Tab::Recent));
+        action(&mut bar, tx, "目录", Action::ToggleSidebar);
         let chapters = [("上章", -1), ("下章", 1)]
             .map(|(title, n)| action(&mut bar, tx, title, Action::Chapter(n)));
         let mark = action(&mut bar, tx, "添加书签", Action::ToggleMark);
         bar.append(Label::new(""), Stretchy);
-        let _find = button(&mut bar, "查找", tx, || Message::ToggleFind);
+        let _find = button(&mut bar, "搜索", tx, || Message::ToggleFind);
         let _format = button(&mut bar, "排版", tx, || Message::Format);
-        let auto = action(&mut bar, tx, "自动滚动", Action::Auto);
+        let auto = action(&mut bar, tx, "滚动", Action::Auto);
         let _fullscreen = action(&mut bar, tx, "全屏", Action::Fullscreen);
-        root.append(bar, Compact);
+        root.append(bar.clone(), Compact);
 
         let mut find_bar = row();
         let query = SearchEntry::new();
@@ -178,7 +182,7 @@ impl Ui {
         for cmd in commands::TABS {
             action(&mut navigation, tx, cmd.label, cmd.action);
         }
-        action(&mut navigation, tx, "最近", Action::Tab(Tab::Recent));
+
         let mut list = Combobox::new();
         let pick = tx.clone();
         list.on_selected(ui, move |i| {
@@ -199,6 +203,26 @@ impl Ui {
         action(&mut context, tx, "书签列表", Action::Tab(Tab::Marks));
         button(&mut context, "取消", tx, || Message::Dismiss);
 
+        let mut welcome = VerticalBox::new();
+        welcome.set_padded(true);
+        welcome.append(Label::new(""), Stretchy);
+        let mut centered = row();
+        centered.append(Label::new(""), Stretchy);
+        let mut column = VerticalBox::new();
+        column.set_padded(true);
+        let title = Label::new("开始阅读");
+        column.append(title.clone(), Compact);
+        column.append(Label::new("选择一本 txt 小说开始阅读。"), Compact);
+        let mut open = row();
+        let _choose = button(&mut open, "打开文件", tx, || Message::Open);
+        #[cfg(target_os = "linux")]
+        gtk_style::welcome(&window, &title, &_choose);
+        column.append(open, Compact);
+        centered.append(column, Compact);
+        centered.append(Label::new(""), Stretchy);
+        welcome.append(centered, Compact);
+        welcome.append(Label::new(""), Stretchy);
+        root.append(welcome.clone(), Stretchy);
         root.append(area.clone(), Stretchy);
         let mut copy = MultilineEntry::new();
         copy.set_readonly(true);
@@ -222,7 +246,7 @@ impl Ui {
         footer.append(speed.clone(), Compact);
         action(&mut footer, tx, "上页", Action::Page(-1));
         action(&mut footer, tx, "下页", Action::Page(1));
-        root.append(footer, Compact);
+        root.append(footer.clone(), Compact);
         window.set_child(root);
         copy.hide();
         context.hide();
@@ -233,6 +257,9 @@ impl Ui {
         gtk_style::read_focus(&area);
         Self {
             window,
+            bar,
+            footer,
+            welcome,
             tools,
             formatting: false,
             find_bar,
@@ -295,8 +322,42 @@ impl Ui {
                 self.background.enable();
             }
         }
+        if old.is_none_or(|o| {
+            o.fullscreen != s.fullscreen
+                || o.loaded != s.loaded
+                || o.status.is_empty() != s.status.is_empty()
+        }) {
+            if s.fullscreen {
+                self.bar.hide();
+            } else {
+                self.bar.show();
+            }
+            if s.fullscreen || (!s.loaded && s.status.is_empty()) {
+                self.footer.hide();
+            } else {
+                self.footer.show();
+            }
+        }
+        if old.is_none_or(|o| o.loaded != s.loaded) {
+            if s.loaded {
+                self.welcome.hide();
+                self.area.show();
+                #[cfg(target_os = "linux")]
+                gtk_style::read_focus(&self.area);
+            } else {
+                self.area.hide();
+                self.welcome.show();
+            }
+        }
         if old.is_none_or(|o| o.fullscreen != s.fullscreen) {
+            if self.finding {
+                self.hide_search();
+            }
             page::fullscreen(&self.window, s.fullscreen);
+            #[cfg(target_os = "linux")]
+            if s.loaded {
+                gtk_style::read_focus(&self.area);
+            }
             if self.formatting && !s.fullscreen {
                 self.tools.show();
             } else {
@@ -304,7 +365,7 @@ impl Ui {
             }
         }
         if old.is_none_or(|o| o.sidebar != s.sidebar || o.fullscreen != s.fullscreen) {
-            if s.sidebar && !s.fullscreen {
+            if s.sidebar {
                 self.navigation.show();
             } else {
                 self.navigation.hide();
@@ -321,11 +382,8 @@ impl Ui {
             }
         }
         if old.is_none_or(|o| o.scrolling != s.scrolling) {
-            self.auto.set_text(if s.scrolling {
-                "停止滚动"
-            } else {
-                "自动滚动"
-            });
+            self.auto
+                .set_text(if s.scrolling { "暂停" } else { "滚动" });
             if s.scrolling {
                 self.speed.show();
             } else {
@@ -365,9 +423,9 @@ impl Ui {
         if self.list.selected() != selected {
             self.list.set_selected(selected);
         }
-        if old.is_none_or(|o| o.query != s.query) {
+        if old.is_none_or(|o| o.query != s.query || o.has_matches != s.has_matches) {
             for b in &mut self.matches {
-                state(b, true, !s.query.is_empty());
+                state(b, true, s.has_matches);
             }
             self.query.set_value(&s.query.replace('\0', " "));
         }
@@ -599,8 +657,9 @@ fn main() {
             }
             changed = true;
         }
-        if animate
-            && last.elapsed() >= Duration::from_millis(if screen.scrolling { 24 } else { 100 })
+        if model.needs_reflow()
+            || animate
+                && last.elapsed() >= Duration::from_millis(if screen.scrolling { 24 } else { 100 })
         {
             model.dispatch(Action::Tick);
             last = Instant::now();

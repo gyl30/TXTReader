@@ -5,7 +5,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use txtreader_core::{Action, Desktop, Screen, Tab, commands};
+use txtreader_core::{Action, Desktop, Screen, Tab, commands, tracking::TrackedText};
 
 slint::slint! {
     import { Palette, LineEdit, ScrollView, Slider } from "std-widgets.slint";
@@ -103,6 +103,7 @@ slint::slint! {
         in property <[Tint]> tints;
         property <Cursor> caret;
         out property <float> text-width:body.width / 1px;
+        out property <float> text-height:body.height / 1px;
         property <bool> settings;
         property <bool> searching;
         in property <bool> sidebar;
@@ -143,6 +144,7 @@ slint::slint! {
         callback pattern(string);
         callback choose-family(string);
         callback inspect-row(float) -> string;
+        callback copy-text(int, int) -> string;
         callback mark-row();
         property <string> row-label;
         property <length> menu-x;
@@ -233,15 +235,15 @@ slint::slint! {
                             spacing:4px;
                             Image{source:root.app-icon;width:28px;height:28px;image-fit:contain;}
                             Button{text:"打开";primary:true;clicked=>{root.command(Command.open);keys.focus();}}
-                            Button{text:"最近";primary:root.current-tab==Command.recent;clicked=>{root.command(Command.recent);keys.focus();}}
-                            Button{text:"侧栏";clicked=>{root.command(Command.sidebar);keys.focus();}}
+                            if root.loaded:Button{text:"最近";primary:root.current-tab==Command.recent;clicked=>{root.command(Command.recent);keys.focus();}}
+                            Button{text:"目录";enabled:root.loaded;clicked=>{root.command(Command.sidebar);keys.focus();}}
                             Button{text:"上章";enabled:root.loaded;clicked=>{root.command(Command.prev);keys.focus();}}
                             Button{text:"下章";enabled:root.loaded;clicked=>{root.command(Command.next);keys.focus();}}
                             Button{text:root.mark-label;enabled:root.loaded;clicked=>{root.command(Command.mark);keys.focus();}}
                             Rectangle{horizontal-stretch:1;}
-                            Button{text:"查找 /";primary:root.searching;clicked=>{root.focus-query(false);}}
+                            Button{text:"搜索";enabled:root.loaded;primary:root.searching;clicked=>{root.focus-query(false);}}
                             Button{text:"排版";primary:root.settings;clicked=>{root.settings=!root.settings;keys.focus();}}
-                            Button{text:root.scrolling?"暂停":"自动滚动";enabled:root.loaded;clicked=>{root.command(Command.auto);keys.focus();}}
+                            Button{text:root.scrolling?"暂停":"滚动";enabled:root.loaded;clicked=>{root.command(Command.auto);keys.focus();}}
                             Button{text:"全屏";clicked=>{root.command(Command.fullscreen);keys.focus();}}
                         }
                         Rectangle{
@@ -259,8 +261,8 @@ slint::slint! {
                                     }
                                 }
                                 Button{text:root.editing-rule?"应用":"查找";clicked=>{root.apply-query();}}
-                                if !root.editing-rule && root.query!="":Button{text:"上一条";clicked=>{root.command(Command.prev-hit);keys.focus();}}
-                                if !root.editing-rule && root.query!="":Button{text:"下一条";clicked=>{root.command(Command.next-hit);keys.focus();}}
+                                if !root.editing-rule && root.query!="":Button{text:"上一个";clicked=>{root.command(Command.prev-hit);keys.focus();}}
+                                if !root.editing-rule && root.query!="":Button{text:"下一个";clicked=>{root.command(Command.next-hit);keys.focus();}}
                                 Button{text:root.editing-rule?"取消":"关闭查找";clicked=>{root.close-query();}}
                             }
                         }
@@ -281,17 +283,29 @@ slint::slint! {
                 }
                 HorizontalLayout{
                     spacing:6px;
-                    if root.chrome && root.sidebar:VerticalLayout{
-                        width:260px;
-                        spacing:5px;
-                        HorizontalLayout{
+                    if !root.loaded:Rectangle{horizontal-stretch:1;}
+                    if !root.loaded || root.sidebar:VerticalLayout{
+                        width:root.loaded ? 260px : 440px;
+                        spacing:root.loaded ? 5px : 12px;
+                        if !root.loaded:Rectangle{vertical-stretch:1;}
+                        if !root.loaded:VerticalLayout {
+                            spacing:12px;
+                            Text{text:"开始阅读";font-size:32px;font-weight:700;color:Skin.text;}
+                            Text{text:"选择一本 txt 小说开始阅读。";color:Skin.muted;wrap:word-wrap;}
+                            HorizontalLayout{
+                                Button{text:"打开文件";primary:true;clicked=>{root.command(Command.open);keys.focus();}}
+                                Rectangle{horizontal-stretch:1;}
+                            }
+                            if root.sidebar:Text{text:"最近阅读";font-weight:600;color:Skin.text;}
+                        }
+                        if root.loaded:HorizontalLayout{
                             Button{text:"目录";primary:root.current-tab==Command.chapters;clicked=>{root.command(Command.chapters);keys.focus();}}
                             Button{text:"书签";primary:root.current-tab==Command.marks;clicked=>{root.show-marks();}}
-                            Button{text:"结果";primary:root.current-tab==Command.matches;clicked=>{root.command(Command.matches);keys.focus();}}
+                            Button{text:"搜索";primary:root.current-tab==Command.matches;clicked=>{root.command(Command.matches);keys.focus();}}
                         }
-                        Rectangle {
-                            background: Skin.sidebar;
-                            vertical-stretch:1;
+                        if root.sidebar:Rectangle {
+                            background: root.loaded ? Skin.sidebar : Skin.base;
+                            vertical-stretch:4;
                             ScrollView{
                                 content-width: self.visible-width;
                                 VerticalLayout{
@@ -313,17 +327,20 @@ slint::slint! {
                             Button{enabled:root.prev-group;text:"上一组";clicked=>{root.command(Command.prev-group);keys.focus();}}
                             Button{enabled:root.next-group;text:"下一组";clicked=>{root.command(Command.next-group);keys.focus();}}
                         }
-                        if root.current-tab==Command.marks:Button{enabled:root.selected>=0;text:"删除书签";clicked=>{root.command(Command.delete-mark);keys.focus();}}
+                        if root.current-tab==Command.marks:Button{enabled:!root.fullscreen && root.selected>=0;text:"删除书签";clicked=>{root.command(Command.delete-mark);keys.focus();}}
                         if root.show-clear:Button{text:root.clear-label;clicked=>{root.command(Command.clear-recent);keys.focus();}}
+                        if !root.loaded:Rectangle{vertical-stretch:1;}
                     }
                     page:=Rectangle{
-                        background:root.paper;
+                        background:root.loaded ? root.paper : Skin.window;
                         horizontal-stretch:1;
                         vertical-stretch:1;
                         clip:true;
-                        changed width=>{root.resize-body(self.width/1px,self.height/1px);}
-                        changed height=>{root.resize-body(self.width/1px,self.height/1px);}
+                        property <length> measure: self.width - min(80px, root.size * 1.6px);
+                        changed measure=>{root.resize-body(self.measure/1px,self.height/1px);}
+                        changed height=>{root.resize-body(self.measure/1px,self.height/1px);}
                         TouchArea{
+                            enabled:root.loaded;
                             scroll-event(e)=>{root.command(e.delta-y<0?Command.down:Command.up);accept}
                             pointer-event(e)=>{
                                 if e.button==PointerEventButton.right && e.kind==PointerEventKind.down {
@@ -354,12 +371,23 @@ slint::slint! {
                             height:tint.height * 1px;
                             background:root.match-tint;
                         }
+                        clipboard:=TextInput{visible:false;single-line:false;read-only:true;}
                         body:=TextInput{
+                            visible:root.loaded;
+                            key-pressed(e)=>{
+                                if e.modifiers.control && (e.text=="c" || e.text==Key.Insert) {
+                                    clipboard.text=root.copy-text(self.anchor-position-byte-offset,self.cursor-position-byte-offset);
+                                    clipboard.select-all();
+                                    clipboard.copy();
+                                    return accept;
+                                }
+                                return reject;
+                            }
                             cursor-position-changed(pos)=>{root.caret={x:pos.x / 1px,y:pos.y / 1px};}
                             single-line:false;
                             selection-background-color:root.match-bg;
                             selection-foreground-color:root.match-fg;
-                            width:min(page.width - 44px,root.measure * 1px);
+                            width:min(page.measure,root.measure * 1px);
                             x:(page.width - self.width)/2;
                             y:14px - root.scroll-y * 1px;
                             height:page.height - 28px + root.scroll-y * 1px;
@@ -375,7 +403,7 @@ slint::slint! {
                         }
                     }
                 }
-                if root.chrome:HorizontalLayout{
+                if root.chrome && root.loaded:HorizontalLayout{
                     Button{text:"上页";clicked=>{root.command(Command.page-up);keys.focus();}}
                     if root.scrolling:Button{text:"减速";clicked=>{root.command(Command.slower);keys.focus();}}
                     if root.scrolling:Button{text:"加速";clicked=>{root.command(Command.faster);keys.focus();}}
@@ -487,7 +515,8 @@ fn tint_matches(
     ui.set_tints(Rc::new(VecModel::from(tints)).into());
 }
 
-fn render(ui: &Reader, s: Screen, revisions: &Revisions) {
+fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
+    let s = model.borrow().screen();
     let switched = revisions
         .book
         .replace(Some(s.book_revision))
@@ -508,28 +537,40 @@ fn render(ui: &Reader, s: Screen, revisions: &Revisions) {
     ui.set_scrolling(s.scrolling);
     ui.set_match_bg(Color::from_argb_encoded(0xff000000 | s.match_bg));
     ui.set_match_fg(Color::from_argb_encoded(0xff000000 | s.match_fg));
-    ui.set_family(s.font_family.into());
+    ui.set_family(s.font_family.as_str().into());
     ui.set_size(s.font_size);
-    ui.set_spacing(s.line_spacing);
+    ui.set_spacing(s.line_height() / s.font_size);
     ui.set_scroll_y(s.scroll_y);
     ui.set_letter_spacing(s.letter_spacing);
     ui.set_measure(s.width);
     ui.set_match_tint(Color::from_argb_encoded(0xff000000 | s.match_tint));
     if revisions.body.replace(Some(s.body_revision)) != Some(s.body_revision) {
         ui.invoke_dismiss_menu();
-        ui.set_content(s.body.into());
-        if !s.highlights.is_empty() || ui.get_tints().row_count() > 0 {
-            tint_matches(
-                ui,
-                &s.highlights,
-                s.active_hit,
-                s.font_size * s.line_spacing,
-            );
-        }
-        let hit = s
+        let tracked = TrackedText::for_page(&s, 0.);
+        let highlights: Vec<_> = s
             .highlights
             .iter()
-            .find(|r| Some(r.start) == s.active_hit)
+            .map(|r| tracked.display(r.clone()))
+            .collect();
+        let active = s.active_hit.map(|i| tracked.display(i..i).start);
+        ui.set_content(tracked.text.as_str().into());
+        if s.loaded && !s.body.is_empty() && ui.get_text_height() > 0. {
+            let limit = (ui.get_text_height() - s.line_height()).max(0.);
+            let offsets: Vec<_> = tracked.text.char_indices().map(|(i, _)| i).collect();
+            let first_hidden =
+                offsets.partition_point(|&i| ui.invoke_cursor_at(i as i32).y <= limit);
+            let end = offsets
+                .get(first_hidden)
+                .copied()
+                .unwrap_or(tracked.text.len());
+            s.report_visible(tracked.source(end..end).start);
+        }
+        if !s.highlights.is_empty() || ui.get_tints().row_count() > 0 {
+            tint_matches(ui, &highlights, active, s.line_height());
+        }
+        let hit = highlights
+            .iter()
+            .find(|r| Some(r.start) == active)
             .cloned()
             .unwrap_or_default();
         ui.invoke_select_match(hit.start as i32, hit.end as i32);
@@ -545,7 +586,7 @@ fn render(ui: &Reader, s: Screen, revisions: &Revisions) {
     if ui.window().is_fullscreen() != s.fullscreen {
         ui.window().set_fullscreen(s.fullscreen);
     }
-    ui.set_ticking(s.scrolling || s.dynamic || s.busy);
+    ui.set_ticking(s.scrolling || s.dynamic || model.borrow().busy());
     ui.set_dynamic(s.dynamic);
     let skin = ui.global::<Skin>();
     if skin.get_mode().as_str() != s.theme.id() {
@@ -589,27 +630,34 @@ fn render(ui: &Reader, s: Screen, revisions: &Revisions) {
 
 // Slint exposes the shaped caret position for UTF-8 byte offsets. Search
 // monotonically increasing row coordinates, including soft wraps.
-fn clicked_line(ui: &Reader, s: &Screen, y: f32) -> Option<std::ops::Range<usize>> {
+fn clicked_line(
+    ui: &Reader,
+    s: &Screen,
+    tracked: &TrackedText,
+    y: f32,
+) -> Option<std::ops::Range<usize>> {
     if !(s.loaded && y >= 0. && y.is_finite()) {
         return None;
     }
-    let offsets: Vec<_> = s
-        .body
+    let offsets: Vec<_> = tracked
+        .text
         .char_indices()
         .map(|(i, _)| i)
-        .chain([s.body.len()])
+        .chain([tracked.text.len()])
         .collect();
     let upper = offsets.partition_point(|&i| ui.invoke_cursor_at(i as i32).y <= y);
     let last = *offsets.get(upper.checked_sub(1)?)?;
     let top = ui.invoke_cursor_at(last as i32).y;
-    if y >= top + s.font_size * s.line_spacing {
+    if y >= top + s.line_height() {
         return None;
     }
     let first = offsets.partition_point(|&i| ui.invoke_cursor_at(i as i32).y < top);
     let start = *offsets.get(first)?;
-    let end = offsets.get(upper).copied().unwrap_or(s.body.len());
-    let text = s.body.get(start..end)?.trim_end_matches(['\r', '\n']);
-    (start < s.body.len() && !text.contains('\n')).then_some(start..start + text.len())
+    let end = offsets.get(upper).copied().unwrap_or(tracked.text.len());
+    let line = tracked.source(start..end);
+    let text = s.body.get(line.clone())?.trim_end_matches(['\r', '\n']);
+    (line.start < s.body.len() && !text.contains('\n'))
+        .then_some(line.start..line.start + text.len())
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -661,7 +709,7 @@ fn main() -> Result<(), slint::PlatformError> {
         tray: tray.clone(),
         ..Default::default()
     });
-    render(&ui, state.borrow().screen(), &revisions);
+    render(&ui, &state, &revisions);
     let cache = revisions.clone();
     let weak = ui.as_weak();
     let model = state.clone();
@@ -670,10 +718,9 @@ fn main() -> Result<(), slint::PlatformError> {
         let opening = matches!(a, Action::Open(_))
             || matches!(a, Action::Item(_)) && desktop.tab() == Tab::Recent;
         desktop.dispatch(a);
-        let s = desktop.screen();
         drop(desktop);
         let ui = weak.unwrap();
-        render(&ui, s, &cache);
+        render(&ui, &model, &cache);
         if opening {
             ui.invoke_reset_query();
         }
@@ -684,15 +731,23 @@ fn main() -> Result<(), slint::PlatformError> {
     let selected = target.clone();
     let weak = ui.as_weak();
     let model = state.clone();
+    ui.on_copy_text(move |a, b| {
+        let s = model.borrow().screen();
+        let tracked = TrackedText::for_page(&s, 0.);
+        let range = tracked.source(a.min(b).max(0) as usize..a.max(b).max(0) as usize);
+        s.body.get(range).unwrap_or_default().into()
+    });
+    let model = state.clone();
     ui.on_inspect_row(move |y| {
         let ui = weak.unwrap();
         let screen = model.borrow().screen();
-        let line = clicked_line(&ui, &screen, y);
+        let tracked = TrackedText::for_page(&screen, 0.);
+        let line = clicked_line(&ui, &screen, &tracked, y);
         let hit = screen
             .highlights
             .iter()
             .find(|r| Some(r.start) == screen.active_hit)
-            .cloned()
+            .map(|r| tracked.display(r.clone()))
             .unwrap_or_default();
         ui.invoke_select_match(hit.start as i32, hit.end as i32);
         let Some(line) = line else {
@@ -725,7 +780,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_resize_body(move |w, h| {
         if w > 80. && h > 100. {
             send(Action::Resize {
-                width: w - 44.,
+                width: w,
                 height: h - 28.,
             });
         }
@@ -764,9 +819,8 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
         if desktop.key(&key, ctrl, shift) {
-            let s = desktop.screen();
             drop(desktop);
-            render(&weak.unwrap(), s, &revisions);
+            render(&weak.unwrap(), &state, &revisions);
         }
     });
     #[cfg(all(feature = "tray", target_os = "linux"))]

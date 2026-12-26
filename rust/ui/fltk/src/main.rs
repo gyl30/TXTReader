@@ -145,6 +145,8 @@ struct Ui {
     styles: TextBuffer,
     search: Input,
     status: Frame,
+    welcome: Flex,
+    bottom: Flex,
     progress: HorSlider,
     root: Flex,
 }
@@ -158,7 +160,8 @@ impl Ui {
         root.set_pad(7);
         let mut top = Flex::default().row();
         top.set_pad(5);
-        button(&mut top, "打开", 55, tx, Choose);
+        button(&mut top, "打开", 50, tx, Choose);
+        button(&mut top, "最近", 50, tx, Send(Action::Tab(Tab::Recent)));
         let [_, prev_chapter, next_chapter, mark] = commands::READING.map(|cmd| {
             let width = if matches!(cmd.action, Action::ToggleMark) {
                 82
@@ -172,9 +175,9 @@ impl Ui {
             b
         });
         Frame::default();
-        button(&mut top, "查找", 50, tx, Focus).set_tooltip("全文查找（/）");
+        button(&mut top, "搜索", 50, tx, Focus).set_tooltip("全文查找（/）");
         button(&mut top, "排版", 50, tx, Format);
-        let auto = button(&mut top, "自动滚动", 82, tx, Send(Action::Auto));
+        let auto = button(&mut top, "滚动", 55, tx, Send(Action::Auto));
         button(&mut top, "全屏", 50, tx, Send(Action::Fullscreen));
         top.end();
         root.fixed(&top, 36);
@@ -242,9 +245,6 @@ impl Ui {
                 .with_label(cmd.label)
                 .emit(tx, Send(cmd.action));
         }
-        Button::default()
-            .with_label("最近")
-            .emit(tx, Send(Action::Tab(Tab::Recent)));
         tabs.end();
         side.fixed(&tabs, 32);
         let mut list = HoldBrowser::default();
@@ -270,7 +270,23 @@ impl Ui {
         side.end();
         center.fixed(&side, 258);
 
+        let mut welcome = Flex::default().column();
+        Frame::default();
+        let mut title = Frame::default().with_label("开始阅读");
+        title.set_label_size(30);
+        welcome.fixed(&title, 54);
+        let hint = Frame::default().with_label("选择一本 txt 小说开始阅读。");
+        welcome.fixed(&hint, 32);
+        let mut open = Flex::default().row();
+        Frame::default();
+        button(&mut open, "打开文件", 112, tx, Choose);
+        Frame::default();
+        open.end();
+        welcome.fixed(&open, 36);
+        Frame::default();
+        welcome.end();
         let mut viewport = Group::default();
+        viewport.set_frame(FrameType::FlatBox);
         viewport.set_clip_children(true);
         let mut body = TextDisplay::default();
         let buffer = TextBuffer::default();
@@ -279,6 +295,7 @@ impl Ui {
         body.super_handle_first(false);
         body.set_text_font(Font::Helvetica);
         body.wrap_mode(WrapMode::AtBounds, 0);
+        let query = search.clone();
         body.handle(move |display, e| {
             if e == Event::KeyDown
                 && app::is_event_command()
@@ -286,6 +303,8 @@ impl Ui {
             {
                 tx.send(CopySelection);
                 true
+            } else if e == Event::KeyDown {
+                key_event(&query, tx)
             } else if e == Event::MouseWheel {
                 tx.send(Send(Action::Lines(app::event_dy_value() * 3)));
                 true
@@ -359,6 +378,8 @@ impl Ui {
             styles: TextBuffer::default(),
             search,
             status,
+            welcome,
+            bottom,
             progress,
             root,
         }
@@ -415,10 +436,15 @@ impl Ui {
         if self.win.fullscreen_active() != state.fullscreen {
             self.win.fullscreen(state.fullscreen);
         }
+        if previous.is_some_and(|p| p.fullscreen != state.fullscreen) {
+            self.finding = false;
+        }
         let layout_changed = self.tools.visible() != (self.formatting && !state.fullscreen)
             || self.find_bar.visible() != self.finding
             || previous.is_none_or(|p| {
-                p.sidebar != state.sidebar
+                p.loaded != state.loaded
+                    || p.status.is_empty() != state.status.is_empty()
+                    || p.sidebar != state.sidebar
                     || p.fullscreen != state.fullscreen
                     || p.scrolling != state.scrolling
                     || p.tab != state.tab
@@ -428,7 +454,14 @@ impl Ui {
         visible(&mut self.top, !state.fullscreen);
         visible(&mut self.tools, self.formatting && !state.fullscreen);
         visible(&mut self.find_bar, self.finding);
-        visible(&mut self.side, state.sidebar && !state.fullscreen);
+        visible(&mut self.side, state.sidebar);
+        visible(
+            &mut self.bottom,
+            !state.fullscreen && (state.loaded || !state.status.is_empty()),
+        );
+        visible(&mut self.progress, !state.fullscreen && state.loaded);
+        visible(&mut self.viewport, state.loaded);
+        visible(&mut self.welcome, !state.loaded);
         visible(&mut self.speed, state.scrolling && !state.fullscreen);
         visible(&mut self.previous, state.paged());
         visible(&mut self.next, state.paged());
@@ -458,11 +491,8 @@ impl Ui {
             }
         }
         if previous.is_none_or(|p| p.scrolling != state.scrolling) {
-            self.auto.set_label(if state.scrolling {
-                "暂停"
-            } else {
-                "自动滚动"
-            });
+            self.auto
+                .set_label(if state.scrolling { "暂停" } else { "滚动" });
         }
         if layout_changed {
             self.root.recalc();
@@ -509,24 +539,24 @@ impl Ui {
                 self.list.set_tooltip("");
             }
         }
-        if previous.is_none_or(|p| p.query != state.query) {
+        if previous.is_none_or(|p| p.query != state.query || p.has_matches != state.has_matches) {
             for b in &mut self.matches {
-                enabled(b, !state.query.is_empty());
+                enabled(b, state.has_matches);
             }
             self.search.set_value(&state.query);
         }
         // Fl_Text_Display uses the native font height for each visual row.
         draw::set_font(self.body.text_font(), self.body.text_size());
-        let scroll = (state.scroll_y * draw::height() as f32
-            / (state.font_size * state.line_spacing))
-            .round() as i32;
+        let scroll = (state.scroll_y * draw::height() as f32 / state.line_height()).round() as i32;
         let viewport = &self.viewport;
+        let margin =
+            ((viewport.w() - state.width as i32) / 2).max((viewport.w() / 14).clamp(16, 44));
+        let x = viewport.x() + margin;
+        let width = (viewport.w() - margin * 2).max(32);
         let y = viewport.y() - scroll;
         let h = viewport.h() + scroll;
-        if (self.body.x(), self.body.y(), self.body.w(), self.body.h())
-            != (viewport.x(), y, viewport.w(), h)
-        {
-            self.body.resize(viewport.x(), y, viewport.w(), h);
+        if (self.body.x(), self.body.y(), self.body.w(), self.body.h()) != (x, y, width, h) {
+            self.body.resize(x, y, width, h);
             self.viewport.redraw();
         }
         if previous.is_some_and(|p| {
@@ -540,10 +570,11 @@ impl Ui {
             return;
         }
         self.body.set_color(Color::from_hex(state.paper));
-        let width = state.width.min((self.body.w() - 24).max(32) as f32);
-        self.body.wrap_mode(WrapMode::AtPixel, width as i32);
+        self.viewport.set_color(Color::from_hex(state.paper));
+        self.body.wrap_mode(WrapMode::AtPixel, (width - 20).max(32));
         if previous.is_none_or(|p| {
             p.ink != state.ink
+                || p.line_spacing != state.line_spacing
                 || p.font_size != state.font_size
                 || p.font_family != state.font_family
                 || p.match_tint != state.match_tint
@@ -554,7 +585,12 @@ impl Ui {
             self.family.set_value(index.map_or(0, |i| i as i32 + 1));
             let font = index.map_or(Font::Helvetica, |_| Font::by_name(&state.font_family));
             self.body.set_text_font(font);
-            self.body.set_text_size(state.font_size as i32);
+            // FLTK uses the maximum of the base font and styled fonts for
+            // row height. The style table keeps the glyph size unchanged.
+            draw::set_font(font, state.font_size as i32);
+            let scale = state.line_height() / draw::height().max(1) as f32;
+            self.body
+                .set_text_size((state.font_size * scale.max(1.)).round() as i32);
             let normal = StyleTableEntryExt {
                 color: Color::from_hex(state.ink),
                 font,
@@ -578,7 +614,7 @@ impl Ui {
             p.body_revision != state.body_revision || p.active_hit != state.active_hit
         }) {
             // FLTK associates one style byte with each UTF-8 byte, including continuations.
-            self.tracked = TrackedText::new(&state.body, state.font_size, state.letter_spacing);
+            self.tracked = TrackedText::for_screen(state);
             let mut styles = vec![b'A'; self.tracked.text.len()];
             for hit in &state.highlights {
                 styles[self.tracked.display(hit.clone())].fill(
@@ -594,6 +630,10 @@ impl Ui {
             self.buffer.set_text(&self.tracked.text);
             self.body.scroll(1, 0);
         }
+        draw::set_font(self.body.text_font(), self.body.text_size());
+        let lines = ((self.viewport.h() - 2) / draw::height().max(1)).max(1);
+        let end = self.body.skip_lines(0, lines, true).max(0) as usize;
+        state.report_visible(self.tracked.source(0..end).end);
         self.body.redraw();
     }
 }
@@ -631,7 +671,7 @@ fn main() {
             }
             #[cfg(not(all(feature = "tray", target_os = "linux")))]
             break;
-        } else if state.scrolling || state.dynamic || state.busy {
+        } else if state.scrolling || state.dynamic || model.busy() {
             let _ = app::wait_for(if state.scrolling { 0.012 } else { 0.05 });
         } else {
             app::wait();
@@ -761,8 +801,9 @@ fn main() {
             }
             dirty = true;
         }
-        if (state.scrolling || state.dynamic || state.busy)
-            && last.elapsed() >= Duration::from_millis(if state.scrolling { 24 } else { 100 })
+        if model.needs_reflow()
+            || (state.scrolling || state.dynamic || state.busy)
+                && last.elapsed() >= Duration::from_millis(if state.scrolling { 24 } else { 100 })
         {
             model.dispatch(Action::Tick);
             last = Instant::now();
@@ -771,7 +812,7 @@ fn main() {
         if size != (ui.viewport.w(), ui.viewport.h()) {
             size = (ui.viewport.w(), ui.viewport.h());
             model.dispatch(Action::Resize {
-                width: size.0 as f32,
+                width: (size.0 - 2 * (size.0 / 14).clamp(16, 44)).max(32) as f32,
                 height: size.1 as f32,
             });
             dirty = true;

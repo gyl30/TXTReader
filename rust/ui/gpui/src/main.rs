@@ -18,7 +18,7 @@ use txtreader_core::{Action, Desktop, Screen, Tab, commands, theme::Theme};
 fn window_options(bounds: WindowBounds) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(bounds),
-        window_min_size: Some(size(px(820.), px(440.))),
+        window_min_size: Some(size(px(720.), px(430.))),
         ..Default::default()
     }
 }
@@ -32,7 +32,7 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1120.), px(780.)), cx);
+        let bounds = Bounds::centered(None, size(px(1100.), px(768.)), cx);
         cx.open_window(
             window_options(WindowBounds::Windowed(bounds)),
             |window, cx| {
@@ -59,7 +59,7 @@ struct Reader {
     selection: Range<usize>,
     book_revision: u64,
     body_revision: u64,
-    settings: bool,
+    panel: Panel,
     area: Option<(f32, f32)>,
     ticking: bool,
     scrolling: bool,
@@ -73,9 +73,16 @@ enum Field {
     Font,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Panel {
+    Reading,
+    Settings,
+    More,
+}
+
 #[derive(Clone)]
 enum Command {
-    Settings,
+    Toggle(Panel),
     Pick,
     Edit(Field),
     Submit,
@@ -125,7 +132,7 @@ impl Reader {
                 ))
             }),
             area: None,
-            settings: false,
+            panel: Panel::Reading,
             ticking: false,
             scrolling: false,
             fullscreen: false,
@@ -136,6 +143,9 @@ impl Reader {
         self.menu = None;
         if !matches!(command, Command::Copy) {
             self.selection = 0..0;
+        }
+        if self.panel == Panel::More && !matches!(command, Command::Toggle(_)) {
+            self.panel = Panel::Reading;
         }
         match command {
             Command::Copy => {
@@ -149,8 +159,12 @@ impl Reader {
                 cx.notify();
                 return;
             }
-            Command::Settings => {
-                self.settings = !self.settings;
+            Command::Toggle(panel) => {
+                self.panel = if self.panel == panel {
+                    Panel::Reading
+                } else {
+                    panel
+                };
                 cx.notify();
                 return;
             }
@@ -253,6 +267,7 @@ impl Reader {
                 (_, "escape") if self.searching && !self.core.fullscreen() => {
                     self.searching = false;
                 }
+                (_, "escape") if self.panel != Panel::Reading => self.panel = Panel::Reading,
                 (_, "tab") => {
                     if stroke.modifiers.shift {
                         window.focus_prev(cx);
@@ -294,31 +309,18 @@ impl Reader {
             ))
             .children(controls(s, commands::READING, cx))
             .child(div().flex_1())
-            .child(button(s, "查找 /", Command::Edit(Field::Search), cx))
-            .child(button(
-                s,
-                if self.settings {
-                    "收起排版"
-                } else {
-                    "排版"
-                },
-                Command::Settings,
-                cx,
-            ))
+            .child(button(s, "搜索", Command::Edit(Field::Search), cx))
+            .child(button(s, "排版", Command::Toggle(Panel::Settings), cx))
             .when(s.scrolling, |r| {
                 r.children(controls(s, commands::SPEED, cx))
             })
             .child(button(
                 s,
-                if s.scrolling {
-                    "暂停"
-                } else {
-                    "自动滚动"
-                },
+                if s.scrolling { "暂停" } else { "滚动" },
                 Command::Send(Action::Auto),
                 cx,
             ))
-            .child(button(s, "全屏", Command::Send(Action::Fullscreen), cx))
+            .child(button(s, "更多", Command::Toggle(Panel::More), cx))
     }
 
     fn search_bar(&self, s: &Screen, cx: &mut Context<Self>) -> Div {
@@ -421,6 +423,7 @@ impl Reader {
                     .focus_visible(move |v| v.border_1().border_color(rgb(p.accent)))
                     .py_1()
                     .px_2()
+                    .truncate()
                     .w_full()
                     .cursor_pointer()
                     .text_color(rgb(if s.theme == Theme::Xp {
@@ -431,6 +434,12 @@ impl Reader {
                     .when(s.selected == Some(index), |v| {
                         v.bg(rgb(p.accent))
                             .text_color(rgb(p.accent_text))
+                            .when(matches!(s.theme, Theme::Light | Theme::Dark), |v| {
+                                v.bg(rgb(p.selected))
+                                    .text_color(rgb(p.text))
+                                    .border_l_2()
+                                    .border_color(rgb(p.accent))
+                            })
                             .when(s.theme == Theme::MacOs, |v| {
                                 v.bg(gradient(0x4a83cb, 0x2459a8))
                             })
@@ -471,7 +480,11 @@ impl Reader {
             .bg(rgb(p.sidebar))
             .flex_none()
             .gap_2()
-            .child(row().children(controls(s, commands::TABS, cx)))
+            .child(
+                row()
+                    .id("sidebar-tabs")
+                    .children(controls(s, commands::TABS, cx)),
+            )
             .child(list)
             .when(s.paged(), |side| {
                 side.child(
@@ -498,7 +511,27 @@ impl Reader {
     }
 
     fn page(&self, s: &Screen, cx: &mut Context<Self>) -> Div {
-        let page = Rc::new(TrackedText::new(&s.body, s.font_size, s.letter_spacing));
+        if !s.loaded {
+            return div().flex_1().flex().justify_center().items_center().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .w(px(420.))
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(30.))
+                            .line_height(px(44.))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child("开始阅读"),
+                    )
+                    .child("选择一本 txt 小说，或者把文件拖进窗口。")
+                    .child(button(s, "打开文件", Command::Pick, cx))
+                    .child(s.status.clone()),
+            );
+        }
+        let page = TrackedText::for_screen(s);
         let selected = self.selection.start.min(self.selection.end)
             ..self.selection.start.max(self.selection.end);
         let runs = if !selected.is_empty() && s.body.get(selected.clone()).is_some() {
@@ -518,69 +551,72 @@ impl Reader {
                 })
                 .collect()
         };
-        let text = StyledText::new(page.text.clone()).with_highlights(runs);
-        let menu = text.layout().clone();
-        let hit = {
-            let layout = menu.clone();
-            let page = page.clone();
-            move |position| {
-                let i = layout.index_for_position(position).unwrap_or_else(|i| i);
-                page.source(i..i).start
-            }
-        };
-        let drag = hit.clone();
-        let loaded = s.loaded;
+        let (page, column) = reading::Paragraphs::layout(page, runs, s);
+        let layout = page.clone();
+        let visible = s.visible.clone();
+        let measure = canvas(
+            |_, _, _| (),
+            move |bounds, _, _, _| {
+                visible.report(layout.visible_end(bounds.bottom()));
+            },
+        )
+        .absolute()
+        .inset_0();
+        let hit = page.clone();
+        let drag = page.clone();
         let revision = s.body_revision;
         div()
             .flex()
             .flex_1()
             .min_w_0()
             .justify_center()
-            .p_4()
+            .px(px(s.font_size * 0.75))
+            .when(s.headings.first() == Some(&0), |v| {
+                v.pt(px(s.font_size * 1.1))
+            })
             .bg(rgb(s.paper))
             .overflow_hidden()
             .child(
                 div()
                     .w_full()
                     .max_w(px(s.width))
+                    .relative()
                     .overflow_hidden()
                     .text_color(rgb(s.ink))
                     .text_size(px(s.font_size))
                     .when(!s.font_family.is_empty(), |v| {
                         v.font_family(s.font_family.clone())
                     })
-                    .line_height(px(s.font_size * s.line_spacing))
+                    .line_height(px(s.line_height()))
                     .cursor_text()
-                    .child(div().relative().top(px(-s.scroll_y)).w_full().child(text)),
+                    .child(column.relative().top(px(-s.scroll_y)))
+                    .child(measure),
             )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
                     this.focus.focus(window, cx);
                     this.run(Command::Cancel, cx);
-                    let index = hit(e.position);
+                    let index = hit.hit(e.position);
                     this.selection = index..index;
                 }),
             )
             .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, _, cx| {
                 if e.dragging() {
-                    this.selection.end = drag(e.position);
+                    this.selection.end = drag.hit(e.position);
                     cx.notify();
                 }
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
-                    if loaded {
-                        this.focus.focus(window, cx);
-                        this.menu = Some(reading::Menu {
-                            at: e.position,
-                            line: reading::line_at(&menu, e.position.y)
-                                .map(|line| page.source(line)),
-                            revision,
-                        });
-                        cx.notify();
-                    }
+                    this.focus.focus(window, cx);
+                    this.menu = Some(reading::Menu {
+                        at: e.position,
+                        line: page.line(e.position.y),
+                        revision,
+                    });
+                    cx.notify();
                 }),
             )
             .on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, _, cx| {
@@ -617,7 +653,8 @@ fn button(
     cx: &mut Context<Reader>,
 ) -> impl IntoElement + use<> {
     let p = s.theme.palette();
-    let primary = matches!(cmd, Command::Pick | Command::Send(Action::Theme))
+    let primary = (matches!(cmd, Command::Pick) && !s.loaded)
+        || matches!(cmd, Command::Send(Action::Theme))
         || matches!(cmd, Command::Send(Action::Tab(tab)) if tab == s.tab);
     let enabled = !matches!(&cmd,Command::Send(action) if !s.enabled(action));
     let (background, edge, text, radius) = match s.theme {
@@ -630,7 +667,7 @@ fn button(
         Theme::MacOs if primary => (gradient(0xd3e6fa, 0x7fb4ee), 0x44679b, p.text, 5.),
         Theme::MacOs => (gradient(0xffffff, 0xe9e9e9), 0x8e8e8e, p.text, 5.),
         _ if primary => (rgb(p.accent).into(), p.accent, p.accent_text, 5.),
-        _ => (rgb(p.base).into(), p.border, p.text, 5.),
+        _ => (rgb(p.window).into(), p.window, p.text, 3.),
     };
     let highlight = if s.theme == Theme::Xp {
         0xe5971e
@@ -699,17 +736,25 @@ impl Render for Reader {
             self.menu = None;
             self.focus.focus(window, cx);
         }
-        let chrome = !state.fullscreen || self.editing.is_some();
         if self.fullscreen != state.fullscreen {
+            self.searching = false;
+            self.panel = Panel::Reading;
             self.fullscreen = state.fullscreen;
             window.toggle_fullscreen();
         }
-        let width =
-            f32::from(viewport.width) - 48. - if chrome && state.sidebar { 240. } else { 0. };
+        let chrome = !state.fullscreen;
+        let width = f32::from(viewport.width)
+            - 18.
+            - state.font_size * 1.5
+            - if state.sidebar { 240. } else { 0. };
         let searching = self.editing.is_some() || self.searching;
         let height = f32::from(viewport.height)
             - if chrome {
-                166. + if self.settings { 40. } else { 0. } + if searching { 40. } else { 0. }
+                166. + if self.panel != Panel::Reading {
+                    40.
+                } else {
+                    0.
+                } + if searching { 40. } else { 0. }
             } else {
                 32.
             };
@@ -733,11 +778,16 @@ impl Render for Reader {
             .tab_group()
             .tab_stop(false)
             .on_key_down(cx.listener(Self::key))
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                if let Some(path) = paths.paths().first() {
+                    this.run(Command::Send(Action::Open(path.clone())), cx);
+                }
+            }))
             .flex()
             .flex_col()
             .size_full()
             .gap_2()
-            .text_size(px(15.))
+            .text_size(px(14.))
             .line_height(px(22.))
             .bg(rgb(p.window))
             .text_color(rgb(p.text))
@@ -762,22 +812,32 @@ impl Render for Reader {
                         v.bg(gradient(0xcdcdcd, 0xb4b4b4))
                     })
                     .child(self.toolbar(&s, cx))
-                    .when(self.settings, |v| {
+                    .when(self.panel == Panel::More, |v| {
                         v.child(
                             row()
+                                .justify_end()
+                                .child(button(&s, "章节规则", Command::Edit(Field::Rule), cx))
+                                .child(button(&s, "全屏", Command::Send(Action::Fullscreen), cx)),
+                        )
+                    })
+                    .when(self.panel == Panel::Settings, |v| {
+                        v.child(
+                            row()
+                                .flex_wrap()
                                 .children(controls(&s, commands::APPEARANCE, cx))
-                                .child(button(&s, "字体", Command::Edit(Field::Font), cx))
-                                .child(button(&s, "规则", Command::Edit(Field::Rule), cx)),
+                                .child(button(&s, "字体", Command::Edit(Field::Font), cx)),
                         )
                     })
                     .when(searching, |v| v.child(self.search_bar(&s, cx))),
             );
-            if s.sidebar {
-                center = center.child(self.sidebar(&s, cx));
-            }
+        } else if self.editing.is_some() {
+            ui = ui.child(self.search_bar(&s, cx));
+        }
+        if s.sidebar {
+            center = center.child(self.sidebar(&s, cx));
         }
         ui = ui.child(center.child(self.page(&s, cx)));
-        if chrome {
+        if !s.fullscreen && s.loaded {
             let track = div()
                 .id("progress")
                 .role(gpui::Role::Slider)

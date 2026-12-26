@@ -11,12 +11,48 @@ mod layout;
 pub mod search;
 pub mod theme;
 pub mod tracking;
+#[cfg(all(target_os = "linux", feature = "x11"))]
+pub mod x11;
 
 pub use desktop::Desktop;
 pub use filename::display_name;
-pub use layout::{Anchor, block_starts};
+pub use layout::{Anchor, block_starts, paragraph_ranges};
 use serde::Serialize;
-use std::{ops::Range, path::PathBuf};
+use std::{
+    ops::Range,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+/// One measurement belongs to one rendered page. Discarding the page also
+/// detaches any callbacks still holding its previous measurement.
+#[derive(Clone, Debug, Default)]
+pub struct VisiblePage(Arc<AtomicUsize>);
+
+impl VisiblePage {
+    /// UTF-8 offset of the first row that did not fit completely.
+    pub fn report(&self, end: usize) -> bool {
+        end != 0 && self.0.swap(end, Ordering::Relaxed) != end
+    }
+
+    fn end(&self, body: &str) -> Option<usize> {
+        let end = self.0.load(Ordering::Relaxed);
+        (end > 0 && body.is_char_boundary(end)).then_some(end)
+    }
+}
+
+impl Screen {
+    pub fn line_height(&self) -> f32 {
+        self.font_size * history::FONT_LINE_RATIO * self.line_spacing
+    }
+
+    pub fn report_visible(&self, end: usize) {
+        self.visible.report(end);
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 pub enum Tab {
@@ -67,6 +103,10 @@ pub enum Action {
 pub struct Screen {
     pub title: String,
     pub body: String,
+    #[serde(skip)]
+    pub visible: VisiblePage,
+    pub indent: bool,
+    pub headings: Vec<usize>,
     pub status: String,
     pub items: std::sync::Arc<Vec<String>>,
     pub items_revision: u64,

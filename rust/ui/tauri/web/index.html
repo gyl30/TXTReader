@@ -12,30 +12,35 @@
   </div>
 </div>
 <header>
-<button class="primary" data-op="Open" title="打开文件 Ctrl+O">打开</button>
-<button data-op="Recent">最近</button><button data-op="Sidebar">侧栏</button>
+<button data-op="Open" title="打开文件 Ctrl+O">打开</button>
+<button data-op="Recent">最近</button><button data-op="Sidebar">目录</button>
 <button data-op="Chapter" data-n="-1">上章</button><button data-op="Chapter" data-n="1">下章</button>
 <button data-op="Mark" title="切换书签 M">添加书签</button>
-<button id="find" aria-expanded="false" aria-controls="searchbar" title="全文查找 /">查找</button>
+<button id="find" aria-expanded="false" aria-controls="searchbar" title="全文查找 /">搜索</button>
 <button id="options" aria-expanded="false" aria-controls="settings">排版</button>
 <div class="group"><button id="auto" data-op="Auto" title="自动滚动 F5">自动滚动</button>
 <button data-op="Speed" data-n="-1" hidden>减速</button><button data-op="Speed" data-n="1" hidden>加速</button></div>
+<details id="more">
+<summary>更多</summary>
+<div>
+<button id="rule" title="章节规则 Ctrl+R">章节规则</button>
 <button data-op="Fullscreen" title="全屏 Ctrl+P">全屏</button>
+</div>
+</details>
 </header>
 <form id="searchbar" role="search" hidden>
 <label for="query">全文查找</label><input id="query" type="search">
-<button type="submit" id="search">查找</button><button type="button" title="Shift+N" id="prev" disabled>上一条</button><button type="button" title="N" id="next" disabled>下一条</button>
-<button type="button" id="dismiss" title="关闭查找并清空结果">关闭</button>
+<button type="submit" id="search">查找</button><button type="button" title="Shift+N" id="prev" disabled>上一个</button><button type="button" title="N" id="next" disabled>下一个</button>
+<button type="button" id="dismiss" title="关闭查找并清空结果">关闭查找</button>
 </form>
 <nav id="settings" aria-label="排版和阅读设置" hidden>
 <button class="theme" data-op="Theme" title="切换界面主题"></button>
 <label>字体 <input id="font" placeholder="系统默认" maxlength="128" size="14"></label>
 <button data-op="Background">纸色</button><button data-op="Dynamic">动态背景</button>
-<button id="rule" title="章节规则 Ctrl+R">章节规则</button>
 </nav>
 <main>
 <aside>
-<section><button data-op="Chapters">目录</button><button data-op="Marks">书签</button><button data-op="Matches">结果</button></section>
+<section><button data-op="Chapters">目录</button><button data-op="Marks">书签</button><button data-op="Matches">搜索</button></section>
 <div id="list" role="group" aria-label="侧栏条目"></div>
 <section id="actions" hidden>
 <button id="back" data-op="ListPage" data-n="-1">上一组</button>
@@ -43,6 +48,11 @@
 <button data-op="ClearRecent" hidden></button><button data-op="Delete" hidden>删除书签</button>
 </section>
 </aside>
+<div class="welcome" hidden>
+<h1>开始阅读</h1>
+<span>选择一本 txt 小说，或者把文件拖进窗口。</span>
+<button data-op="Open" class="primary" title="Ctrl+O">打开文件</button>
+</div>
 <article tabindex="0" aria-label="正文"><div id="body"></div></article>
 </main>
 <footer><span id="status"></span>

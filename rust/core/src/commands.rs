@@ -35,19 +35,19 @@ impl Command {
 
 use Group::*;
 pub const READING: [Command; 4] = [
-    Command::new(Reading, "侧栏", "", Action::ToggleSidebar),
+    Command::new(Reading, "目录", "", Action::ToggleSidebar),
     Command::new(Reading, "上章", "[[", Action::Chapter(-1)),
     Command::new(Reading, "下章", "]]", Action::Chapter(1)),
     Command::new(Reading, "添加书签", "M", Action::ToggleMark),
 ];
 pub const MATCHES: [Command; 2] = [
-    Command::new(Search, "上一条", "Shift+N", Action::NextMatch(true)),
-    Command::new(Search, "下一条", "N", Action::NextMatch(false)),
+    Command::new(Search, "上一个", "Shift+N", Action::NextMatch(true)),
+    Command::new(Search, "下一个", "N", Action::NextMatch(false)),
 ];
 pub const TABS: [Command; 3] = [
     Command::new(Sidebar, "目录", "", Action::Tab(Tab::Chapters)),
     Command::new(Sidebar, "书签", "'", Action::Tab(Tab::Marks)),
-    Command::new(Sidebar, "结果", "", Action::Tab(Tab::Matches)),
+    Command::new(Sidebar, "搜索", "", Action::Tab(Tab::Matches)),
 ];
 pub const APPEARANCE: [Command; 11] = [
     Command::new(Appearance, "字号−", "", Action::Font(-1)),

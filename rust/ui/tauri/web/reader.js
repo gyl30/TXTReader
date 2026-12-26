@@ -53,6 +53,10 @@ function render(screen) {
     if (screen.title !== old?.title) $(".caption strong").textContent = screen.title;
     if (screen.fullscreen !== old?.fullscreen && old) showPanel();
     if (screen.loaded !== old?.loaded) {
+        $(".welcome").hidden = screen.loaded;
+        article.hidden = !screen.loaded;
+        $("#progress").hidden = !screen.loaded;
+        for (const button of document.querySelectorAll('[data-op="Page"]')) button.hidden = !screen.loaded;
         for (const button of document.querySelectorAll('[data-op="Chapter"], [data-op="Mark"], #rule, #auto')) {
             button.disabled = !screen.loaded;
         }
@@ -70,7 +74,7 @@ function render(screen) {
     if (screen.scroll_y !== old?.scroll_y) article.style.setProperty("--scroll-y", screen.scroll_y + "px");
     if (screen.scrolling !== old?.scrolling) {
         article.classList.toggle("scrolling", screen.scrolling);
-        $("#auto").textContent = screen.scrolling ? "暂停" : "自动滚动";
+        $("#auto").textContent = screen.scrolling ? "暂停" : "滚动";
         for (const button of document.querySelectorAll('[data-op="Speed"]')) button.hidden = !screen.scrolling;
     }
     $("#prev").disabled = $("#next").disabled = !screen.has_matches;
@@ -86,22 +90,41 @@ function render(screen) {
         body.style.fontFamily = screen.font_family ? CSS.escape(screen.font_family) : "";
     }
     body.style.fontSize = screen.font_size + "px";
-    body.style.lineHeight = screen.line_spacing;
+    body.style.lineHeight = screen.line_height + "px";
+    article.style.fontSize = screen.font_size + "px";
+    body.classList.toggle("chapter", screen.headings[0] === 0);
     body.style.letterSpacing = screen.letter_spacing + "px";
     body.style.maxWidth = screen.width + "px";
     if (screen.body_revision !== old?.body_revision) {
         body.replaceChildren();
         const bytes = new TextEncoder().encode(screen.body);
-        const decoder = new TextDecoder();
-        let pos = 0;
-        for (const { start, end } of screen.highlights) {
-            const mark = document.createElement("mark");
-            if (start === screen.active_hit) mark.className = "current";
-            mark.textContent = decoder.decode(bytes.subarray(start, end));
-            body.append(decoder.decode(bytes.subarray(pos, start)), mark);
-            pos = end;
+        const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+        const headings = new Set(screen.headings);
+        let pos = 0, hit = 0;
+        while (pos < bytes.length) {
+            const newline = bytes.indexOf(10, pos);
+            const stop = newline < 0 ? bytes.length : newline + 1;
+            const paragraph = document.createElement("span");
+            if ((pos ? !headings.has(pos) : screen.indent) && !/^\s/.test(decoder.decode(bytes.subarray(pos, stop)))) {
+                paragraph.className = "indent";
+            }
+            while (pos < stop) {
+                const next = screen.highlights[hit];
+                if (!next || next.start >= stop) {
+                    paragraph.append(decoder.decode(bytes.subarray(pos, stop)));
+                    pos = stop;
+                    break;
+                }
+                if (pos < next.start) paragraph.append(decoder.decode(bytes.subarray(pos, next.start)));
+                const mark = document.createElement("mark");
+                if (next.start === screen.active_hit) mark.className = "current";
+                mark.textContent = decoder.decode(bytes.subarray(Math.max(pos, next.start), Math.min(stop, next.end)));
+                paragraph.append(mark);
+                pos = Math.min(stop, next.end);
+                if (pos === next.end) hit++;
+            }
+            body.append(paragraph);
         }
-        body.append(decoder.decode(bytes.subarray(pos)));
         article.scrollTop = 0;
     }
     if (query !== document.activeElement && old?.query !== screen.query) query.value = screen.query;
@@ -114,7 +137,7 @@ function render(screen) {
     clear.hidden = screen.tab !== "Recent" || !screen.clear_count;
     if (clear.textContent !== screen.clear_label) clear.textContent = screen.clear_label;
     remove.hidden = screen.tab !== "Marks";
-    remove.disabled = screen.selected === null;
+    remove.disabled = screen.fullscreen || screen.selected === null;
     $("#actions").hidden = !paged && clear.hidden && remove.hidden;
     $("#back").hidden = $("#forward").hidden = !paged;
     $("#back").disabled = !screen.can_prev_group;
@@ -171,7 +194,7 @@ function showPanel(panel) {
     $("#find").setAttribute("aria-expanded", panel === "search");
     $("#options").setAttribute("aria-expanded", panel === "settings");
     if (panel === "search") { query.focus(); query.select(); }
-    if (!panel) article.focus();
+    if (!panel) (article.hidden ? $("#reader") : article).focus();
 }
 $("#options").onclick = () => showPanel($("#settings").hidden ? "settings" : null);
 $("#find").onclick = () => showPanel($("#searchbar").hidden ? "search" : null);
@@ -220,14 +243,20 @@ document.onkeydown = event => {
     event.preventDefault();
 };
 installReadingMenu(([kind, start, end, revision]) => {
-    if (kind === "marks") update("Marks");
+    if (kind === "visible") {
+        window.__TAURI__.core.invoke("report_visible", { revision, end: start })
+            .then(reflow => { if (reflow && state?.body_revision === revision) update("Tick"); })
+            .catch(error => { $("#status").textContent = String(error); });
+    } else if (kind === "marks") update("Marks");
     else update("MarkAt", [start, end, revision]);
 });
 article.onwheel = event => {
     if (!event.deltaY || event.ctrlKey) return;
-    if (event.deltaY > 0 ? article.scrollTop + article.clientHeight >= article.scrollHeight - 1 : article.scrollTop <= 0) {
-        event.preventDefault(); update("Lines", Math.sign(event.deltaY)*3);
-    }
+    event.preventDefault();
+    update("Lines", Math.sign(event.deltaY)*3);
 };
-new ResizeObserver(() => update("Resize",[article.clientWidth - 48,article.clientHeight - 32])).observe(article);
+new ResizeObserver(([entry]) => {
+    const {width, height} = entry.contentRect;
+    if (width && height) update("Resize", [width, height]);
+}).observe(article);
 window.refresh();

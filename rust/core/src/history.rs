@@ -30,21 +30,24 @@ pub struct Preferences {
     pub sidebar_width: f32,
 }
 
+const DEFAULT_FONT_SIZE: f32 = 38. * 96. / 72.;
+pub const FONT_LINE_RATIO: f32 = 1.4;
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            font_size: 21.0,
+            font_size: DEFAULT_FONT_SIZE,
             font_family: String::new(),
-            line_spacing: 1.65,
+            line_spacing: 1.5,
             letter_spacing: 1.5,
-            width: 800.0,
+            width: 40. * (DEFAULT_FONT_SIZE + 1.5),
             theme: Theme::Light,
             legacy_background: None,
             backgrounds: BTreeMap::new(),
             dynamic: false,
             speed: 32.0,
             sidebar: true,
-            sidebar_width: 240.0,
+            sidebar_width: 250.0,
         }
     }
 }
@@ -67,6 +70,10 @@ fn read_theme<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Theme
 }
 
 impl Preferences {
+    pub fn line_height(&self) -> f32 {
+        self.font_size * FONT_LINE_RATIO * self.line_spacing
+    }
+
     pub fn background(&self) -> usize {
         self.backgrounds
             .get(&self.theme)
@@ -248,10 +255,10 @@ impl History {
         };
         let mut history: Self = serde_json::from_slice(&data)?;
         let prefs = &mut history.preferences;
-        prefs.font_size = prefs.font_size.clamp(12.0, 48.0);
+        prefs.font_size = prefs.font_size.clamp(12.0, 96.0);
         prefs.line_spacing = prefs.line_spacing.clamp(1.0, 3.0);
         prefs.letter_spacing = prefs.letter_spacing.clamp(0., 12.);
-        prefs.width = prefs.width.clamp(320.0, 1600.0);
+        prefs.width = prefs.width.clamp(320.0, 4096.0);
         if let Some(index) = prefs.legacy_background.take() {
             prefs.set_background(index);
         }

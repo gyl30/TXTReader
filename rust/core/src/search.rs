@@ -41,6 +41,19 @@ impl Search {
             })
     }
 
+    pub fn position_label(&self) -> String {
+        let current = if self.hits.is_empty() {
+            0
+        } else {
+            self.selected + 1
+        };
+        format!(
+            "{current} / {}{}",
+            self.hits.len(),
+            if self.truncated { "+" } else { "" }
+        )
+    }
+
     pub fn active(&self) -> Option<usize> {
         self.hits.get(self.selected).copied()
     }
@@ -55,10 +68,12 @@ pub fn excerpt(text: &str, offset: usize) -> String {
         .last()
         .map_or(offset, |(i, _)| i);
     text[start..]
-        .trim_start()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
         .chars()
         .take(45)
-        .map(|c| if c == '\n' { ' ' } else { c })
         .collect()
 }
 

@@ -69,7 +69,6 @@ struct Reader {
     mark_focus: Option<(u64, usize)>,
     pointer: Point,
     context: Option<(Point, Option<std::ops::Range<usize>>)>,
-    size: Size,
     input: String,
     rule_mode: bool,
     editing: bool,
@@ -104,7 +103,7 @@ impl Reader {
     fn new() -> (Self, Task<Message>) {
         let desktop = Desktop::new();
         let screen = desktop.screen();
-        let tracked = TrackedText::new(&screen.body, screen.font_size, screen.letter_spacing);
+        let tracked = TrackedText::for_screen(&screen);
         #[cfg(all(feature = "tray", target_os = "linux"))]
         let (tray, start) = {
             let (sender, events) = iced::futures::channel::mpsc::unbounded();
@@ -128,7 +127,6 @@ impl Reader {
                 context: None,
                 screen,
                 desktop,
-                size: Size::new(1120., 780.),
                 input: String::new(),
                 rule_mode: false,
                 editing: false,
@@ -143,9 +141,6 @@ impl Reader {
 
     fn subscription(&self) -> Subscription<Message> {
         let events = event::listen_with(|event, status, _| match event {
-            Event::Window(window::Event::Resized(size) | window::Event::Opened { size, .. }) => {
-                Some(Message::Size(size))
-            }
             Event::Window(window::Event::FileDropped(path)) => {
                 Some(Message::Send(Action::Open(path)))
             }
@@ -175,7 +170,7 @@ impl Reader {
             }
             _ => None,
         });
-        if self.screen.scrolling || self.screen.dynamic || self.screen.busy {
+        if self.screen.scrolling || self.screen.dynamic || self.desktop.busy() {
             Subscription::batch([
                 events,
                 time::every(Duration::from_millis(if self.screen.scrolling {
@@ -190,25 +185,48 @@ impl Reader {
         }
     }
 
-    fn clicked_line(&self) -> Option<std::ops::Range<usize>> {
+    fn paragraph(&self) -> Option<iced::advanced::graphics::text::Paragraph> {
         use iced::advanced::{
             graphics::text::Paragraph,
             text::{Paragraph as _, Shaping, Text, Wrapping},
         };
         let s = &self.screen;
         let (width, _) = self.area?;
-        let y = self.pointer.y - 18. + s.scroll_y;
-        let paragraph = Paragraph::with_text(Text {
+        Some(Paragraph::with_text(Text {
             content: &self.tracked.text,
             bounds: Size::new(width.min(s.width).max(1.), f32::INFINITY),
             size: s.font_size.into(),
-            line_height: text::LineHeight::Relative(s.line_spacing),
+            line_height: text::LineHeight::Absolute(s.line_height().into()),
             font: font(s),
             align_x: Default::default(),
             align_y: iced::alignment::Vertical::Top,
             shaping: Shaping::Advanced,
             wrapping: Wrapping::WordOrGlyph,
-        });
+        }))
+    }
+
+    fn report_visible(&self) {
+        let Some((_, height)) = self.area else { return };
+        let Some(paragraph) = self.paragraph() else {
+            return;
+        };
+        let end = paragraph
+            .buffer()
+            .layout_runs()
+            .skip(1)
+            .find(|run| run.line_top + run.line_height > height)
+            .and_then(|run| {
+                let lo = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
+                self.tracked.offset(run.line_i, lo)
+            })
+            .map_or(self.screen.body.len(), |i| self.tracked.source(i..i).start);
+        self.screen.report_visible(end);
+    }
+
+    fn clicked_line(&self) -> Option<std::ops::Range<usize>> {
+        let s = &self.screen;
+        let y = self.pointer.y - 18. + s.scroll_y;
+        let paragraph = self.paragraph()?;
         let run = paragraph
             .buffer()
             .layout_runs()
@@ -224,6 +242,7 @@ impl Reader {
         let focus_marks = matches!(&msg, Message::Key(key,false,_) if key == "'")
             || matches!(msg, Message::Send(Action::Tab(Tab::Marks)));
         let old = self.screen.fullscreen;
+        let resized = matches!(&msg, Message::Size(_));
         let mut focus = Task::none();
         match msg {
             #[cfg(all(feature = "tray", target_os = "linux"))]
@@ -321,7 +340,12 @@ impl Reader {
                 self.editing = true;
                 return Task::none();
             }
-            Message::Size(size) => self.size = size,
+            Message::Size(size) => {
+                let width = size.width.max(1.);
+                let height = size.height.max(1.);
+                self.area = Some((width, height));
+                self.desktop.dispatch(Action::Resize { width, height });
+            }
             Message::Settings => {
                 self.mark_focus = None;
                 self.settings = !self.settings;
@@ -389,7 +413,7 @@ impl Reader {
                 }
             },
         }
-        let mut next = self.desktop.screen();
+        let next = self.desktop.screen();
         if next.book_revision != self.screen.book_revision {
             self.editing = false;
             self.searching = false;
@@ -401,23 +425,9 @@ impl Reader {
         if !self.editing {
             self.input.clone_from(&next.query);
         }
-        let s = &next;
-        let chrome = !s.fullscreen || self.editing;
-        let width = self.size.width - 56. - if chrome && s.sidebar { 240. } else { 0. };
-        let height = self.size.height
-            - if chrome {
-                166. + if self.settings { 80. } else { 0. } + if self.searching { 40. } else { 0. }
-            } else {
-                50.
-            };
-        if self.area != Some((width, height)) {
-            self.area = Some((width, height));
-            self.desktop.dispatch(Action::Resize { width, height });
-            next = self.desktop.screen();
-        }
         if next.body_revision != self.screen.body_revision {
             self.context = None;
-            self.tracked = TrackedText::new(&next.body, next.font_size, next.letter_spacing);
+            self.tracked = TrackedText::for_screen(&next);
             self.page = text_editor::Content::with_text(&self.tracked.text);
         }
         if focus_marks && next.enabled(&Action::DeleteMark) {
@@ -425,7 +435,11 @@ impl Reader {
         } else if !next.enabled(&Action::DeleteMark) {
             self.mark_focus = None;
         }
+        let measure = resized || next.body_revision != self.screen.body_revision;
         self.screen = next;
+        if measure && self.screen.loaded {
+            self.report_visible();
+        }
         if self.icon != Some(self.screen.theme) {
             #[cfg(all(feature = "tray", target_os = "linux"))]
             if let Some(tray) = &self.tray {
@@ -479,8 +493,9 @@ impl Reader {
                 top = top.push(control(label, c.action));
             }
             top = top
+                .push(iced::widget::space().width(Fill))
                 .push(
-                    button("查找 /")
+                    button("搜索")
                         .style(skin.button(self.searching))
                         .on_press(Message::Focus(false)),
                 )
@@ -490,15 +505,11 @@ impl Reader {
                         .on_press(Message::Settings),
                 )
                 .push(control(
-                    if s.scrolling {
-                        "暂停"
-                    } else {
-                        "自动滚动"
-                    },
+                    if s.scrolling { "暂停" } else { "滚动" },
                     Action::Auto,
                 ))
                 .push(control("全屏", Action::Fullscreen));
-            let mut bars = column![top.wrap()].spacing(5);
+            let mut bars = column![top].spacing(5);
             if self.searching {
                 let mut search = row![
                     text_input(
@@ -589,7 +600,7 @@ impl Reader {
             );
         }
         let mut center = row![].spacing(8).height(Fill);
-        if chrome && s.sidebar {
+        if s.sidebar {
             let mut list = column![].spacing(3);
             for (i, label) in s.items.iter().enumerate() {
                 list = list.push(
@@ -639,7 +650,7 @@ impl Reader {
                 .font(font(s))
                 .wrapping(iced::advanced::text::Wrapping::WordOrGlyph)
                 .size(s.font_size)
-                .line_height(text::LineHeight::Relative(s.line_spacing))
+                .line_height(text::LineHeight::Absolute(s.line_height().into()))
                 .style(move |_, _| text_editor::Style {
                     background: rgb(s.paper).into(),
                     value: rgb(s.ink),
@@ -678,16 +689,21 @@ impl Reader {
                 .font(font(s))
                 .wrapping(iced::advanced::text::Wrapping::WordOrGlyph)
                 .size(s.font_size)
-                .line_height(text::LineHeight::Relative(s.line_spacing))
+                .line_height(text::LineHeight::Absolute(s.line_height().into()))
                 .color(rgb(s.ink))
                 .into()
         };
+        let viewport = container(pin(body).y(-s.scroll_y))
+            .width(Fill)
+            .height(Fill)
+            .max_width(s.width)
+            .clip(true);
         let page = container(
-            container(pin(body).y(-s.scroll_y))
-                .max_width(s.width)
-                .clip(true),
+            iced::widget::sensor(viewport)
+                .on_show(Message::Size)
+                .on_resize(Message::Size),
         )
-        .padding(18)
+        .padding([18., (s.font_size * 0.8).min(40.)])
         .center_x(Fill)
         .height(Fill)
         .clip(true)
@@ -727,9 +743,22 @@ impl Reader {
                     .padding(padding),
             );
         }
-        center = center.push(page);
+        if s.loaded {
+            center = center.push(page);
+        } else {
+            let welcome = column![
+                text("开始阅读").size(32),
+                text("选择一本 txt 小说，或者把文件拖进窗口。").size(15),
+                button("打开文件")
+                    .style(skin.button(true))
+                    .on_press(Message::Pick),
+            ]
+            .spacing(12)
+            .width(420);
+            center = center.push(container(welcome).center(Fill));
+        }
         layout = layout.push(center);
-        if chrome {
+        if chrome && s.loaded {
             let mut footer = row![control("上页", Action::Page(-1))]
                 .align_y(iced::Center)
                 .spacing(10);
@@ -748,6 +777,9 @@ impl Reader {
                         .push(control("下页", Action::Page(1))),
                 )
                 .push(text(&s.status).size(14));
+        }
+        if !s.loaded && !s.status.is_empty() {
+            layout = layout.push(text(&s.status).size(14));
         }
         container(layout)
             .style(move |_| {

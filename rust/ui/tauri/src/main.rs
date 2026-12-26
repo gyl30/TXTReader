@@ -106,6 +106,7 @@ struct View {
     clear_label: String,
     palette: &'static Palette,
     theme_name: &'static str,
+    line_height: f32,
 }
 
 #[tauri::command]
@@ -141,6 +142,14 @@ fn window_action(window: tauri::Window, action: WindowAction) -> Result<(), Stri
         WindowAction::Close => window.close(),
     }
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn report_visible(state: State<'_, Reader>, revision: u64, end: usize) -> bool {
+    state.lock().is_ok_and(|reader| {
+        reader.report_visible(revision, end);
+        reader.needs_reflow()
+    })
 }
 
 #[tauri::command]
@@ -185,6 +194,7 @@ fn update(
         clear_label: screen.clear_label(),
         palette: screen.theme.palette(),
         theme_name: screen.theme.name(),
+        line_height: screen.line_height(),
         screen,
     })
 }
@@ -197,7 +207,12 @@ fn main() {
         Ok(())
     });
     builder
-        .invoke_handler(tauri::generate_handler![update, window_action, app_icon])
+        .invoke_handler(tauri::generate_handler![
+            update,
+            report_visible,
+            window_action,
+            app_icon
+        ])
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::CloseRequested { .. })
                 && let Ok(mut reader) = window.state::<Reader>().lock()

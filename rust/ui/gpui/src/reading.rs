@@ -9,7 +9,7 @@ pub(super) struct Menu {
 
 // Wrap boundaries point to the first glyph on the following visual line.
 // Physical lines in GPUI omit the '\n', so advance one extra byte for each.
-pub(super) fn line_at(text: &TextLayout, y: Pixels) -> Option<Range<usize>> {
+fn line_at(text: &TextLayout, y: Pixels) -> Option<Range<usize>> {
     let offset = y - text.bounds().top();
     if offset < px(0.) {
         return None;
@@ -35,6 +35,86 @@ pub(super) fn line_at(text: &TextLayout, y: Pixels) -> Option<Range<usize>> {
         start += line.len() + 1;
     }
     None
+}
+
+pub(super) struct Paragraphs {
+    text: TrackedText,
+    lines: Vec<(usize, TextLayout)>,
+}
+
+impl Paragraphs {
+    pub fn layout(
+        page: TrackedText,
+        runs: Vec<(Range<usize>, HighlightStyle)>,
+        screen: &Screen,
+    ) -> (Rc<Self>, Div) {
+        let mut column = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(screen.font_size * 0.75));
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for part in page.text.split_inclusive('\n') {
+            let paragraph = part.strip_suffix('\n').unwrap_or(part);
+            let end = start + paragraph.len();
+            let first = runs.partition_point(|(r, _)| r.end <= start);
+            let highlights = runs[first..]
+                .iter()
+                .take_while(|(r, _)| r.start < end)
+                .filter_map(|(r, style)| {
+                    let range = r.start.max(start)..r.end.min(end);
+                    (!range.is_empty()).then(|| (range.start - start..range.end - start, *style))
+                });
+            let text = StyledText::new(paragraph.to_owned()).with_highlights(highlights);
+            lines.push((start, text.layout().clone()));
+            column = column.child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .min_h(px(screen.line_height()))
+                    .child(text),
+            );
+            start += part.len();
+        }
+        (Rc::new(Self { text: page, lines }), column)
+    }
+
+    pub fn visible_end(&self, bottom: Pixels) -> usize {
+        for (offset, layout) in &self.lines {
+            let available = bottom - layout.bounds().top();
+            let count = (f32::from(available) / f32::from(layout.line_height()))
+                .floor()
+                .max(if *offset == 0 { 1. } else { 0. });
+            let beyond = layout.bounds().top() + layout.line_height() * (count + 0.5);
+            if let Some(line) = line_at(layout, beyond) {
+                let end = offset + line.start;
+                return self.text.source(end..end).start;
+            }
+        }
+        let end = self.text.text.len();
+        self.text.source(end..end).start
+    }
+
+    pub fn hit(&self, position: Point<Pixels>) -> usize {
+        let i = self
+            .lines
+            .iter()
+            .find(|(_, layout)| position.y < layout.bounds().bottom())
+            .map_or(self.text.text.len(), |(offset, layout)| {
+                offset + layout.index_for_position(position).unwrap_or_else(|i| i)
+            });
+        self.text.source(i..i).start
+    }
+
+    pub fn line(&self, y: Pixels) -> Option<Range<usize>> {
+        let (offset, layout) = self
+            .lines
+            .iter()
+            .find(|(_, layout)| y < layout.bounds().bottom())?;
+        let range = line_at(layout, y)?;
+        Some(self.text.source(offset + range.start..offset + range.end))
+    }
 }
 
 impl Menu {

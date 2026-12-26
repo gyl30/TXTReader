@@ -8,8 +8,8 @@ use xilem::{
     core::{fork, one_of::OneOf4},
     dpi::LogicalSize,
     masonry::properties::{
-        LineBreaking, PlaceholderColor, SelectionColor,
-        types::{AsUnit, CrossAxisAlignment},
+        LineBreaking, Padding, PlaceholderColor, SelectionColor,
+        types::{AsUnit, CrossAxisAlignment, MainAxisAlignment},
     },
     style::Style,
     view::{FlexExt, button, flex_col, flex_row, label, portal, sized_box, task, text_input},
@@ -75,6 +75,7 @@ impl Controls {
         .disabled(!enabled)
         .padding(6.)
         .background_color(color(fill))
+        .disabled_background_color(color(p.window))
         .active_background_color(color(if selected { p.accent } else { p.selected }))
         .border_color(color(p.border))
         .hovered_border_color(color(p.accent))
@@ -145,10 +146,17 @@ fn controls(s: &State, screen: &Screen, c: Controls) -> impl WidgetView<State> +
         c.button("打开", false, true, State::choose),
         c.command(screen, "最近", Action::Tab(Tab::Recent)),
         c.group(screen, &commands::READING),
+        sized_box(label("")).flex(1.),
         c.button("搜索", s.searching, screen.loaded, |s| {
             events::handle(s, events::Input::Search)
         }),
         c.button("排版", s.settings, true, |s| s.settings = !s.settings),
+        c.command(
+            screen,
+            if screen.scrolling { "暂停" } else { "滚动" },
+            Action::Auto,
+        ),
+        c.command(screen, "全屏", Action::Fullscreen),
     ))
     .gap(3.px())
 }
@@ -210,18 +218,19 @@ fn options(s: &State, screen: &Screen, c: Controls) -> impl WidgetView<State> + 
 }
 
 fn view(state: &mut State) -> impl WidgetView<State> + use<> {
+    let margin = (state.desktop.preferences().font_size * 0.8).min(40.);
     let side = if state.desktop.sidebar_visible() {
         236.
     } else {
         0.
     };
     let bars = if state.desktop.fullscreen() {
-        132.
+        70.
     } else {
         174. + if state.settings { 123. } else { 0. } + if state.searching { 42. } else { 0. }
     };
     state.desktop.dispatch(Action::Resize {
-        width: state.size.0 - side - 74.,
+        width: state.size.0 - side - 30. - 2. * margin,
         height: state.size.1 - bars,
     });
     let mut screen = state.desktop.screen();
@@ -261,7 +270,7 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
             )
         })
         .collect::<Vec<_>>();
-    let sidebar = (screen.sidebar && !screen.fullscreen).then(|| {
+    let sidebar = screen.sidebar.then(|| {
         sized_box(flex_col((
             c.group(&screen, &commands::TABS),
             portal(flex_col(items).cross_axis_alignment(CrossAxisAlignment::Fill)).flex(1.),
@@ -301,14 +310,37 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
             c.button("取消", false, true, |s| s.menu = None),
         ))
     });
-    let body = page::Page::take(&mut screen);
-    let width = screen.width.min((state.size.0 - side - 74.).max(32.));
-    let paper = sized_box(portal(sized_box(body).width(f64::from(width).px())))
+    let body = page::Page::take(&mut screen, state.events.clone());
+    let width = screen
+        .width
+        .min((state.size.0 - side - 30. - 2. * margin).max(32.));
+    let paper = sized_box(sized_box(body).width(f64::from(width).px()))
         .expand()
-        .padding(22.)
+        .padding(Padding::from_vh(22., f64::from(margin)))
         .background_color(color(screen.paper));
-    let content =
-        flex_row((sidebar, paper.flex(1.))).cross_axis_alignment(CrossAxisAlignment::Fill);
+    let welcome = sized_box(
+        flex_col((
+            label("开始阅读").text_size(32.).color(color(p.text)),
+            label("选择一本 txt 小说，或者把文件拖进窗口。").color(color(p.muted)),
+            c.button("打开文件", true, true, State::choose),
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::Start)
+        .gap(12.px()),
+    )
+    .width(420.px());
+    let content = flex_row((
+        sidebar,
+        screen.loaded.then(|| paper.flex(1.)),
+        (!screen.loaded).then(|| {
+            flex_col((flex_row((welcome,))
+                .main_axis_alignment(MainAxisAlignment::Center)
+                .must_fill_major_axis(true),))
+            .main_axis_alignment(MainAxisAlignment::Center)
+            .must_fill_major_axis(true)
+            .flex(1.)
+        }),
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Fill);
     let line_buttons = state.size.0 >= if screen.scrolling { 820. } else { 690. };
     let main = flex_col((
         (!screen.fullscreen).then(|| controls(state, &screen, c)),
@@ -316,42 +348,23 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
         (state.settings && !screen.fullscreen).then(|| options(state, &screen, c)),
         menu,
         content.flex(1.),
-        label(format!(
-            "{}   {}   {}",
-            screen.status,
-            screen.title,
-            screen.theme.name()
-        ))
-        .text_size(14.)
-        .color(color(p.muted)),
-        flex_row((
-            c.command(&screen, "卷首", Action::Home),
-            c.command(&screen, "上页", Action::Page(-1)),
-            line_buttons.then(|| c.command(&screen, "上行", Action::Lines(-1))),
-            c.command(
-                &screen,
-                if screen.scrolling {
-                    "暂停"
-                } else {
-                    "自动滚动"
-                },
-                Action::Auto,
-            ),
-            screen.scrolling.then(|| c.group(&screen, &commands::SPEED)),
-            line_buttons.then(|| c.command(&screen, "下行", Action::Lines(1))),
-            c.command(&screen, "下页", Action::Page(1)),
-            c.command(&screen, "卷尾", Action::End),
-            c.command(
-                &screen,
-                if screen.fullscreen {
-                    "恢复"
-                } else {
-                    "全屏"
-                },
-                Action::Fullscreen,
-            ),
-        ))
-        .gap(4.px()),
+        (!screen.fullscreen).then(|| {
+            label(screen.status.clone())
+                .text_size(14.)
+                .color(color(p.muted))
+        }),
+        (!screen.fullscreen && screen.loaded).then(|| {
+            flex_row((
+                c.command(&screen, "卷首", Action::Home),
+                c.command(&screen, "上页", Action::Page(-1)),
+                line_buttons.then(|| c.command(&screen, "上行", Action::Lines(-1))),
+                screen.scrolling.then(|| c.group(&screen, &commands::SPEED)),
+                line_buttons.then(|| c.command(&screen, "下行", Action::Lines(1))),
+                c.command(&screen, "下页", Action::Page(1)),
+                c.command(&screen, "卷尾", Action::End),
+            ))
+            .gap(4.px())
+        }),
     ))
     .cross_axis_alignment(CrossAxisAlignment::Fill)
     .padding(12.);

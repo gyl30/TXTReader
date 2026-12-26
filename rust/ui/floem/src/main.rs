@@ -2,7 +2,7 @@
 
 mod skin;
 use floem::{
-    Application, ViewId, action,
+    Application, ViewId, WindowIdExt, action,
     event::{Event, EventListener, EventPropagation},
     keyboard::{Key, KeyEventExtModifierSupplement, NamedKey},
     menu::{Menu, MenuItem},
@@ -33,10 +33,12 @@ struct Model {
     screen: RwSignal<Screen>,
     input: RwSignal<String>,
     selected_input: RwSignal<Option<String>>,
+    selection: RwSignal<Range<usize>>,
     rule: RwSignal<bool>,
     typing: RwSignal<bool>,
     settings: RwSignal<bool>,
     searching: RwSignal<bool>,
+    was_maximized: RwSignal<bool>,
     page: ViewId,
     list: RwSignal<Option<ViewId>>,
     edit: ViewId,
@@ -65,7 +67,7 @@ impl Model {
             .screen
             .with_untracked(|prev| prev.fullscreen != s.fullscreen)
         {
-            action::set_window_maximized(s.fullscreen);
+            self.set_fullscreen(s.fullscreen);
         }
         if self
             .screen
@@ -77,6 +79,26 @@ impl Model {
             self.page.request_focus();
         }
         self.screen.set(s);
+    }
+    fn set_fullscreen(self, enabled: bool) {
+        let Some(window) = self.page.window_id() else {
+            return;
+        };
+        // On Linux floem-winit 0.29 exposes global coordinates only for X11,
+        // where WindowId is the XID. Wayland uses a surface pointer instead.
+        #[cfg(target_os = "linux")]
+        if window.position_of_content_on_screen().is_some()
+            && let Ok(xid) = u32::try_from(u64::from(window))
+        {
+            if let Err(error) = txtreader_core::x11::set_fullscreen(xid, enabled) {
+                eprintln!("切换全屏失败，{error}");
+            }
+            return;
+        }
+        if enabled {
+            self.was_maximized.set(window.is_maximized());
+        }
+        window.maximized(enabled || self.was_maximized.get_untracked());
     }
     fn open(self) {
         if let Some(path) = rfd::FileDialog::new().pick_file() {
@@ -160,6 +182,16 @@ impl Model {
             {
                 self.hide_search()
             }
+            (true, "a") => self
+                .selection
+                .set(0..self.screen.with_untracked(|s| s.body.len())),
+            (true, "c") => self.screen.with_untracked(|s| {
+                if let Some(text) = s.body.get(self.selection.get_untracked())
+                    && !text.is_empty()
+                {
+                    let _ = floem::Clipboard::set_contents(text.to_owned());
+                }
+            }),
             (true, "o") => self.open(),
             (true, "r") => self.focus(true),
             (false, "/") => self.focus(false),
@@ -299,7 +331,7 @@ impl Model {
                 .background(color(s.with(|a| a.theme.palette().sidebar)))
                 .height_full()
                 .gap(7)
-                .apply_if(!self.chrome() || !s.with(|s| s.sidebar), |st| st.hide())
+                .apply_if(!s.with(|s| s.sidebar), |st| st.hide())
         })
     }
 }
@@ -317,7 +349,7 @@ fn tick(model: Model) {
         else {
             return;
         };
-        if active {
+        if active || model.core.with_untracked(Desktop::needs_reflow) {
             model.dispatch(Action::Tick);
         }
         tick(model);
@@ -362,13 +394,19 @@ fn highlight(
     stack_from_iter(fills).style(|st| st.absolute().size_full())
 }
 
-fn reading_text(s: &Screen, width: f32, rows: Rows) -> impl View + use<> {
-    let tracked = TrackedText::new(&s.body, s.font_size, s.letter_spacing);
+fn reading_text(
+    s: &Screen,
+    width: f32,
+    height: f32,
+    rows: Rows,
+    selection: RwSignal<Range<usize>>,
+) -> impl View + use<> {
+    let tracked = TrackedText::for_screen(s);
     let family = FamilyOwned::parse_list(&s.font_family).collect::<Vec<_>>();
     let normal = Attrs::new()
         .family(&family)
         .font_size(s.font_size)
-        .line_height(LineHeightValue::Normal(s.line_spacing))
+        .line_height(LineHeightValue::Px(s.line_height()))
         .color(color(s.ink));
     let mut spans = AttrsList::new(normal);
     if let Some(hit) = s
@@ -384,20 +422,27 @@ fn reading_text(s: &Screen, width: f32, rows: Rows) -> impl View + use<> {
     let mut layout = TextLayout::new();
     layout.set_text(&tracked.text, spans);
     layout.set_size(width, f32::MAX);
-    rows.set(
-        layout
-            .layout_runs()
-            .map(|run| {
-                let start = layout.lines_range()[run.line_i].start;
-                let lo = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
-                let hi = run.glyphs.iter().map(|g| g.end).max().unwrap_or(0);
-                (
-                    run.line_top..run.line_top + run.line_height,
-                    tracked.source(start + lo..start + hi),
-                )
-            })
-            .collect(),
-    );
+    let lines: Vec<_> = layout
+        .layout_runs()
+        .map(|run| {
+            let start = layout.lines_range()[run.line_i].start;
+            let lo = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
+            let hi = run.glyphs.iter().map(|g| g.end).max().unwrap_or(0);
+            (
+                run.line_top..run.line_top + run.line_height,
+                tracked.source(start + lo..start + hi),
+            )
+        })
+        .collect();
+    if height > 0. {
+        let end = lines
+            .iter()
+            .skip(1)
+            .find(|(y, _)| y.end > height)
+            .map_or(s.body.len(), |(_, line)| line.start);
+        s.report_visible(end);
+    }
+    rows.set(lines);
     let fills = s
         .highlights
         .iter()
@@ -411,30 +456,31 @@ fn reading_text(s: &Screen, width: f32, rows: Rows) -> impl View + use<> {
         })
         .collect::<Vec<_>>();
     let layout = Rc::new(layout);
-    let selection = RwSignal::new(0..0);
+    selection.set(0..0);
+    let tracked = Rc::new(tracked);
     let anchor = RwSignal::new(None);
     let hit_test = {
         let layout = layout.clone();
+        let tracked = tracked.clone();
         move |e: &Event| {
             let cursor = layout.hit_point(e.point()?);
-            Some(layout.lines_range().get(cursor.line)?.start + cursor.index)
+            let at = layout.lines_range().get(cursor.line)?.start + cursor.index;
+            Some(tracked.source(at..at).start)
         }
     };
     let down = hit_test.clone();
-    let source = s.body.clone();
     let select = layout.clone();
     let bg = color(s.theme.palette().selected);
     stack((
         stack_from_iter(fills).style(|st| st.absolute().size_full()),
         dyn_container(
             move || selection.get(),
-            move |range| highlight(&select, range, bg),
+            move |range| highlight(&select, tracked.display(range), bg),
         )
         .style(|st| st.absolute().size_full()),
         rich_text(move || (*layout).clone()).style(|st| st.width_full()),
     ))
     .style(|st| st.width_full())
-    .keyboard_navigable()
     .on_event_cont(EventListener::PointerDown, move |e| {
         anchor.set(down(e));
         selection.set(0..0);
@@ -448,17 +494,6 @@ fn reading_text(s: &Screen, width: f32, rows: Rows) -> impl View + use<> {
     })
     .on_event_cont(EventListener::PointerUp, move |_| anchor.set(None))
     .on_event_cont(EventListener::PointerLeave, move |_| anchor.set(None))
-    .on_key_down(
-        Key::Character("c".into()),
-        |m| m.control() || m.meta(),
-        move |_| {
-            if let Some(text) = source.get(tracked.source(selection.get_untracked()))
-                && !text.is_empty()
-            {
-                let _ = floem::Clipboard::set_contents(text.to_owned());
-            }
-        },
-    )
 }
 
 fn reader(core: Desktop) -> impl IntoView {
@@ -466,7 +501,9 @@ fn reader(core: Desktop) -> impl IntoView {
     let input = RwSignal::new(String::new());
     let search = text_input(input);
     let width = RwSignal::new(s.with_untracked(|a| a.width));
+    let height = RwSignal::new(0.);
     let rows = Rows::new(Vec::new());
+    let selection = RwSignal::new(0..0);
     let key = floem::reactive::create_memo(move |_| {
         s.with(|a| {
             (
@@ -476,25 +513,29 @@ fn reader(core: Desktop) -> impl IntoView {
                 a.match_tint,
                 a.ink,
                 width.get(),
+                height.get(),
             )
         })
     });
-    let text = dyn_container(
+    let reading = dyn_container(
         move || key.get(),
-        move |(_, _, _, _, _, w)| s.with_untracked(|a| reading_text(a, w, rows)),
+        move |(_, _, _, _, _, w, h)| s.with_untracked(|a| reading_text(a, w, h, rows, selection)),
     )
     .style(move |st| s.with(|a| st.width_full().max_width(a.width).inset_top(-a.scroll_y)))
     .on_resize(move |r| width.set(r.width() as f32));
-    let page = container(text).keyboard_navigable();
+    let page = container(floem::views::clip(reading).style(|st| st.size_full().justify_center()))
+        .keyboard_navigable();
     let model = Model {
         core: RwSignal::new(core),
         screen: s,
         input,
         selected_input: RwSignal::new(None),
+        selection,
         rule: RwSignal::new(false),
         typing: RwSignal::new(false),
         settings: RwSignal::new(false),
         searching: RwSignal::new(false),
+        was_maximized: RwSignal::new(false),
         page: page.id(),
         list: RwSignal::new(None),
         edit: search.id(),
@@ -582,7 +623,7 @@ fn reader(core: Desktop) -> impl IntoView {
         model.controls(vec![("最近", Action::Tab(Tab::Recent))]),
         model.commands(commands::READING),
         empty().style(|st| st.flex_grow(1_f32)),
-        button("查找 /").action(move || model.focus(false)),
+        button("搜索").action(move || model.focus(false)),
         button(label(move || {
             if model.settings.get() {
                 "收起排版"
@@ -591,10 +632,7 @@ fn reader(core: Desktop) -> impl IntoView {
             }
         }))
         .action(move || model.settings.update(|v| *v = !*v)),
-        model.controls(vec![
-            ("自动滚动", Action::Auto),
-            ("全屏", Action::Fullscreen),
-        ]),
+        model.controls(vec![("滚动", Action::Auto), ("全屏", Action::Fullscreen)]),
     ))
     .style(move |st| {
         skin::toolbar(st, s.with(|s| s.theme))
@@ -669,13 +707,17 @@ fn reader(core: Desktop) -> impl IntoView {
                 .flex_basis(0)
                 .height_full()
                 .justify_center()
-                .padding(16)
+                .padding_vert(16)
+                .padding_horiz(s.with(|a| (a.font_size * 0.8).min(40.)))
+                .apply_if(!s.with(|a| a.loaded), |st| st.hide())
                 .background(color(s.with(|a| a.paper)))
         })
         .on_resize(move |rect| {
             if rect.width() > 100. && rect.height() > 100. {
+                height.set(rect.height() as f32 - 32.);
                 model.dispatch(Action::Resize {
-                    width: rect.width() as f32 - 32.,
+                    width: rect.width() as f32
+                        - s.with_untracked(|a| (a.font_size * 0.8).min(40.) * 2.),
                     height: rect.height() as f32 - 32.,
                 })
             }
@@ -737,7 +779,23 @@ fn reader(core: Desktop) -> impl IntoView {
         st.width_full()
             .gap(12)
             .items_center()
-            .apply_if(!model.chrome(), |st| st.hide())
+            .apply_if(!model.chrome() || !s.with(|a| a.loaded), |st| st.hide())
+    });
+    let welcome = container(
+        v_stack((
+            text("开始阅读").style(|st| st.font_size(32.)),
+            text("选择一本 txt 小说，或者把文件拖进窗口。"),
+            button("打开文件")
+                .style(move |st| skin::button(st, s.with(|a| a.theme), true))
+                .action(move || model.open()),
+        ))
+        .style(|st| st.gap(12).width(420).max_width(100.pct()).items_start()),
+    )
+    .style(move |st| {
+        st.flex_grow(1_f32)
+            .justify_center()
+            .items_center()
+            .apply_if(s.with(|a| a.loaded), |st| st.hide())
     });
     tick(model);
     model.page.request_focus();
@@ -745,7 +803,7 @@ fn reader(core: Desktop) -> impl IntoView {
         toolbar,
         tools,
         searchbar,
-        h_stack((model.sidebar(), page)).style(|st| {
+        h_stack((model.sidebar(), page, welcome)).style(|st| {
             st.width_full()
                 .gap(8)
                 .flex_grow(1_f32)
@@ -767,5 +825,12 @@ fn reader(core: Desktop) -> impl IntoView {
             .gap(6)
     })
     .window_title(move || format!("{} · Floem", s.with(|a| a.title.clone())))
+    .on_event(EventListener::DroppedFile, move |event| {
+        if let Event::DroppedFile(file) = event {
+            model.dispatch(Action::Open(file.path.clone()));
+            return EventPropagation::Stop;
+        }
+        EventPropagation::Continue
+    })
     .on_event(EventListener::KeyDown, move |e| model.key(e))
 }

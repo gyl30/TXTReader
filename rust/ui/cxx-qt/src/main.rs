@@ -10,7 +10,6 @@ mod ffi {
         Chapters,
         Marks,
         Matches,
-        Recent,
         Item,
         ListPage,
         ToggleSidebar,
@@ -46,6 +45,9 @@ mod ffi {
     struct Snapshot {
         title: String,
         body: String,
+        headings: Vec<usize>,
+        indent: bool,
+        tab: i32,
         status: String,
         items: Vec<String>,
         items_revision: u64,
@@ -56,8 +58,8 @@ mod ffi {
         can_prev_group: bool,
         can_next_group: bool,
         marks: bool,
+        has_matches: bool,
         mark_label: String,
-        clear_label: String,
         loaded: bool,
         match_bg: u32,
         match_fg: u32,
@@ -65,7 +67,7 @@ mod ffi {
         selected: i32,
         sidebar: bool,
         font: f32,
-        spacing: f32,
+        line_height: f32,
         letter_spacing: f32,
         width: f32,
         paper: u32,
@@ -74,7 +76,6 @@ mod ffi {
         fullscreen: bool,
         scrolling: bool,
         scroll_y: f32,
-        busy: bool,
         dynamic: bool,
         rule: String,
         query: String,
@@ -95,6 +96,10 @@ mod ffi {
         fn mark_at(self: &mut Model, start: usize, end: usize, revision: u64);
         fn family(self: &mut Model, value: &str);
         fn resize(self: &mut Model, w: i32, h: i32);
+        fn busy(self: &Model) -> bool;
+        fn visible(self: &Model, revision: u64, end: usize);
+        fn recent(self: &Model) -> Vec<String>;
+        fn open_recent(self: &mut Model, i: usize);
         fn snapshot(self: &Model, previous_items: u64) -> Snapshot;
         fn flush(self: &mut Model);
     }
@@ -119,7 +124,6 @@ impl Model {
             Command::Chapters => Action::Tab(Tab::Chapters),
             Command::Marks => Action::Tab(Tab::Marks),
             Command::Matches => Action::Tab(Tab::Matches),
-            Command::Recent => Action::Tab(Tab::Recent),
             Command::Item if n >= 0 => Action::Item(n as usize),
             Command::ListPage => Action::ListPage(n),
             Command::ToggleSidebar => Action::ToggleSidebar,
@@ -143,7 +147,7 @@ impl Model {
             Command::Fullscreen => Action::Fullscreen,
             Command::Auto => Action::Auto,
             Command::Tick => Action::Tick,
-            Command::ClearRecent => Action::ClearRecent,
+            Command::ClearRecent => return self.0.clear_recent_confirmed(),
             _ => return,
         });
     }
@@ -157,6 +161,28 @@ impl Model {
             width: w as f32,
             height: h as f32,
         });
+    }
+
+    fn busy(&self) -> bool {
+        self.0.busy()
+    }
+
+    fn visible(&self, revision: u64, end: usize) {
+        self.0.report_visible(revision, end);
+    }
+
+    fn recent(&self) -> Vec<String> {
+        self.0
+            .recent()
+            .iter()
+            .map(|record| record.display_name().to_owned())
+            .collect()
+    }
+
+    fn open_recent(&mut self, i: usize) {
+        if let Some(record) = self.0.recent().get(i) {
+            self.0.dispatch(Action::Open(record.path().to_owned()));
+        }
     }
 
     fn flush(&mut self) {
@@ -182,13 +208,10 @@ impl Model {
             })
             .collect();
         Snapshot {
+            line_height: s.line_height(),
             mark_label: s.mark_label().into(),
-            clear_label: if s.enabled(&Action::ClearRecent) {
-                s.clear_label()
-            } else {
-                String::new()
-            },
             marks: s.tab == Tab::Marks,
+            has_matches: s.has_matches,
             loaded: s.loaded,
             can_prev_group: s.can_prev_group,
             can_next_group: s.can_next_group,
@@ -202,6 +225,14 @@ impl Model {
             match_tint: s.match_tint,
             title: s.title,
             body: s.body,
+            headings: s.headings,
+            indent: s.indent,
+            tab: match s.tab {
+                Tab::Chapters => 0,
+                Tab::Marks => 1,
+                Tab::Matches => 2,
+                Tab::Recent => -1,
+            },
             status: s.status,
             items: if previous_items == s.items_revision {
                 Vec::new()
@@ -211,7 +242,6 @@ impl Model {
             selected: s.selected.map_or(-1, |i| i as i32),
             sidebar: s.sidebar,
             font: s.font_size,
-            spacing: s.line_spacing,
             letter_spacing: s.letter_spacing,
             width: s.width,
             paper: s.paper,
@@ -220,7 +250,6 @@ impl Model {
             fullscreen: s.fullscreen,
             scrolling: s.scrolling,
             scroll_y: s.scroll_y,
-            busy: s.busy,
             dynamic: s.dynamic,
             rule: s.rule,
             query: s.query,
