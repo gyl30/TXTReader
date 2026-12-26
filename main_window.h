@@ -88,6 +88,7 @@ class main_window : public QMainWindow
     void on_select_font_dialog();
     void toggle_full_screen();
     void focus_search();
+    void submit_search();
     void leave_search();
     void on_escape();
 
@@ -110,7 +111,7 @@ class main_window : public QMainWindow
     void setup_timers();
     void setup_connections();
     QAction* add_window_action(const QString& text, const QKeySequence& shortcut);
-    void add_step_action(const QString& text, const std::function<void()>& step);
+
     void change_font_size(qreal delta);
     void change_line_spacing(qreal delta);
     void change_letter_spacing(qreal delta);
@@ -144,9 +145,16 @@ class main_window : public QMainWindow
     novel_view* novel_view_;
 
     QToolBar* main_tool_bar_;
+    QToolBar* search_bar_;
+    QAction* next_chapter_;
+    QAction* previous_chapter_;
+    QAction* bookmark_action_;
+    QAction* search_action_;
+    QAction* rule_action_;
+    QAction* full_screen_action_;
+    QList<QAction*> speed_actions_;
     QAction* toggle_list_action_;
     QAction* open_file_action_;
-    QAction* recent_files_action_;
     QMenu* recent_files_menu_;
     QLineEdit* search_input_;
     QAction* clear_search_action_;

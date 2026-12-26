@@ -8,6 +8,18 @@
 #include "theme_icons.h"
 #include "window_chrome.h"
 
+bool confirm_clear_recent(QWidget* parent, qsizetype count)
+{
+    QMessageBox dialog(QMessageBox::Question, "清空最近阅读",
+                       QString("清空 %1 条最近阅读记录？原文件、阅读进度和书签会保留。").arg(count),
+                       QMessageBox::Ok | QMessageBox::Cancel, parent);
+    dialog.button(QMessageBox::Ok)->setText("清空记录");
+    dialog.button(QMessageBox::Cancel)->setText("取消");
+    dialog.setDefaultButton(QMessageBox::Cancel);
+    window_chrome::install(&dialog);
+    return dialog.exec() == QMessageBox::Ok;
+}
+
 void show_warning(QWidget* parent, const QString& title, const QString& text)
 {
     QMessageBox dialog(QMessageBox::Warning, title, text, QMessageBox::Ok, parent);

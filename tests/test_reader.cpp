@@ -13,6 +13,7 @@
 #include <QListView>
 #include <QListWidget>
 #include <QMenu>
+#include <QMessageBox>
 #include <QScrollBar>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -685,32 +686,61 @@ class test_reader : public QObject
         QVERIFY(right - left <= (max_chars * char_width) + 1);
     }
 
-    void toolbar_shows_every_function_in_one_row_at_minimum_width()
+    void recent_list_requires_confirmation_and_defaults_to_cancel()
+    {
+        reader r;
+        const auto first = write_book("first.txt", 3, 6);
+        const auto second = write_book("second.txt", 4, 7);
+        r.open_and_wait(first);
+        r.open_and_wait(second);
+        const auto before = recent_paths();
+        QCOMPARE(before.size(), 2);
+        auto* menu = r.find_action("最近")->menu();
+        for (const bool accept : {false, true})
+        {
+            menu->aboutToShow();
+            auto* clear = menu->actions().last();
+            QCOMPARE(clear->text(), QString("清空列表"));
+            QTimer::singleShot(0, r.window, [accept]()
+            {
+                auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                QVERIFY(box);
+                const bool cancel_by_default = box->defaultButton() == box->button(QMessageBox::Cancel);
+                const bool shows_count = box->text().contains("2 条");
+                box->button(accept ? QMessageBox::Ok : QMessageBox::Cancel)->click();
+                QVERIFY(cancel_by_default);
+                QVERIFY(shows_count);
+            });
+            clear->trigger();
+            QCOMPARE(recent_paths(), accept ? QStringList{} : before);
+        }
+        QVERIFY(QFile::exists(first));
+        QVERIFY(QFile::exists(second));
+    }
+
+    void compact_toolbar_keeps_reading_actions_visible_at_minimum_width()
     {
         reader r;
         r.open_and_wait(write_book("toolbar.txt", 60, 30));
         r.window->resize(r.window->minimumSize());
-        // 切换后文字最长的状态
+        auto* bar = r.window->findChild<QToolBar*>();
+        QVERIFY(!r.search_input->isVisible());
+        QVERIFY(!r.find_action("加速")->isVisible());
         r.click_action("开启动态背景");
         r.click_action("自动滚动");
-        r.search("竹林");
-
-        QCOMPARE(r.window->findChildren<QToolBar*>().size(), 1);
-        const auto* tool_bar = r.window->findChild<QToolBar*>();
-        QStringList texts;
-        for (const QAction* action : tool_bar->actions())
+        r.click_action("搜索");
+        QTRY_VERIFY(r.search_input->isVisible());
+        for (const char* name : {"打开", "最近", "目录", "上一章", "下一章", "搜索", "排版", "停止滚动", "加速", "减速", "更多"})
         {
-            if (!action->text().isEmpty())
-            {
-                texts.append(action->text());
-                QVERIFY2(tool_bar->widgetForAction(const_cast<QAction*>(action))->isVisible(), qPrintable(action->text()));
-            }
+            auto* action = r.find_action(name);
+            QTRY_VERIFY2(action && bar->widgetForAction(action) && bar->widgetForAction(action)->isVisible(), name);
         }
-        QCOMPARE(texts,
-                 QStringList({"打开",  "最近",  "目录",     "设置字体", "字体+",        "字体-",    "行距+",  "行距-", "字距+",
-                              "字距-", "停止滚动", "加速", "减速",     "切换主题", "关闭动态背景", "切换背景", "上一个", "下一个"}));
-        QVERIFY(!tool_bar->findChild<QToolButton*>("qt_toolbar_ext_button")->isVisible());
-        QVERIFY(r.search_input->isVisible());
+        QVERIFY(r.find_action("排版")->menu()->actions().contains(r.find_action("切换主题")));
+        QVERIFY(!bar->findChild<QToolButton*>("qt_toolbar_ext_button")->isVisible());
+        r.click_action("关闭查找");
+        r.click_action("停止滚动");
+        QVERIFY(!r.search_input->isVisible());
+        QVERIFY(!r.find_action("加速")->isVisible());
     }
 
     void xp_theme_styles_toolbar_sidebar_and_scrollbar()
@@ -1273,6 +1303,7 @@ class test_reader : public QObject
         reader r;
         r.open_and_wait(write_book("bookmark-type.txt", 3, 60));
         r.window->activateWindow();
+        r.click_action("搜索");
         r.search_input->setFocus();
         QTest::keyClicks(r.search_input, "m'");
         QCOMPARE(r.search_input->text(), QString("m'"));

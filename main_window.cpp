@@ -55,7 +55,7 @@ main_window::main_window(app_state* app_state, settings_manager* settings_manage
     apply_theme();
     tray_icon_->show();
     window_chrome::install(this);
-    setMinimumSize(1100, 480);
+    setMinimumSize(720, 430);
     resize(1100, 768);
     show_welcome_page();
 }
@@ -109,11 +109,13 @@ QAction* main_window::add_window_action(const QString& text, const QKeySequence&
 
 void main_window::setup_shortcuts()
 {
-    QAction* full_screen = add_window_action("全屏", QKeySequence("Ctrl+P"));
-    full_screen->setAutoRepeat(false);
-    connect(full_screen, &QAction::triggered, this, &main_window::toggle_full_screen);
-    connect(add_window_action("章节规则", QKeySequence("Ctrl+R")), &QAction::triggered, this, [this]() { emit regex_dialog_triggered(); });
-    connect(add_window_action("搜索", QKeySequence("/")), &QAction::triggered, this, &main_window::focus_search);
+    full_screen_action_ = add_window_action("全屏", QKeySequence("Ctrl+P"));
+    full_screen_action_->setAutoRepeat(false);
+    connect(full_screen_action_, &QAction::triggered, this, &main_window::toggle_full_screen);
+    rule_action_ = add_window_action("章节规则", QKeySequence("Ctrl+R"));
+    connect(rule_action_, &QAction::triggered, this, [this]() { emit regex_dialog_triggered(); });
+    search_action_ = add_window_action("搜索", QKeySequence("/"));
+    connect(search_action_, &QAction::triggered, this, &main_window::focus_search);
     connect(add_window_action("退出", Qt::Key_Escape), &QAction::triggered, this, &main_window::on_escape);
 
     // 与 vim 的移动命令一致
@@ -122,6 +124,7 @@ void main_window::setup_shortcuts()
         QAction* action = add_window_action(text, QKeySequence(keys));
         connect(action, &QAction::triggered, this, move);
         motion_actions_.append(action);
+        return action;
     };
     add_motion("向下一行", "J", [this]() { novel_view_->scroll_by_lines(1); });
     add_motion("向上一行", "K", [this]() { novel_view_->scroll_by_lines(-1); });
@@ -131,10 +134,10 @@ void main_window::setup_shortcuts()
     add_motion("向上一页", "Ctrl+B", [this]() { novel_view_->scroll_by_pages(-1); });
     add_motion("全书开头", "G,G", [this]() { emit book_start_triggered(); });
     add_motion("全书末尾", "Shift+G", [this]() { emit book_end_triggered(); });
-    add_motion("下一章", "],]", [this]() { on_load_next_chapter_action(); });
-    add_motion("添加或删除书签", "M", [this]() { emit bookmark_toggled(novel_view_->top_line()); });
+    next_chapter_ = add_motion("下一章", "],]", [this]() { on_load_next_chapter_action(); });
+    bookmark_action_ = add_motion("添加或删除书签", "M", [this]() { emit bookmark_toggled(novel_view_->top_line()); });
     add_motion("书签列表", "'", [this]() { show_bookmarks(); });
-    add_motion("上一章", "[,[", [this]() { on_load_previous_chapter_action(); });
+    previous_chapter_ = add_motion("上一章", "[,[", [this]() { on_load_previous_chapter_action(); });
 }
 
 void main_window::setup_tool_bar()
@@ -144,43 +147,64 @@ void main_window::setup_tool_bar()
 
     open_file_action_ = add_window_action("打开", QKeySequence::Open);
     main_tool_bar_->addAction(open_file_action_);
-    recent_files_menu_ = new QMenu(this);
+    const auto menu_button = [this](const QString& text)
+    {
+        auto* action = main_tool_bar_->addAction(text);
+        auto* menu = new QMenu(this);
+        action->setMenu(menu);
+        auto* button = qobject_cast<QToolButton*>(main_tool_bar_->widgetForAction(action));
+        button->setPopupMode(QToolButton::InstantPopup);
+        return menu;
+    };
+    recent_files_menu_ = menu_button("最近");
     recent_files_menu_->setToolTipsVisible(true);
-    recent_files_action_ = main_tool_bar_->addAction("最近");
-    recent_files_action_->setMenu(recent_files_menu_);
-    qobject_cast<QToolButton*>(main_tool_bar_->widgetForAction(recent_files_action_))->setPopupMode(QToolButton::InstantPopup);
     toggle_list_action_ = main_tool_bar_->addAction("目录");
     toggle_list_action_->setCheckable(true);
     toggle_list_action_->setChecked(true);
     main_tool_bar_->addSeparator();
-
-    connect(main_tool_bar_->addAction("设置字体"), &QAction::triggered, this, &main_window::on_select_font_dialog);
-    add_step_action("字体+", [this]() { change_font_size(2.0); });
-    add_step_action("字体-", [this]() { change_font_size(-2.0); });
-    add_step_action("行距+", [this]() { change_line_spacing(0.1); });
-    add_step_action("行距-", [this]() { change_line_spacing(-0.1); });
-    add_step_action("字距+", [this]() { change_letter_spacing(0.5); });
-    add_step_action("字距-", [this]() { change_letter_spacing(-0.5); });
+    previous_chapter_->setIconText("上章");
+    next_chapter_->setIconText("下章");
+    bookmark_action_->setIconText("书签");
+    main_tool_bar_->addActions({previous_chapter_, next_chapter_, bookmark_action_});
     main_tool_bar_->addSeparator();
-
-    scroll_action_ = add_window_action("自动滚动", Qt::Key_F5);
-    scroll_action_->setCheckable(true);
-    scroll_action_->setAutoRepeat(false);
-    main_tool_bar_->addAction(scroll_action_);
-    // 设置里存的是每滚动一像素的间隔毫秒数，间隔越小越快
-    add_step_action("加速", [this]() { settings_manager_->set_auto_scroll_speed(settings_manager_->get_auto_scroll_speed() - 1); });
-    add_step_action("减速", [this]() { settings_manager_->set_auto_scroll_speed(settings_manager_->get_auto_scroll_speed() + 1); });
-    main_tool_bar_->addSeparator();
-
-    switch_theme_action_ = main_tool_bar_->addAction("切换主题");
-    dynamic_background_action_ = main_tool_bar_->addAction("开启动态背景");
-    dynamic_background_action_->setCheckable(true);
-    switch_background_action_ = main_tool_bar_->addAction("切换背景");
 
     auto* spacer = new QWidget();
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     main_tool_bar_->addWidget(spacer);
+    main_tool_bar_->addAction(search_action_);
+    auto* style = menu_button("排版");
+    style->addAction("设置字体", this, &main_window::on_select_font_dialog);
+    style->addAction("字体+", this, [this]() { change_font_size(2.0); });
+    style->addAction("字体-", this, [this]() { change_font_size(-2.0); });
+    style->addAction("行距+", this, [this]() { change_line_spacing(0.1); });
+    style->addAction("行距-", this, [this]() { change_line_spacing(-0.1); });
+    style->addAction("字距+", this, [this]() { change_letter_spacing(0.5); });
+    style->addAction("字距-", this, [this]() { change_letter_spacing(-0.5); });
+    style->addSeparator();
+    switch_theme_action_ = style->addAction("切换主题");
+    switch_background_action_ = style->addAction("切换背景");
+    dynamic_background_action_ = style->addAction("开启动态背景");
+    dynamic_background_action_->setCheckable(true);
 
+    scroll_action_ = add_window_action("自动滚动", Qt::Key_F5);
+    scroll_action_->setCheckable(true);
+    scroll_action_->setAutoRepeat(false);
+    scroll_action_->setIconText("滚动");
+    main_tool_bar_->addAction(scroll_action_);
+    // 设置保存的是滚动一像素的间隔，间隔越小速度越快。
+    speed_actions_ = {
+        main_tool_bar_->addAction("减速", this, [this]() { settings_manager_->set_auto_scroll_speed(settings_manager_->get_auto_scroll_speed() + 1); }),
+        main_tool_bar_->addAction("加速", this, [this]() { settings_manager_->set_auto_scroll_speed(settings_manager_->get_auto_scroll_speed() - 1); })};
+    for (auto* speed : std::as_const(speed_actions_))
+    {
+        speed->setVisible(false);
+    }
+    menu_button("更多")->addActions({rule_action_, full_screen_action_});
+
+    addToolBarBreak();
+    search_bar_ = addToolBar("查找");
+    search_bar_->setMovable(false);
+    search_bar_->hide();
     search_input_ = new QLineEdit();
     search_input_->setObjectName("searchInput");
     search_input_->setPlaceholderText("搜索...");
@@ -190,17 +214,19 @@ void main_window::setup_tool_bar()
     clear_search_action_->setToolTip("清除");
     clear_search_action_->setVisible(false);
     connect(clear_search_action_, &QAction::triggered, search_input_, &QLineEdit::clear);
-    search_input_->setFixedWidth(150);
-    search_input_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);    // 与按钮等高
-    main_tool_bar_->addWidget(search_input_);
+    search_input_->setMinimumWidth(100);
+    search_input_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    search_bar_->addWidget(search_input_);
+    search_bar_->addAction("查找", this, &main_window::submit_search);
     find_prev_action_ = add_window_action("上一个", QKeySequence("Shift+N"));
     find_next_action_ = add_window_action("下一个", QKeySequence("N"));
-    main_tool_bar_->addActions({find_prev_action_, find_next_action_});
-}
-
-void main_window::add_step_action(const QString& text, const std::function<void()>& step)
-{
-    connect(main_tool_bar_->addAction(text), &QAction::triggered, this, step);
+    search_bar_->addActions({find_prev_action_, find_next_action_});
+    search_bar_->addAction("关闭查找", this, [this]()
+    {
+        search_input_->clear();
+        leave_search();
+        search_bar_->hide();
+    });
 }
 
 void main_window::change_font_size(qreal delta)
@@ -255,14 +281,7 @@ void main_window::setup_connections()
     connect(splitter_, &QSplitter::splitterMoved, sidebar_save_timer_, qOverload<>(&QTimer::start));
     connect(sidebar_save_timer_, &QTimer::timeout, this, [this]() { settings_manager_->set_sidebar_width(sidebar_->width()); });
 
-    connect(search_input_,
-            &QLineEdit::returnPressed,
-            this,
-            [this]()
-            {
-                emit search_triggered(search_input_->text());
-                leave_search();
-            });
+    connect(search_input_, &QLineEdit::returnPressed, this, &main_window::submit_search);
     connect(search_input_,
             &QLineEdit::textChanged,
             this,
@@ -331,6 +350,7 @@ void main_window::changeEvent(QEvent* event)
         const bool full_screen = isFullScreen();
         main_tool_bar_->setVisible(!full_screen);
         status_bar_->setVisible(!full_screen);
+        search_bar_->hide();
     }
     QMainWindow::changeEvent(event);
 }
@@ -339,14 +359,20 @@ void main_window::toggle_full_screen() { setWindowState(windowState() ^ Qt::Wind
 
 void main_window::focus_search()
 {
-    main_tool_bar_->show();    // 全屏时工具栏是隐藏的
+    search_bar_->show();
     search_input_->setFocus(Qt::ShortcutFocusReason);
     search_input_->selectAll();
 }
 
+void main_window::submit_search()
+{
+    emit search_triggered(search_input_->text());
+    leave_search();
+}
+
 void main_window::leave_search()
 {
-    main_tool_bar_->setVisible(!isFullScreen());
+    search_bar_->setVisible(!isFullScreen() && !search_input_->text().isEmpty());
     // 焦点离开输入框，单键快捷键才能生效
     search_input_->clearFocus();
     novel_view_->setFocus();
@@ -354,9 +380,10 @@ void main_window::leave_search()
 
 void main_window::on_escape()
 {
-    if (search_input_->hasFocus())
+    if (search_bar_->isVisible())
     {
         leave_search();
+        search_bar_->hide();
     }
     else if (isFullScreen())
     {
@@ -413,7 +440,12 @@ void main_window::perform_auto_scroll()
 
 void main_window::on_auto_scroll_toggled(bool enabled)
 {
+    for (auto* speed : std::as_const(speed_actions_))
+    {
+        speed->setVisible(enabled);
+    }
     scroll_action_->setText(enabled ? "停止滚动" : "自动滚动");
+    scroll_action_->setIconText(enabled ? "停止" : "滚动");
     if (enabled)
     {
         auto_scroll_timer_->start();
@@ -517,7 +549,13 @@ void main_window::populate_recent_files_menu()
     recent_files_menu_->addSeparator();
     QAction* clear_action = recent_files_menu_->addAction("清空列表");
     clear_action->setEnabled(!recent_files.isEmpty());
-    connect(clear_action, &QAction::triggered, this, [this]() { emit clear_recent_files_triggered(); });
+    connect(clear_action, &QAction::triggered, this, [this, count = recent_files.size()]()
+    {
+        if (confirm_clear_recent(this, count))
+        {
+            emit clear_recent_files_triggered();
+        }
+    });
 }
 
 void main_window::on_select_font_dialog()
@@ -549,6 +587,11 @@ void main_window::show_reading_page()
 void main_window::set_reading_actions_enabled(bool enabled)
 {
     toggle_list_action_->setEnabled(enabled);
+    search_action_->setEnabled(enabled);
+    if (!enabled)
+    {
+        search_bar_->hide();
+    }
     scroll_action_->setEnabled(enabled);
     dynamic_background_action_->setEnabled(enabled);
     switch_background_action_->setEnabled(enabled && !is_dynamic_background_);
