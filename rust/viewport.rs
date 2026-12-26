@@ -342,7 +342,10 @@ impl Viewport {
             .min(current.lines.len() - 1);
         let placed = &current.galley.rows[row];
         let stride = placed.height();
-        let row_step = if pending.lines < 0. && row > 0 {
+        let mut previous = (pending.lines < 0. && row == 0 && index > 0).then(|| layout(index - 1));
+        let row_step = if let Some(prev) = &previous {
+            prev.galley.size().y - prev.galley.rows.last().unwrap().min_y()
+        } else if pending.lines < 0. && row > 0 {
             placed.min_y() - current.galley.rows[row - 1].min_y()
         } else {
             current
@@ -383,7 +386,7 @@ impl Viewport {
         let mut shift = (height - bottom).max(0.);
         while page[0].y + shift > 0. && index > 0 {
             index -= 1;
-            let mut block = layout(index);
+            let mut block = previous.take().unwrap_or_else(|| layout(index));
             block.y = page[0].y - block.galley.size().y;
             page.push_front(block);
         }
@@ -594,6 +597,28 @@ mod tests {
         view.jump(8192);
         draw(&mut view, &text, &prefs);
         assert_eq!(&text[view.top_line()], "第二句😀");
+    }
+
+    #[test]
+    fn line_scroll_round_trip_at_a_wrapped_paragraph_boundary() {
+        let text = "A".repeat(4096) + "乙乙乙乙乙乙\n" + &"丙\n丁\n".repeat(50);
+        let mut prefs = Preferences::default();
+        prefs.font_size = 31.;
+        prefs.line_spacing = 1.1;
+        let mut view = Viewport::new(&text, 4096);
+        let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            let frame = |view: &mut Viewport| {
+                view.layout(ui, &text, &[], &prefs, 350., 280.);
+            };
+            frame(&mut view);
+            let first = view.top_line();
+            view.scroll_lines(-1.);
+            frame(&mut view);
+            assert_eq!(view.top_line().end, first.start);
+            view.scroll_lines(1.);
+            frame(&mut view);
+            assert_eq!(view.top_line(), first);
+        });
     }
 
     #[test]

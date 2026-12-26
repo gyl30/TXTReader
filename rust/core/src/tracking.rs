@@ -124,16 +124,16 @@ impl TrackedText {
             .filter_map(|(i, _)| {
                 let at = line.start + i;
                 let n = self.gaps.partition_point(|&(_, end)| end < at);
-                let gap_start = if n == 0 {
+                let inserted = if n == 0 {
                     0
                 } else {
                     self.gaps[n - 1].1 - self.gaps[n - 1].0
                 };
                 if i > 0
-                    && self
-                        .gaps
-                        .get(n)
-                        .is_none_or(|&(source, end)| at == end || at < source + gap_start)
+                    && self.gaps.get(n).is_none_or(|&(source, end)| {
+                        let gap_start = source + inserted;
+                        at < gap_start || (at == end && line.start < gap_start)
+                    })
                 {
                     Some(i)
                 } else {

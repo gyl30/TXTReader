@@ -75,6 +75,11 @@ impl Reading {
     }
 }
 
+struct PageStart {
+    row: usize,
+    saved_position: usize,
+}
+
 struct PageParagraph {
     display_start: usize,
     source: Range<usize>,
@@ -168,7 +173,7 @@ struct ViewCache {
 
 pub struct Desktop {
     cache: ViewCache,
-    previous_pages: VecDeque<usize>,
+    previous_pages: VecDeque<PageStart>,
     clear_pending: bool,
     history: History,
     store: Option<Store>,
@@ -556,16 +561,20 @@ impl Desktop {
                     if self.previous_pages.len() == 512 {
                         self.previous_pages.pop_front();
                     }
-                    self.previous_pages.push_back(r.position);
+                    self.previous_pages.push_back(PageStart {
+                        row: r.position,
+                        saved_position: r.anchor.saved_position(r.position),
+                    });
                     r.move_to_row(end);
                 }
             }
             Page(-1) => {
-                let start = self
-                    .previous_pages
-                    .pop_back()
-                    .unwrap_or_else(|| r.lines(&layout).backward(r.position, layout.rows));
-                r.move_to_row(start);
+                if let Some(start) = self.previous_pages.pop_back() {
+                    r.position = start.row;
+                    r.anchor = Anchor::Text(start.saved_position);
+                } else {
+                    r.move_to_row(r.lines(&layout).backward(r.position, layout.rows));
+                }
             }
             Page(n) => lines = n.saturating_mul(layout.rows as i32),
             HalfPage(n) => lines = n.saturating_mul(layout.rows.div_ceil(2) as i32),

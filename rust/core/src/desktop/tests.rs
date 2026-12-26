@@ -1,4 +1,5 @@
 mod fuzz;
+mod tracking;
 
 use std::path::Path;
 

@@ -154,3 +154,59 @@ fn pagination_reverses_at_utf8_row_boundaries() {
         }
     }
 }
+
+#[test]
+fn pagination_preserves_visible_text_across_whitespace_runs() {
+    use crate::layout::{Layout, Lines, block_starts, paragraph_ranges};
+    for (seed, mut rng) in super::cases() {
+        let mut text = String::new();
+        let mut expected = String::new();
+        let padding = |rng: &mut fastrand::Rng| {
+            rng.choice([" ", "　", "\t", "\u{a0}", "\u{2003}"])
+                .unwrap()
+                .repeat(rng.usize(0..=32))
+        };
+        for _ in 0..rng.usize(2..=8) {
+            text.push_str(&"\n".repeat(rng.usize(0..=12)));
+            text.push_str(&padding(&mut rng));
+            let word = rng.choice(["甲", "A", "𠮷", "e\u{301}", "🌉"]).unwrap();
+            let body = format!("{word}{}乙", padding(&mut rng));
+            expected.push_str(&body);
+            text.push_str(&body);
+            text.push_str(&padding(&mut rng));
+            text.push('\n');
+        }
+        if rng.bool() {
+            text.pop();
+        }
+        let blocks = block_starts(&text, rng.usize(4..=96));
+        let layout = Layout::new((rng.f32() * 340., rng.f32() * 400.), &Default::default());
+        let lines = Lines {
+            text: &text,
+            blocks: &blocks,
+            layout: &layout,
+        };
+        let mut seen = String::new();
+        let mut start = 0;
+        while start < text.len() {
+            let rows = rng.usize(1..=layout.rows);
+            let end = lines.forward(start, rows);
+            assert!(
+                end > start && text.is_char_boundary(end),
+                "seed={seed} at={start}"
+            );
+            if end < text.len() {
+                assert_eq!(
+                    lines.backward(end, rows),
+                    start,
+                    "seed={seed} at={start} end={end} rows={rows}"
+                );
+            }
+            for range in paragraph_ranges(&text, start..end) {
+                seen.push_str(&text[range]);
+            }
+            start = end;
+        }
+        assert_eq!(seen, expected, "seed={seed}");
+    }
+}

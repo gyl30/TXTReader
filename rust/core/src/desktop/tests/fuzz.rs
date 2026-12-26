@@ -87,3 +87,76 @@ fn randomized_reader_sessions() {
         }
     }
 }
+
+#[test]
+fn wrapped_bookmarks_survive_search_restart_and_page_round_trip() {
+    for (seed, mut rng) in crate::fuzz::cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("行舟.txt");
+        let mut text = String::from("第1章 归航\n");
+        let start = text.len();
+        for _ in 0..rng.usize(0..=12) {
+            text.push_str(rng.choice(["　\n", "\t \n", "\n"]).unwrap());
+        }
+        text.push_str(rng.choice(["", "  ", "　\t"]).unwrap());
+        let first = text.len();
+        let prefix = rng
+            .choice(["雪🌉", "风e\u{301}", "𠮷野", "海 🐳"])
+            .unwrap()
+            .repeat(rng.usize(1..=3));
+        text.push_str(&prefix);
+        let second = text.len();
+        let query = "渡口";
+        text.push_str(query);
+        text.push_str("  \n\n");
+        text.push_str(&"江水东流\n".repeat(32));
+        std::fs::write(&path, text).unwrap();
+
+        let mut reader = session(dir.path());
+        reader.dispatch(Open(path.clone()));
+        reader.dispatch(Search(query.into()));
+        let page = reader.screen();
+        let hit = start + prefix.len();
+        assert_eq!(page.active_hit, Some(hit), "seed={seed}");
+        assert_eq!(&page.body[hit..hit + query.len()], query, "seed={seed}");
+        for line in [start..hit, hit..hit + query.len()] {
+            reader.dispatch(ToggleMarkAt {
+                line,
+                revision: page.body_revision,
+            });
+        }
+        assert_eq!(reader.recent()[0].bookmarks, [first, second], "seed={seed}");
+        reader.dispatch(Tab(Tab::Marks));
+        reader.dispatch(Item(1));
+        assert_eq!(reader.recent()[0].position, second, "seed={seed}");
+        drop(reader);
+
+        let mut reader = session(dir.path());
+        reader.dispatch(Open(path));
+        reader.dispatch(Resize {
+            width: rng.usize(700..=1300) as f32,
+            height: rng.usize(320..=650) as f32,
+        });
+        reader.dispatch(Tab(Tab::Marks));
+        let before = reader.screen();
+        assert_eq!(before.selected, Some(1), "seed={seed}");
+        let turns = rng.usize(1..=3);
+        for _ in 0..turns {
+            let page = reader.screen();
+            if rng.bool() {
+                let end = page.body.find('\n').unwrap();
+                page.report_visible(end + usize::from(rng.bool()));
+            }
+            reader.dispatch(Page(1));
+        }
+        assert_ne!(reader.screen().body, before.body, "seed={seed}");
+        for _ in 0..turns {
+            reader.dispatch(Page(-1));
+        }
+        assert_eq!(reader.screen().body, before.body, "seed={seed}");
+        assert_eq!(reader.screen().selected, Some(1), "seed={seed}");
+        assert_eq!(reader.recent()[0].position, second, "seed={seed}");
+        reader.dispatch(DeleteMark);
+        assert_eq!(reader.recent()[0].bookmarks, [first], "seed={seed}");
+    }
+}
