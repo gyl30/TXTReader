@@ -319,6 +319,65 @@ mod tests {
     }
 
     #[test]
+    fn chapter_classes_preserve_bracket_markers_and_literal_operators() {
+        let text = "[卷一]\n【卷二】\n卷三\n";
+        for rule in [r"^[【[]卷.[]】]$", r"^(?=.)[[【]卷.[]】]$"] {
+            assert_eq!(titles(text, rule), ["[卷一]", "【卷二】"]);
+        }
+        assert_eq!(titles(text, r"^[[]卷.[]]$"), ["[卷一]"]);
+        assert_eq!(
+            titles("卷一\n卷二\n卷&", r"^卷[一&&二]$"),
+            ["卷一", "卷二", "卷&"]
+        );
+        assert_eq!(titles("卷1\n卷三", r"^卷[[:digit:]三]$"), ["卷1", "卷三"]);
+    }
+
+    #[test]
+    fn possessive_chapter_quantifiers_do_not_give_back_characters() {
+        let text = "卷1\n卷12\n卷123";
+        for rule in [r"^卷\d++\d$", r"^卷\d*+\d$", r"^卷\d{1,}+\d$"] {
+            assert_eq!(titles(text, rule), ["[全文]"]);
+        }
+        assert_eq!(titles(text, r"^卷\d?+\d$"), ["[前言]", "卷12"]);
+        assert_eq!(titles(text, r"^卷\d{1,2}+\d$"), ["[前言]", "卷123"]);
+        assert_eq!(titles(text, r"^卷\d+?\d$"), ["[前言]", "卷12", "卷123"]);
+        assert!(matches!(
+            chapters(text, r"^卷\d**$"),
+            Err(BookError::Rule(_))
+        ));
+    }
+
+    #[test]
+    fn extended_chapter_rules_retain_class_spaces_and_full_width_padding() {
+        let text = "第 章\n第一章\n第　章\n第二章";
+        assert_eq!(
+            titles(text, r"(?x)^ 第 [ 一 二 ] 章 $"),
+            ["第 章", "第一章", "第二章"]
+        );
+        assert_eq!(titles(text, r"(?x)^第　?章$"), ["[前言]", "第　章"]);
+    }
+
+    #[test]
+    fn chapter_unicode_properties_distinguish_words_numbers_and_spaces() {
+        let text = "卷一\n卷２\n卷_\n卷　号";
+        assert_eq!(titles(text, r"^卷\p{Xwd}$"), ["卷一", "卷２", "卷_"]);
+        assert_eq!(titles(text, r"^卷\p{Xan}$"), ["卷一", "卷２"]);
+        assert_eq!(titles(text, r"^卷\P{Xwd}号$"), ["[前言]", "卷　号"]);
+        assert_eq!(titles(text, r"^卷\p{Xsp}号$"), ["[前言]", "卷　号"]);
+        assert_eq!(titles(text, r"(*UCP)^卷[[:alpha:]]$"), ["卷一"]);
+    }
+
+    #[test]
+    fn chapter_rules_use_qt_escapes_and_ascii_word_folding() {
+        assert_eq!(titles("第K章\n第K章", r"(?i)^第\w章$"), ["第K章"]);
+        assert_eq!(titles("第一章", r"^第\x{4e00}章$"), ["第一章"]);
+        assert_eq!(titles("卷1{,2}\n卷12", r"^卷\d{,2}$"), ["卷1{,2}"]);
+        for rule in [r"^第\u4E00章$", r"^卷\d$+", r"^*"] {
+            assert!(matches!(chapters("第一章", rule), Err(BookError::Rule(_))));
+        }
+    }
+
+    #[test]
     fn chapter_graphemes_do_not_split_combining_or_joined_characters() {
         let text = "卷e\u{301}\n卷👩‍🚀\n卷🇨🇳\n卷甲乙\n卷각";
         assert_eq!(
