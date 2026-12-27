@@ -737,11 +737,10 @@ impl Window {
         }
         // Scroll the RichEdit layout itself so the native selection and
         // EM_CHARFROMPOS use the same coordinates as the glyphs.
-        if (s.scrolling || previous.is_some_and(|p| p.scrolling))
-            && (replace
-                || previous.is_none_or(|p| {
-                    p.scroll_y.round() != s.scroll_y.round() || p.scrolling != s.scrolling
-                }))
+        if (replace && s.scroll_y > 0.)
+            || previous.is_some_and(|p| {
+                p.scroll_y.round() != s.scroll_y.round() || p.scrolling != s.scrolling
+            })
         {
             let offset = POINT {
                 x: 0,

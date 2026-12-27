@@ -66,6 +66,9 @@ Rust 还会随机改变行宽、页高、分块大小和字距，核对以下行
 - 逐行和整页往返后可回到原文位置。跨过空白段时保留段内空格。
 - 窄行里的缩进不能单独占一行。选区和换行不能拆开组合字符或表情。
 - 同一行有多个书签时，搜索、重启、调整窗口和回翻后仍能删除选中的书签。
+- 暂停自动滚动后，无效导航和整页往返保留行内偏移。egui 还会核对分步滚动和半页往返后的首行位置。
+- 搜索结果跨过每组 200 条的边界时，调整窗口后列表选中项与正文高亮仍指向同一处。
+- 同一本书的部分副本丢失后，重启并打开剩余副本仍能恢复最新进度和书签。
 - 每个种子另生成 32 步阅读操作，在临时目录中保存并重启一次，检查四套主题的纸色、动态背景、阅读进度和书签。
 
 按上文构建 C++ 测试后，可在仓库根目录用以下命令扩大测试范围。只测一个版本时，执行对应的测试命令即可。
@@ -74,6 +77,7 @@ Rust 还会随机改变行宽、页高、分块大小和字距，核对以下行
 export TXTREADER_FUZZ_SEED=0
 export TXTREADER_FUZZ_CASES=4096
 cargo test --locked --release -p txtreader-core fuzz
+cargo test --locked -p txtreader viewport::fuzz
 ctest --test-dir build -C Release -R '^test_fuzz$' --no-tests=error --output-on-failure
 unset TXTREADER_FUZZ_SEED TXTREADER_FUZZ_CASES
 ```

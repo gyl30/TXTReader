@@ -160,3 +160,117 @@ fn wrapped_bookmarks_survive_search_restart_and_page_round_trip() {
         assert_eq!(reader.recent()[0].bookmarks, [first], "seed={seed}");
     }
 }
+
+#[test]
+fn paused_page_survives_unavailable_navigation_and_page_round_trips() {
+    use std::time::{Duration, Instant};
+    for (seed, mut rng) in crate::fuzz::cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reader = session(dir.path());
+        reader.dispatch(Open(novel(dir.path())));
+        reader.dispatch(Resize {
+            width: rng.usize(260..=950) as f32,
+            height: rng.usize(180..=550) as f32,
+        });
+        reader.dispatch(Lines(rng.i32(0..=8)));
+        reader.dispatch(Auto);
+        reader.scroll = Some(Instant::now() - Duration::from_millis(rng.u64(120..=800)));
+        reader.dispatch(Tick);
+        reader.dispatch(Auto);
+        let paused = reader.screen();
+        assert!(!paused.scrolling && paused.scroll_y > 0., "seed={seed}");
+
+        let mut actions = [
+            Chapter(-1),
+            Item(205),
+            Search("不存在的文字".into()),
+            NextMatch(rng.bool()),
+            Search(String::new()),
+            Page(1),
+        ];
+        rng.shuffle(&mut actions);
+        for action in actions {
+            let context = format!("seed={seed} action={action:?}");
+            if matches!(action, Page(1)) {
+                let turns = rng.usize(1..=3);
+                for _ in 0..turns {
+                    reader.dispatch(Page(1));
+                }
+                assert_ne!(reader.screen().progress, paused.progress, "{context}");
+                for _ in 0..turns {
+                    reader.dispatch(Page(-1));
+                }
+            } else {
+                reader.dispatch(action);
+            }
+            let page = reader.screen();
+            assert_eq!(page.scroll_y, paused.scroll_y, "{context}");
+            assert_eq!(page.body, paused.body, "{context}");
+            assert_eq!(page.progress, paused.progress, "{context}");
+        }
+        reader.dispatch(Home);
+        assert_eq!(reader.screen().scroll_y, 0., "seed={seed}");
+    }
+}
+
+#[test]
+fn search_navigation_keeps_the_selected_hit_visible_across_groups_and_reflow() {
+    for (seed, mut rng) in crate::fuzz::cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("夜航.txt");
+        let query = rng.choice(["🌙", "𠮷", "航", "é"]).unwrap();
+        let count = rng.usize(201..=230);
+        let mut text = String::new();
+        for i in 0..count {
+            let prefix = rng.choice(["　\n", "海风", "e\u{301}🌉", "江  "]).unwrap();
+            text.push_str(&format!("{prefix}{query}{i:03} 船\n"));
+        }
+        std::fs::write(&path, text).unwrap();
+        let mut reader = session(dir.path());
+        reader.dispatch(Open(path));
+        reader.dispatch(Search(query.into()));
+        let mut index = 0;
+        for step in 0..10 {
+            match step {
+                0 => {}
+                1 => {
+                    reader.dispatch(NextMatch(true));
+                    index = count - 1;
+                }
+                2 => {
+                    reader.dispatch(Item(0));
+                    index = 200;
+                }
+                _ => {
+                    let backwards = step == 3 || rng.bool();
+                    reader.dispatch(NextMatch(backwards));
+                    index = (index + if backwards { count - 1 } else { 1 }) % count;
+                }
+            }
+            let width = rng.usize(80..=900);
+            let height = rng.usize(80..=580);
+            reader.dispatch(Resize {
+                width: width as f32,
+                height: height as f32,
+            });
+            let page = reader.screen();
+            let context = format!("seed={seed} step={step} index={index} size={width}x{height}");
+            assert_eq!(
+                page.search_label,
+                format!("{} / {count}", index + 1),
+                "{context}"
+            );
+            assert_eq!(page.selected, Some(index % 200), "{context}");
+            assert!(
+                page.items[index % 200].contains(&format!("{query}{index:03}")),
+                "{context}"
+            );
+            let at = page.active_hit.expect(&context);
+            assert!(page.body[at..].starts_with(query), "{context}");
+            assert!(
+                page.highlights.contains(&(at..at + query.len())),
+                "{context}"
+            );
+        }
+    }
+}

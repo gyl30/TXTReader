@@ -685,7 +685,7 @@ impl Ui {
                 buffer.apply_tag(marker, &a, &b);
             }
         }
-        if (s.scrolling || old.is_some_and(|p| p.scrolling))
+        if (s.scroll_y > 0. || old.is_some_and(|p| p.scroll_y > 0.))
             && let Some(scroll) = self.body.vadjustment()
         {
             scroll.set_value(f64::from(s.scroll_y));

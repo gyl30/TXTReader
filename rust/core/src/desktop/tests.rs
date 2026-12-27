@@ -827,7 +827,7 @@ fn scrolling_waits_for_the_heading_and_paragraph_space() {
         (step - 1., 1),
         (step + 1., 2),
     ] {
-        d.pixels = offset;
+        d.reading.as_mut().unwrap().pixels = offset;
         d.scroll = Some(Instant::now());
         d.dispatch(Tick);
         let top = d.reading.as_ref().unwrap().position;

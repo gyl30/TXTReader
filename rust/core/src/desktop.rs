@@ -19,6 +19,7 @@ const LIST_SIZE: usize = 200;
 struct Reading {
     book: Document,
     position: usize,
+    pixels: f32,
     first_text: usize,
     search: Search,
     anchor: Anchor,
@@ -50,9 +51,9 @@ impl Reading {
         self.lines(layout).forward(self.position, layout.rows)
     }
 
-    fn scroll_rows(&mut self, layout: &Layout, prefs: &Preferences, pixels: &mut f32, end: usize) {
+    fn scroll_rows(&mut self, layout: &Layout, prefs: &Preferences, end: usize) {
         let line = prefs.line_height();
-        while *pixels >= line && self.position < end {
+        while self.pixels >= line && self.position < end {
             let mut step = line;
             let chapter = &self.book.chapters[self.chapter()];
             if chapter.offset == self.position
@@ -63,17 +64,19 @@ impl Reading {
             if self.book.text[self.top_line(layout)].ends_with('\n') {
                 step += history::paragraph_gap(prefs.font_size);
             }
-            if *pixels < step {
+            if self.pixels < step {
                 break;
             }
-            *pixels -= step;
             let next = self.lines(layout).forward(self.position, 1).min(end);
-            self.move_to_row(next);
+            self.pixels -= step;
+            self.position = next;
+            self.anchor = Anchor::Text(next);
         }
     }
 
     fn move_to_row(&mut self, start: usize) {
         self.position = start;
+        self.pixels = 0.;
         self.anchor = Anchor::Text(start);
     }
 
@@ -84,6 +87,7 @@ impl Reading {
             Anchor::Match(offset) => lines.centered(offset),
             Anchor::End => lines.backward(self.book.text.len(), layout.rows),
         };
+        self.pixels = 0.;
         self.anchor = anchor;
     }
 
@@ -92,7 +96,7 @@ impl Reading {
             self.search.selected = i;
             self.place(Anchor::Match(pos), layout);
         } else if matches!(self.anchor, Anchor::Match(_)) {
-            self.move_to_row(self.position);
+            self.anchor = Anchor::Text(self.position);
         }
     }
 }
@@ -100,6 +104,7 @@ impl Reading {
 struct PageStart {
     row: usize,
     saved_position: usize,
+    pixels: f32,
 }
 
 struct PageParagraph {
@@ -207,7 +212,6 @@ pub struct Desktop {
     size: (f32, f32),
     fullscreen: bool,
     scroll: Option<Instant>,
-    pixels: f32,
     notice: String,
     started: Instant,
     prefix: Option<(char, Instant)>,
@@ -250,7 +254,6 @@ impl Desktop {
             size: (620., 540.),
             fullscreen: false,
             scroll: None,
-            pixels: 0.,
             started: Instant::now(),
             prefix: None,
             dirty: false,
@@ -284,6 +287,7 @@ impl Desktop {
             first_text: book.text.len() - book.text.trim_start().len(),
             book,
             position: record.position,
+            pixels: 0.,
             search: Search::default(),
             anchor: Anchor::Text(record.position),
         };
@@ -389,7 +393,7 @@ impl Desktop {
 
     // A paused page still needs the extra row exposed by its partial scroll.
     fn needs_scroll_tail(&self) -> bool {
-        self.scroll.is_some() || self.pixels > 0.
+        self.scroll.is_some() || self.reading.as_ref().is_some_and(|r| r.pixels > 0.)
     }
 
     pub fn dispatch(&mut self, action: Action) {
@@ -399,21 +403,6 @@ impl Desktop {
         let had_scroll_tail = self.needs_scroll_tail();
         let turning = matches!(action, Page(1 | -1));
         let reindex = matches!(action, Rule(_));
-        if matches!(
-            action,
-            Chapter(_)
-                | Home
-                | End
-                | Jump(_)
-                | Lines(_)
-                | Page(_)
-                | HalfPage(_)
-                | Item(_)
-                | Search(_)
-                | NextMatch(_)
-        ) {
-            self.pixels = 0.;
-        }
         let layout = Layout::new(self.size, &before);
         let prev_list = (self.tab, self.list_base);
         let prev_position = self
@@ -425,6 +414,7 @@ impl Desktop {
             && let Some(r) = &mut self.reading
         {
             r.position = start;
+            r.pixels = 0.;
         }
         let mut new_book = false;
         let mut new_search = matches!(action, Search(_));
@@ -545,8 +535,8 @@ impl Desktop {
             || before.letter_spacing != self.history.preferences.letter_spacing
             || before.line_spacing != self.history.preferences.line_spacing
             || before.width != self.history.preferences.width;
-        if new_book || reflow || reindex || new_search {
-            self.pixels = 0.;
+        if reflow && let Some(r) = &mut self.reading {
+            r.pixels = 0.;
         }
         if new_book || reflow || reindex || (!turning && moved) {
             self.previous_pages.clear();
@@ -594,6 +584,7 @@ impl Desktop {
                     self.previous_pages.push_back(PageStart {
                         row: r.position,
                         saved_position: r.anchor.saved_position(r.position),
+                        pixels: r.pixels,
                     });
                     r.move_to_row(end);
                 }
@@ -601,6 +592,7 @@ impl Desktop {
             Page(-1) => {
                 if let Some(start) = self.previous_pages.pop_back() {
                     r.position = start.row;
+                    r.pixels = start.pixels;
                     r.anchor = Anchor::Text(start.saved_position);
                 } else {
                     r.move_to_row(r.lines(&layout).backward(r.position, layout.rows));
@@ -679,6 +671,7 @@ impl Desktop {
             Rule(rule) => match book::chapters(text, &rule) {
                 Ok(chapters) => {
                     r.book.chapters = chapters;
+                    r.pixels = 0.;
                     self.history.current_mut().rule = rule.clone();
                     self.history.default_rule = rule;
                     self.tab = crate::Tab::Chapters;
@@ -704,10 +697,10 @@ impl Desktop {
                     self.scroll = None;
                     return;
                 }
-                self.pixels += last.elapsed().as_secs_f32().min(1.) * prefs.speed;
+                r.pixels += last.elapsed().as_secs_f32().min(1.) * prefs.speed;
                 *last = Instant::now();
                 let before = r.position;
-                r.scroll_rows(&layout, prefs, &mut self.pixels, end);
+                r.scroll_rows(&layout, prefs, end);
                 if r.position == before {
                     return;
                 }
@@ -859,7 +852,7 @@ impl Desktop {
             theme: prefs.theme,
             fullscreen: self.fullscreen,
             scrolling: self.scroll.is_some(),
-            scroll_y: self.pixels,
+            scroll_y: self.reading.as_ref().map_or(0., |r| r.pixels),
             dynamic: prefs.dynamic,
             query: String::new(),
             has_matches: false,

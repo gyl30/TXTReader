@@ -93,6 +93,14 @@ def visual_check(wid, binary):
     paused = first_line(capture())
     time.sleep(0.45)
     assert paused <= start - 9 and first_line(capture()) == paused, "暂停后正文跳动"
+    send("ctrl+f")
+    assert not pixels(capture().crop((left, 110, 760, 255)), (28, 75, 160)), "未翻到下一页"
+    send("ctrl+b")
+    restored = first_line(capture())
+    assert abs(restored - paused) <= 1, f"回翻后首行位置变化 {paused} → {restored}"
+    send("g", "g")
+    reset = first_line(capture())
+    assert abs(reset - start) <= 1, f"回到书首后首行位置变化 {start} → {reset}"
 
     resize(720, 430)
     send("slash")

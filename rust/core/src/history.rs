@@ -289,8 +289,10 @@ impl History {
             DEFAULT_SPEED
         };
         prefs.sidebar_width = prefs.sidebar_width.clamp(120.0, 600.0);
+        // Older versions could archive stale progress even while a newer copy
+        // was still listed or open. Reconcile those copies before detaching it.
+        history.reconcile_archive(RECENT_LIMIT);
         history.archive_detached();
-        history.limit_recent();
         Ok(history)
     }
 
@@ -345,11 +347,8 @@ impl History {
             .retain(|record| record.digest != digest && !record.was_extended(&path, text));
         if let Some(i) = self.recent.iter().position(|record| record.path == path) {
             let displaced = self.recent.remove(i);
-            if displaced.digest != digest
-                && displaced.has_state()
-                && !displaced.was_extended(&path, text)
-            {
-                self.archive.push(displaced);
+            if displaced.digest != digest && !displaced.was_extended(&path, text) {
+                self.archive_record(displaced, i);
             }
         }
         self.recent.retain(|record| {
@@ -368,7 +367,9 @@ impl History {
                 length: text.len(),
             },
         );
-        self.limit_recent();
+        if self.recent.len() > RECENT_LIMIT {
+            self.reconcile_archive(RECENT_LIMIT);
+        }
     }
 
     pub fn current(&self) -> &Record {
@@ -386,8 +387,30 @@ impl History {
     }
 
     fn archive_detached(&mut self) {
-        self.archive
-            .extend(self.detached.take().filter(Record::has_state));
+        if let Some(record) = self.detached.take() {
+            self.archive_record(record, 0);
+        }
+    }
+
+    // Opening by content checks recent copies before the archive. If their newest
+    // copy leaves the list, the next copy inherits even an explicitly empty state.
+    fn archive_record(&mut self, mut record: Record, former_index: usize) {
+        let same = |r: &Record| r.digest == record.digest;
+        if self
+            .detached
+            .iter()
+            .chain(&self.recent[..former_index])
+            .any(same)
+        {
+            record.position = 0;
+            record.bookmarks.clear();
+        } else if let Some(next) = self.recent[former_index..].iter_mut().find(|r| same(r)) {
+            next.position = std::mem::take(&mut record.position);
+            next.bookmarks = std::mem::take(&mut record.bookmarks);
+        }
+        if record.has_state() {
+            self.archive.push(record);
+        }
     }
 
     pub fn remove_missing(&mut self, path: &Path, reading: bool) -> bool {
@@ -397,8 +420,8 @@ impl History {
         let record = self.recent.remove(i);
         if reading && i == 0 && self.detached.is_none() {
             self.detached = Some(record);
-        } else if record.has_state() {
-            self.archive.push(record);
+        } else {
+            self.archive_record(record, i);
         }
         true
     }
@@ -407,10 +430,20 @@ impl History {
         if reading && self.current_is_listed() {
             self.detached = Some(self.recent.remove(0));
         }
-        // Recent entries are newest first, but the archive is searched from the end.
-        // A newer copy may also have deliberately cleared its last bookmark.
-        let mut seen = std::collections::HashSet::new();
-        for record in self.detached.iter_mut().chain(&mut self.recent) {
+        self.reconcile_archive(0);
+    }
+
+    fn reconcile_archive(&mut self, keep: usize) {
+        let keep = keep.min(self.recent.len());
+        // The archive is read back-to-front. Only the newest copy owns reading state.
+        let (kept, retired) = self.recent.split_at_mut(keep);
+        let mut seen = self
+            .detached
+            .iter()
+            .chain(kept.iter())
+            .map(|r| &r.digest)
+            .collect::<std::collections::HashSet<_>>();
+        for record in retired {
             if !seen.insert(&record.digest) {
                 record.position = 0;
                 record.bookmarks.clear();
@@ -423,13 +456,7 @@ impl History {
             }
         }
         self.archive
-            .extend(self.recent.drain(..).rev().filter(Record::has_state));
-    }
-
-    fn limit_recent(&mut self) {
-        let keep = self.recent.len().min(RECENT_LIMIT);
-        self.archive
-            .extend(self.recent.drain(keep..).filter(Record::has_state));
+            .extend(self.recent.drain(keep..).rev().filter(Record::has_state));
     }
 }
 
@@ -519,6 +546,117 @@ mod tests {
             assert_eq!(history.current().position, position);
             assert!(history.current().bookmarks.is_empty());
         }
+    }
+
+    #[test]
+    fn fuzz_missing_copies_keep_the_latest_position_and_bookmarks() {
+        use std::collections::BTreeSet;
+
+        for (seed, mut rng) in crate::fuzz::cases() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("history.json");
+            let text = "甲\n乙\n丙\n丁\n";
+            let mut history = History::default();
+            let mut marks = BTreeSet::new();
+            let mut position = 0;
+            let mut copies = Vec::new();
+            for i in 0..rng.usize(2..=5) {
+                let copy = dir.path().join(format!("副本{i}.txt"));
+                fs::write(&copy, text).unwrap();
+                history.open(copy.clone(), text, String::new());
+                copies.push(copy);
+                position = rng.usize(0..4) * 4;
+                let book = history.current_mut();
+                book.position = position;
+                if !marks.insert(position) {
+                    marks.remove(&position);
+                }
+                book.toggle_bookmark(position..position + 3);
+            }
+            let reading = rng.bool();
+            if !reading {
+                history.write_to(&path).unwrap();
+                history = History::read_from(&path).unwrap();
+            }
+            let mut removed = Vec::new();
+            for _ in 1..rng.usize(2..=copies.len()) {
+                let missing = copies.remove(rng.usize(0..copies.len()));
+                fs::remove_file(&missing).unwrap();
+                assert!(history.remove_missing(&missing, reading));
+                removed.push(missing);
+            }
+            if rng.bool() {
+                history.clear_recent(reading);
+            }
+            history.write_to(&path).unwrap();
+            let mut restored = History::read_from(&path).unwrap();
+            let context = format!("seed={seed} reading={reading} removed={removed:?}");
+            assert!(
+                restored.recent.iter().all(|r| !removed.contains(&r.path)),
+                "{context}"
+            );
+            let copy = rng.choice(copies).unwrap();
+            let text = fs::read_to_string(&copy).unwrap();
+            restored.open(copy, &text, String::new());
+            assert_eq!(restored.current().position, position, "{context}");
+            assert_eq!(
+                restored.current().bookmarks,
+                Vec::from_iter(marks),
+                "{context}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_archive_cannot_restore_an_old_copy_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.json");
+        let original = dir.path().join("原书.txt");
+        let latest = dir.path().join("副本.txt");
+        let text = "甲乙丙丁";
+        fs::write(&original, text).unwrap();
+        fs::write(&latest, text).unwrap();
+        let mut history = History::default();
+        history.open(original.clone(), text, String::new());
+        history.current_mut().position = 3;
+        history.current_mut().toggle_bookmark(3..6);
+        history.open(latest.clone(), text, String::new());
+        history.current_mut().position = 0;
+        history.current_mut().bookmarks.clear();
+        // Earlier versions archived an evicted copy with its stale reading state.
+        history.archive.push(history.recent.pop().unwrap());
+        history.write_to(&path).unwrap();
+        let mut history = History::read_from(&path).unwrap();
+        fs::remove_file(&latest).unwrap();
+        assert!(history.remove_missing(&latest, false));
+        history.open(original, text, String::new());
+        assert_eq!(history.current().position, 0);
+        assert!(history.current().bookmarks.is_empty());
+    }
+
+    #[test]
+    fn evicted_copy_cannot_restore_deleted_bookmarks() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("原书.txt");
+        let latest = dir.path().join("副本.txt");
+        let text = "甲乙丙丁";
+        fs::write(&original, text).unwrap();
+        fs::write(&latest, text).unwrap();
+        let mut history = History::default();
+        history.open(original.clone(), text, String::new());
+        history.current_mut().toggle_bookmark(0..3);
+        history.open(latest.clone(), text, String::new());
+        history.current_mut().toggle_bookmark(0..3);
+        for i in 1..RECENT_LIMIT {
+            let other = dir.path().join(format!("书{i}.txt"));
+            let content = format!("其他书{i}");
+            fs::write(&other, &content).unwrap();
+            history.open(other, &content, String::new());
+        }
+        fs::remove_file(&latest).unwrap();
+        assert!(history.remove_missing(&latest, false));
+        history.open(original, text, String::new());
+        assert!(history.current().bookmarks.is_empty());
     }
 
     #[test]

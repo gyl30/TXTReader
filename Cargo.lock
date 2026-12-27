@@ -13093,6 +13093,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "encoding_rs",
+ "fastrand",
  "fontdb 0.23.0",
  "rfd 0.18.0",
  "txtreader-core",

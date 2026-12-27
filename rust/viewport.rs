@@ -22,10 +22,10 @@ struct Scroll {
 }
 
 impl Scroll {
-    fn distance(&self, height: f32, stride: f32) -> f32 {
-        // Leave a partially visible line intact on the next page.
-        let page = ((height / stride).floor() * stride).max(stride).min(height);
-        self.pixels + self.lines * stride + self.pages * page
+    fn distance(&self, height: f32, line: f32, row_step: f32) -> f32 {
+        // Page turns must stay reversible when the new top row has a different paragraph gap.
+        let page = ((height / line).floor() * line).max(line).min(height);
+        self.pixels + self.lines * row_step + self.pages * page
     }
 }
 
@@ -323,8 +323,8 @@ impl Viewport {
             Block::new(starts, galley)
         };
         let pending = std::mem::take(&mut self.pending);
-        let moving =
-            pending != Scroll::default() && (!self.at_end || pending.distance(height, line) < 0.);
+        let moving = pending != Scroll::default()
+            && (!self.at_end || pending.distance(height, line, line) < 0.);
         if moving {
             self.anchor = Anchor::Text(self.top.start);
         }
@@ -365,7 +365,7 @@ impl Viewport {
             0.
         };
         let delta = if moving {
-            pending.distance(height, row_step)
+            pending.distance(height, stride, row_step)
         } else {
             0.
         };
@@ -859,3 +859,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "tests/viewport.rs"]
+mod fuzz;
