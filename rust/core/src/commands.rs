@@ -1,6 +1,25 @@
 //! Shared labels and availability for actions rendered by different widget toolkits.
 use crate::{Action, Screen, Tab, background::PAPERS, theme::Theme};
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+pub fn dropped_file(path: PathBuf) -> Result<PathBuf, Notice> {
+    if path
+        .as_os_str()
+        .as_encoded_bytes()
+        .last_chunk::<4>()
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".txt"))
+    {
+        Ok(path)
+    } else {
+        Err(Notice::new(
+            "请拖拽 txt 格式的文本文件".into(),
+            Duration::from_secs(3),
+        ))
+    }
+}
 
 /// Temporary feedback shown in place of the current chapter title.
 #[derive(Clone, Debug)]

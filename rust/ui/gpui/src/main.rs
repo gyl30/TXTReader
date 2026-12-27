@@ -796,7 +796,7 @@ impl Render for Reader {
             .on_key_down(cx.listener(Self::key))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 if let Some(path) = paths.paths().first() {
-                    this.run(Command::Send(Action::Open(path.clone())), cx);
+                    this.run(Command::Send(Action::DropFile(path.clone())), cx);
                 }
             }))
             .flex()

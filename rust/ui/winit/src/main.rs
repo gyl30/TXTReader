@@ -369,7 +369,7 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 return;
             }
-            WindowEvent::DroppedFile(path) => ui.desktop.dispatch(Action::Open(path)),
+            WindowEvent::DroppedFile(path) => ui.desktop.dispatch(Action::DropFile(path)),
             WindowEvent::CursorMoved { position, .. } => {
                 let pos = position.to_logical::<f32>(window.scale_factor());
                 ui.pointer_moved(window, (pos.x, pos.y));

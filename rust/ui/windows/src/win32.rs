@@ -993,8 +993,9 @@ impl Window {
                     let count = DragQueryFileW(drop, 0, Some(&mut buffer));
                     DragFinish(drop);
                     if count > 0 {
-                        self.reader
-                            .dispatch(Open(OsString::from_wide(&buffer[..count as usize]).into()));
+                        self.reader.dispatch(DropFile(
+                            OsString::from_wide(&buffer[..count as usize]).into(),
+                        ));
                     }
                 }
             }

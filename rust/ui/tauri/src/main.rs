@@ -236,7 +236,7 @@ fn main() {
                 && let Some(path) = paths.first()
                 && let Ok(mut reader) = window.state::<Reader>().lock()
             {
-                reader.dispatch(Action::Open(path.clone()));
+                reader.dispatch(Action::DropFile(path.clone()));
                 drop(reader);
                 if let Some(webview) = window.get_webview_window("main") {
                     let _ = webview.eval("window.refresh?.()");

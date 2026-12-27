@@ -258,7 +258,10 @@ impl App {
         self.finish_open(&ctx);
         let before = self.history.preferences.clone();
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first()?.path.clone()) {
-            self.open(&ctx, path);
+            match txtreader_core::commands::dropped_file(path) {
+                Ok(path) => self.open(&ctx, path),
+                Err(warning) => self.notice = Some(warning.text),
+            }
         }
         self.shortcuts(&ctx);
         let chrome = !self.fullscreen || self.search_open || self.focus_search;

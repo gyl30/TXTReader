@@ -304,7 +304,7 @@ fn reader() -> Element {
             ondragover:move |e|e.prevent_default(),
             ondrop:move |e| {
                 e.prevent_default();
-                if let Some(file)=e.data_transfer().files().first(){send(Action::Open(file.path()));}
+                if let Some(file)=e.data_transfer().files().first(){send(Action::DropFile(file.path()));}
             },
             if !fullscreen {
                 frame::TitleBar {title:s.title.clone(),theme}

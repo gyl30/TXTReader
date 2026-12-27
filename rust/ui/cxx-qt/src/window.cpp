@@ -271,7 +271,7 @@ class Window final : public QMainWindow
         const auto file = event->mimeData()->urls().value(0).toLocalFile();
         if (!file.isEmpty())
         {
-            send(Command::Open, 0, file);
+            send(Command::DropFile, 0, file);
             event->acceptProposedAction();
         }
     }

@@ -889,7 +889,7 @@ fn reader(core: Desktop) -> impl IntoView {
     .window_title(move || format!("{} · Floem", s.with(|a| a.title.clone())))
     .on_event(EventListener::DroppedFile, move |event| {
         if let Event::DroppedFile(file) = event {
-            model.dispatch(Action::Open(file.path.clone()));
+            model.dispatch(Action::DropFile(file.path.clone()));
             return EventPropagation::Stop;
         }
         EventPropagation::Continue

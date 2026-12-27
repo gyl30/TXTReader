@@ -408,7 +408,7 @@ impl Ui {
                 .get::<gio::File>()
                 .ok()
                 .and_then(|f| f.path())
-                .is_some_and(|path| dropped.send(Message::Act(Action::Open(path))).is_ok())
+                .is_some_and(|path| dropped.send(Message::Act(Action::DropFile(path))).is_ok())
         });
         window.add_controller(drop);
         window.present();

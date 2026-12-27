@@ -142,7 +142,7 @@ impl Reader {
     fn subscription(&self) -> Subscription<Message> {
         let events = event::listen_with(|event, status, _| match event {
             Event::Window(window::Event::FileDropped(path)) => {
-                Some(Message::Send(Action::Open(path)))
+                Some(Message::Send(Action::DropFile(path)))
             }
             #[cfg(all(feature = "tray", target_os = "linux"))]
             Event::Window(window::Event::CloseRequested) => {

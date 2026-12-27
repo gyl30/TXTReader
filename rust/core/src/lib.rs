@@ -96,6 +96,7 @@ pub enum ScrollUnit {
 #[derive(Clone, Debug)]
 pub enum Action {
     Open(PathBuf),
+    DropFile(PathBuf),
     Tab(Tab),
     Item(usize),
     ListPage(i32),

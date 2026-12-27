@@ -492,6 +492,16 @@ impl Desktop {
 
     pub fn dispatch(&mut self, action: Action) {
         use Action::*;
+        let action = match action {
+            DropFile(path) => match crate::commands::dropped_file(path) {
+                Ok(path) => Open(path),
+                Err(warning) => {
+                    self.feedback = Some(warning);
+                    return;
+                }
+            },
+            other => other,
+        };
         self.feedback
             .take_if(|notice| Instant::now() >= notice.until);
         let before = self.history.preferences.clone();

@@ -7,6 +7,7 @@ use txtreader_core::{Action, Desktop, Tab};
 mod ffi {
     enum Command {
         Open,
+        DropFile,
         Chapters,
         Marks,
         Matches,
@@ -130,6 +131,7 @@ impl Model {
     fn send(&mut self, command: Command, n: i32, value: &str) {
         self.0.dispatch(match command {
             Command::Open => Action::Open(value.to_string().into()),
+            Command::DropFile => Action::DropFile(value.to_string().into()),
             Command::Chapters => Action::Tab(Tab::Chapters),
             Command::Marks => Action::Tab(Tab::Marks),
             Command::Matches => Action::Tab(Tab::Matches),

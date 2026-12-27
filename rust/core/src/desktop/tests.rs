@@ -53,6 +53,42 @@ fn novel(dir: &Path) -> PathBuf {
 }
 
 #[test]
+fn dropping_non_txt_keeps_the_book_and_does_not_restrict_manual_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    d.dispatch(Search("溪流".into()));
+    d.dispatch(ToggleMark);
+    let before = d.screen();
+    for name in ["笔记.txt.md", "无后缀", "文稿.log"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, "另一份正文").unwrap();
+        d.dispatch(DropFile(path));
+        let after = d.screen();
+        assert_eq!(after.body, before.body);
+        assert_eq!(after.bookmarks, before.bookmarks);
+        assert_eq!(after.query, before.query);
+        assert_eq!(after.tab, before.tab);
+        assert_eq!(d.recent().len(), 1);
+        assert!(after.status.contains("txt"));
+    }
+    d.dispatch(Open(dir.path().join("文稿.log")));
+    assert_eq!(d.screen().body, "另一份正文");
+}
+
+#[test]
+fn dropped_txt_suffix_matches_qt_including_hidden_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    for name in ["正文.TxT", ".TXT", "另一份.txt"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, name).unwrap();
+        d.dispatch(DropFile(path));
+        assert_eq!(d.screen().body, name);
+    }
+}
+
+#[test]
 fn welcome_keeps_recent_books_when_reading_shortcuts_are_pressed() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());

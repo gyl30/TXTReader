@@ -28,7 +28,7 @@ pub enum Input {
     Key(String, bool, bool),
     Blur,
     Choose,
-    Open(std::path::PathBuf),
+    DropFile(std::path::PathBuf),
     EditRule,
     Search,
     Resize(f32, f32),
@@ -103,7 +103,7 @@ pub fn handle(s: &mut State, input: Input) {
         #[cfg(all(feature = "tray", target_os = "linux"))]
         Input::Tray(event) => *s.events.0.pending.lock().unwrap() = Some(event),
         Input::Choose => s.choose(),
-        Input::Open(path) => s.open(path),
+        Input::DropFile(path) => s.desktop.dispatch(Action::DropFile(path)),
         Input::EditRule | Input::Search => {
             let rule = matches!(input, Input::EditRule);
             if rule {
@@ -288,7 +288,9 @@ impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for Window<D> {
                 blur = key.logical_key == Key::Named(NamedKey::Enter);
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
-            WindowEvent::DroppedFile(path) => self.driver.events.send(Input::Open(path.clone())),
+            WindowEvent::DroppedFile(path) => {
+                self.driver.events.send(Input::DropFile(path.clone()))
+            }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => self.scale = *scale_factor,
             WindowEvent::Resized(size) => {
                 let logical = size.to_logical(self.scale);
