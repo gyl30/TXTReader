@@ -1,4 +1,4 @@
-use super::{BookError, UNICODE_WORD};
+use super::{BookError, HORIZONTAL_SPACE, UNICODE_SPACE, UNICODE_WORD};
 use std::{fmt::Write, str::Chars};
 
 enum Endpoint {
@@ -11,7 +11,7 @@ enum Endpoint {
 pub(super) struct Class {
     start: usize,
     endpoint: Endpoint,
-    ascii: String,
+    unfolded: String,
     unicode: bool,
     fold: bool,
 }
@@ -27,7 +27,7 @@ impl Class {
         let mut class = Self {
             start,
             endpoint: Endpoint::None,
-            ascii: String::new(),
+            unfolded: String::new(),
             unicode,
             fold,
         };
@@ -55,7 +55,11 @@ impl Class {
     }
 
     pub fn pending_len(&self) -> usize {
-        self.ascii.len()
+        self.unfolded.len()
+    }
+
+    pub fn property_output<'a>(&'a mut self, out: &'a mut String) -> &'a mut String {
+        if self.fold { &mut self.unfolded } else { out }
     }
 
     pub fn consume_escape(&mut self, escape: char) -> Result<bool, BookError> {
@@ -63,7 +67,7 @@ impl Class {
             'd' | 'D' | 's' | 'S' | 'w' | 'W' | 'h' | 'H' | 'v' | 'V' | 'p' | 'P' => {
                 self.set()?;
                 if self.fold && !self.unicode && matches!(escape, 'w' | 'W') {
-                    self.ascii.push_str(if escape == 'w' {
+                    self.unfolded.push_str(if escape == 'w' {
                         "[:word:]"
                     } else {
                         "[:^word:]"
@@ -92,14 +96,14 @@ impl Class {
             if self.unicode
                 && let Some(class) = property
             {
-                write!(out, "[{negated}{class}]").unwrap();
+                write!(self.property_output(out), "[{negated}{class}]").unwrap();
             } else if self.fold {
                 let name = if matches!(name, "upper" | "lower") {
                     "alpha"
                 } else {
                     name
                 };
-                write!(self.ascii, "[:{negated}{name}:]").unwrap();
+                write!(self.unfolded, "[:{negated}{name}:]").unwrap();
             } else {
                 write!(out, "[:{negated}{name}:]").unwrap();
             }
@@ -127,18 +131,20 @@ impl Class {
     }
 
     pub fn close(self, out: &mut String) {
-        if self.ascii.is_empty() {
+        if self.unfolded.is_empty() {
             out.push(']');
             return;
         }
-        // PCRE2 在 (?i) 下折叠显式字符范围，ASCII 内置类别仍只匹配 ASCII。
+        // PCRE2 在 (?i) 下折叠显式字符范围，保留 ASCII 类和 Unicode 属性的边界。
         let body = out.split_off(self.start + 1);
         out.pop();
-        let ascii = self.ascii;
+        let unfolded = self.unfolded;
         match body.as_str() {
-            "" | "^" => write!(out, "(?-i:[{body}{ascii}])"),
-            _ if body.starts_with('^') => write!(out, "(?:(?![{}])(?-i:[^{ascii}]))", &body[1..]),
-            _ => write!(out, "(?:[{body}]|(?-i:[{ascii}]))"),
+            "" | "^" => write!(out, "(?-i:[{body}{unfolded}])"),
+            _ if body.starts_with('^') => {
+                write!(out, "(?:(?![{}])(?-i:[^{unfolded}]))", &body[1..])
+            }
+            _ => write!(out, "(?:[{body}]|(?-i:[{unfolded}]))"),
         }
         .unwrap();
     }
@@ -153,7 +159,8 @@ fn posix_property(name: &str) -> Result<Option<&'static str>, BookError> {
         "alpha" => Some(r"\p{L}"),
         "alnum" => Some(r"\p{L}\p{N}"),
         "digit" => Some(r"\p{Nd}"),
-        "space" => Some(r"\s"),
+        "space" => Some(UNICODE_SPACE),
+        "blank" => Some(HORIZONTAL_SPACE),
         "word" => Some(UNICODE_WORD),
         "punct" => Some(r"\p{P}[:punct:]"),
         "cntrl" => Some(r"\p{Cc}"),
@@ -161,7 +168,7 @@ fn posix_property(name: &str) -> Result<Option<&'static str>, BookError> {
         "print" => Some(r"[^\p{Zl}\p{Zp}\p{Cc}\p{Cn}\p{Co}\x{061c}\x{2066}-\x{2069}]"),
         "lower" => Some(r"\p{Ll}"),
         "upper" => Some(r"\p{Lu}"),
-        "ascii" | "blank" | "xdigit" => None,
+        "ascii" | "xdigit" => None,
         _ => return Err(BookError::Rule(format!("未知的 POSIX 字符类：{name}"))),
     })
 }

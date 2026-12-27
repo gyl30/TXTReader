@@ -416,6 +416,45 @@ mod tests {
     }
 
     #[test]
+    fn chapter_unicode_spaces_include_horizontal_separators() {
+        let text = "卷　章\n卷\u{180e}章\n卷\t章\n卷A章";
+        for rule in [
+            r"(*UCP)^卷[[:blank:]]章$",
+            r"(*UCP)^卷[[:space:]]章$",
+            r"(*UCP)^卷\s章$",
+            r"^卷\p{Xsp}章$",
+            r"^卷\h章$",
+        ] {
+            assert_eq!(
+                titles(text, rule),
+                ["卷　章", "卷\u{180e}章", "卷\t章"],
+                "{rule}"
+            );
+        }
+        assert_eq!(titles(text, r"^卷[[:blank:]]章$"), ["[前言]", "卷\t章"]);
+        assert_eq!(titles(text, r"(*UCP)^卷\S章$"), ["[前言]", "卷A章"]);
+    }
+
+    #[test]
+    fn chapter_case_options_fold_literals_but_preserve_unicode_categories() {
+        let text = "卷A章\n卷a章\n卷Σ章\n卷σ章";
+        for rule in [
+            r"(*UCP)(?i)^卷[[:upper:]]章$",
+            r"(?i)^卷\p{Lu}章$",
+            r"(?i)^卷[^\p{Ll}]章$",
+        ] {
+            assert_eq!(titles(text, rule), ["卷A章", "卷Σ章"], "{rule}");
+        }
+        for rule in [r"(*UCP)(?i)^卷[[:lower:]a]章$", r"(?i)^卷[\p{Ll}a]章$"] {
+            assert_eq!(titles(text, rule), ["卷A章", "卷a章", "卷σ章"], "{rule}");
+        }
+        assert_eq!(
+            titles(text, r"(*UCP)(?i)^卷[^[:upper:]a]章$"),
+            ["[前言]", "卷σ章"]
+        );
+    }
+
+    #[test]
     fn chapter_rules_use_qt_escapes_and_ascii_word_folding() {
         assert_eq!(titles("第K章\n第K章", r"(?i)^第\w章$"), ["第K章"]);
         assert_eq!(titles("第一章", r"^第\x{4e00}章$"), ["第一章"]);

@@ -19,12 +19,14 @@ enum Engine {
     Fancy,
 }
 
+const HORIZONTAL_SPACE: &str = r"\t\p{Zs}\x{180e}";
+const UNICODE_SPACE: &str = r"\s\x{180e}";
 const UNICODE_WORD: &str = r"\p{L}\p{N}_";
 
 fn unicode_property(name: &str) -> Option<&'static str> {
     match name {
         "Xan" => Some(r"\p{L}\p{N}"),
-        "Xsp" | "Xps" => Some(r"\s"),
+        "Xsp" | "Xps" => Some(UNICODE_SPACE),
         "Xwd" => Some(UNICODE_WORD),
         "Xuc" => Some(r"$@`\x{a0}-\x{10ffff}"),
         "L&" => Some(r"\p{LC}"),
@@ -217,11 +219,21 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
                     let (name, tail) = body
                         .split_once('}')
                         .ok_or_else(|| BookError::Rule("Unicode 属性缺少右括号".into()))?;
+                    let out = match &mut class {
+                        Some(class) => class.property_output(&mut pattern),
+                        None => &mut pattern,
+                    };
+                    if fold && !in_class {
+                        out.push_str("(?-i:");
+                    }
                     if let Some(class) = unicode_property(name) {
                         let negated = if escape == 'P' { "^" } else { "" };
-                        write!(&mut pattern, "[{negated}{class}]").unwrap();
+                        write!(out, "[{negated}{class}]").unwrap();
                     } else {
-                        write!(&mut pattern, r"\{escape}{{{name}}}").unwrap();
+                        write!(out, r"\{escape}{{{name}}}").unwrap();
+                    }
+                    if fold && !in_class {
+                        out.push(')');
                     }
                     chars = tail.chars();
                 } else {
@@ -238,14 +250,22 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
                 write!(&mut pattern, r"\x{{{code:x}}}").unwrap();
                 continue;
             }
-            'h' => r"[\t\p{Zs}\x{180e}]",
-            'H' => r"[^\t\p{Zs}\x{180e}]",
+            's' if !unicode => "[[:space:]]",
+            'S' if !unicode => "[[:^space:]]",
+            'h' | 'H' | 's' | 'S' => {
+                let space = if matches!(escape, 'h' | 'H') {
+                    HORIZONTAL_SPACE
+                } else {
+                    UNICODE_SPACE
+                };
+                let negated = if escape.is_ascii_uppercase() { "^" } else { "" };
+                write!(&mut pattern, "[{negated}{space}]").unwrap();
+                continue;
+            }
             'v' => r"[\x0a-\x0d\x{85}\x{2028}\x{2029}]",
             'V' => r"[^\x0a-\x0d\x{85}\x{2028}\x{2029}]",
             'd' if !unicode => "[0-9]",
             'D' if !unicode => "[^0-9]",
-            's' if !unicode => "[[:space:]]",
-            'S' if !unicode => "[[:^space:]]",
             'w' if !unicode && !in_class => "(?-i:[[:word:]])",
             'W' if !unicode && !in_class => "(?-i:[[:^word:]])",
             'w' if !unicode => "[[:word:]]",
