@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod page;
+
 use fltk::{
     app,
     browser::HoldBrowser,
@@ -11,12 +13,11 @@ use fltk::{
     input::Input,
     menu::{Choice, MenuItem},
     prelude::*,
-    text::{PositionType, StyleTableEntryExt, TextAttr, TextBuffer, TextDisplay, WrapMode},
     valuator::HorSlider,
     window::Window,
 };
+use std::ops::Range;
 use std::time::{Duration, Instant};
-use txtreader_core::tracking::TrackedText;
 use txtreader_core::{Action, Desktop, Screen, Tab, commands, theme::Theme};
 
 #[derive(Clone)]
@@ -26,8 +27,7 @@ enum EventMsg {
     Send(Action),
     Key(String, bool, bool),
     Choose,
-    Context(i32, i32, i32),
-    CopySelection,
+    Context(Range<usize>, i32, i32),
     Rule,
     Find,
     HideSearch,
@@ -135,16 +135,16 @@ struct Ui {
     footer: Flex,
     theme: Button,
     background: Button,
+    center: Flex,
+    divider: Frame,
     side: Flex,
     list: HoldBrowser,
     viewport: Group,
-    body: TextDisplay,
+    body: page::Body,
     family: Choice,
-    tracked: TrackedText,
-    buffer: TextBuffer,
-    styles: TextBuffer,
     search: Input,
     status: Frame,
+    position: Frame,
     welcome: Flex,
     bottom: Flex,
     progress: HorSlider,
@@ -156,8 +156,8 @@ impl Ui {
         use EventMsg::*;
         let mut win = Window::new(80, 40, 1100, 760, "TXTReader · FLTK");
         let mut root = Flex::default_fill().column();
-        root.set_margin(10);
-        root.set_pad(7);
+        root.set_margin(2);
+        root.set_pad(2);
         let mut top = Flex::default().row();
         top.set_pad(5);
         button(&mut top, "打开", 50, tx, Choose);
@@ -237,7 +237,7 @@ impl Ui {
         root.fixed(&tools, 64);
 
         let mut center = Flex::default().row();
-        center.set_pad(12);
+        center.set_pad(0);
         let mut side = Flex::default().column();
         let tabs = Flex::default().row();
         for cmd in commands::TABS {
@@ -249,7 +249,8 @@ impl Ui {
         side.fixed(&tabs, 32);
         let mut list = HoldBrowser::default();
         list.set_format_char('\u{1f}');
-        list.set_text_size(16);
+        list.set_text_size(14);
+        list.set_frame(FrameType::FlatBox);
         list.set_callback(move |list| {
             if list.value() > 0 {
                 tx.send(Send(Action::Item((list.value() - 1) as usize)));
@@ -268,12 +269,25 @@ impl Ui {
         footer.end();
         side.fixed(&footer, 30);
         side.end();
-        center.fixed(&side, 258);
+        let mut divider = Frame::default();
+        divider.set_frame(FrameType::FlatBox);
+        divider.handle(move |f, e| match e {
+            Event::Push => true,
+            Event::Drag => {
+                tx.send(Send(Action::SidebarWidth(
+                    (app::event_x() - f.parent().unwrap().x()) as f32,
+                )));
+                true
+            }
+            _ => false,
+        });
+        center.fixed(&divider, 4);
 
         let mut welcome = Flex::default().column();
         Frame::default();
         let mut title = Frame::default().with_label("开始阅读");
-        title.set_label_size(30);
+        title.set_label_size(32);
+        title.set_label_font(Font::HelveticaBold);
         welcome.fixed(&title, 54);
         let hint = Frame::default().with_label("选择一本 txt 小说开始阅读。");
         welcome.fixed(&hint, 32);
@@ -288,44 +302,16 @@ impl Ui {
         let mut viewport = Group::default();
         viewport.set_frame(FrameType::FlatBox);
         viewport.set_clip_children(true);
-        let mut body = TextDisplay::default();
-        let buffer = TextBuffer::default();
-        body.set_buffer(buffer.clone());
-        body.set_frame(FrameType::FlatBox);
-        body.super_handle_first(false);
-        body.set_text_font(Font::Helvetica);
-        body.wrap_mode(WrapMode::AtBounds, 0);
-        let query = search.clone();
-        body.handle(move |display, e| {
-            if e == Event::KeyDown
-                && app::is_event_command()
-                && app::event_key().to_char() == Some('c')
-            {
-                tx.send(CopySelection);
-                true
-            } else if e == Event::KeyDown {
-                key_event(&query, tx)
-            } else if e == Event::MouseWheel {
-                tx.send(Send(Action::Lines(app::event_dy_value() * 3)));
-                true
-            } else if e == Event::Push && app::event_button() == 3 {
-                let pos =
-                    display.xy_to_position(app::event_x(), app::event_y(), PositionType::Cursor);
-                tx.send(Context(pos, app::event_x(), app::event_y()));
-                true
-            } else {
-                false
-            }
-        });
+        let body = page::Body::new(search.clone(), tx);
         viewport.end();
         center.end();
+        let mut bottom = Flex::default().row();
+        let mut status = Frame::default();
         let mut progress = HorSlider::default();
         progress.set_bounds(0., 1.);
         progress.set_slider_size(0.03);
         progress.set_callback(move |s| tx.send(Send(Action::Jump(s.value() as f32))));
-        root.fixed(&progress, 15);
-        let mut bottom = Flex::default().row();
-        let mut status = Frame::default();
+        bottom.fixed(&progress, 125);
         status.set_align(
             fltk::enums::Align::Left | fltk::enums::Align::Inside | fltk::enums::Align::Clip,
         );
@@ -339,6 +325,8 @@ impl Ui {
         bottom.fixed(&speed, 104);
         button(&mut bottom, "上页", 55, tx, Send(Action::Page(-1)));
         button(&mut bottom, "下页", 55, tx, Send(Action::Page(1)));
+        let position = Frame::default();
+        bottom.fixed(&position, 160);
         bottom.end();
         root.fixed(&bottom, 30);
         root.end();
@@ -368,16 +356,16 @@ impl Ui {
             footer,
             theme,
             background,
+            center,
+            divider,
             side,
             list,
             viewport,
             body,
             family,
-            tracked: TrackedText::default(),
-            buffer,
-            styles: TextBuffer::default(),
             search,
             status,
+            position,
             welcome,
             bottom,
             progress,
@@ -423,6 +411,8 @@ impl Ui {
         self.progress.set_color(Color::from_hex(p.border));
         self.progress.set_selection_color(Color::from_hex(p.accent));
         self.status.set_label_color(Color::from_hex(p.muted));
+        self.position.set_label_color(Color::from_hex(p.muted));
+        self.divider.set_color(Color::from_hex(p.border));
         self.root.recalc();
         self.win.redraw();
     }
@@ -431,7 +421,7 @@ impl Ui {
         if previous.is_some_and(|old| old.book_revision != state.book_revision) {
             self.finding = false;
             self.search.set_value(&state.query);
-            app::set_focus(&self.body);
+            app::set_focus(&self.body.frame);
         }
         if self.win.fullscreen_active() != state.fullscreen {
             self.win.fullscreen(state.fullscreen);
@@ -455,6 +445,12 @@ impl Ui {
         visible(&mut self.tools, self.formatting && !state.fullscreen);
         visible(&mut self.find_bar, self.finding);
         visible(&mut self.side, state.sidebar);
+        visible(&mut self.divider, state.sidebar);
+        let sidebar_width = (state.sidebar_width as i32).min(self.win.w() / 2);
+        let resized = state.sidebar && self.side.w() != sidebar_width;
+        if resized {
+            self.center.fixed(&self.side, sidebar_width);
+        }
         visible(
             &mut self.bottom,
             !state.fullscreen && (state.loaded || !state.status.is_empty()),
@@ -494,7 +490,7 @@ impl Ui {
             self.auto
                 .set_label(if state.scrolling { "暂停" } else { "滚动" });
         }
-        if layout_changed {
+        if layout_changed || resized {
             self.root.recalc();
         }
         if previous.is_none_or(|p| p.theme != state.theme) {
@@ -511,22 +507,28 @@ impl Ui {
             self.win.set_label(&format!("{} · FLTK", state.title));
         }
         if previous.is_none_or(|p| p.status != state.status) {
-            self.status.set_label(&state.status.replace('@', "@@"));
+            self.status
+                .set_label(&state.chapter_label.replace('@', "@@"));
+            self.position
+                .set_label(&format!("{}  {}", state.search_label, state.progress_label));
             self.status.set_tooltip(&state.status);
         }
         if previous.is_none_or(|p| p.progress != state.progress) {
             self.progress.set_value(state.progress as f64);
         }
-        if previous.is_none_or(|p| p.items_revision != state.items_revision || p.tab != state.tab) {
+        if resized
+            || previous
+                .is_none_or(|p| p.items_revision != state.items_revision || p.tab != state.tab)
+        {
             self.list.clear();
             draw::set_font(Font::Helvetica, self.list.text_size());
-            let width = self.side.w().max(258) - app::scrollbar_size() - 14;
+            let width = self.side.w() - app::scrollbar_size() - 14;
             for item in state.items.iter() {
                 self.list.add(&list_title(item, width));
             }
         }
         if previous.is_none_or(|p| {
-            p.selected != state.selected || p.items_revision != state.items_revision
+            resized || p.selected != state.selected || p.items_revision != state.items_revision
         }) {
             if self.list.value() > 0 {
                 self.list.deselect(self.list.value());
@@ -545,96 +547,31 @@ impl Ui {
             }
             self.search.set_value(&state.query);
         }
-        // Fl_Text_Display uses the native font height for each visual row.
-        draw::set_font(self.body.text_font(), self.body.text_size());
-        let scroll = (state.scroll_y * draw::height() as f32 / state.line_height()).round() as i32;
-        let viewport = &self.viewport;
-        let margin =
-            ((viewport.w() - state.width as i32) / 2).max((viewport.w() / 14).clamp(16, 44));
-        let x = viewport.x() + margin;
-        let width = (viewport.w() - margin * 2).max(32);
-        let y = viewport.y() - scroll;
-        let h = viewport.h() + scroll;
-        if (self.body.x(), self.body.y(), self.body.w(), self.body.h()) != (x, y, width, h) {
-            self.body.resize(x, y, width, h);
-            self.viewport.redraw();
-        }
-        if previous.is_some_and(|p| {
-            p.paper == state.paper
-                && p.ink == state.ink
-                && p.body_revision == state.body_revision
-                && p.match_tint == state.match_tint
-                && p.match_bg == state.match_bg
-                && p.match_fg == state.match_fg
-        }) {
+        if !state.loaded {
             return;
         }
-        self.body.set_color(Color::from_hex(state.paper));
-        self.viewport.set_color(Color::from_hex(state.paper));
-        self.body.wrap_mode(WrapMode::AtPixel, (width - 20).max(32));
-        if previous.is_none_or(|p| {
-            p.ink != state.ink
-                || p.line_spacing != state.line_spacing
-                || p.font_size != state.font_size
-                || p.font_family != state.font_family
-                || p.match_tint != state.match_tint
-                || p.match_bg != state.match_bg
-                || p.match_fg != state.match_fg
-        }) {
+        let view = &mut self.viewport;
+        let margin = ((view.w() - state.width as i32) / 2).max((view.w() / 14).clamp(16, 44));
+        let bounds = (
+            view.x() + margin,
+            view.y(),
+            (view.w() - margin * 2).max(32),
+            view.h(),
+        );
+        if previous.is_none_or(|p| p.paper != state.paper) {
+            view.set_color(Color::from_hex(state.paper));
+            view.redraw();
+        }
+        if previous.is_none_or(|p| p.font_family != state.font_family) {
             let index = app::font_index(&state.font_family);
             self.family.set_value(index.map_or(0, |i| i as i32 + 1));
-            let font = index.map_or(Font::Helvetica, |_| Font::by_name(&state.font_family));
-            self.body.set_text_font(font);
-            // FLTK uses the maximum of the base font and styled fonts for
-            // row height. The style table keeps the glyph size unchanged.
-            draw::set_font(font, state.font_size as i32);
-            let scale = state.line_height() / draw::height().max(1) as f32;
-            self.body
-                .set_text_size((state.font_size * scale.max(1.)).round() as i32);
-            let normal = StyleTableEntryExt {
-                color: Color::from_hex(state.ink),
-                font,
-                size: state.font_size as i32,
-                ..Default::default()
-            };
-            let found = StyleTableEntryExt {
-                bgcolor: Color::from_hex(state.match_tint),
-                attr: TextAttr::BgColor,
-                ..normal
-            };
-            let active = StyleTableEntryExt {
-                color: Color::from_hex(state.match_fg),
-                bgcolor: Color::from_hex(state.match_bg),
-                ..found
-            };
-            self.body
-                .set_highlight_data_ext(self.styles.clone(), [normal, found, active]);
         }
-        if previous.is_none_or(|p| {
-            p.body_revision != state.body_revision || p.active_hit != state.active_hit
-        }) {
-            // FLTK associates one style byte with each UTF-8 byte, including continuations.
-            self.tracked = TrackedText::for_screen(state);
-            let mut styles = vec![b'A'; self.tracked.text.len()];
-            for hit in &state.highlights {
-                styles[self.tracked.display(hit.clone())].fill(
-                    if Some(hit.start) == state.active_hit {
-                        b'C'
-                    } else {
-                        b'B'
-                    },
-                );
-            }
-            self.styles
-                .set_text(&String::from_utf8(styles).expect("ASCII styles"));
-            self.buffer.set_text(&self.tracked.text);
-            self.body.scroll(1, 0);
-        }
-        draw::set_font(self.body.text_font(), self.body.text_size());
-        let lines = ((self.viewport.h() - 2) / draw::height().max(1)).max(1);
-        let end = self.body.skip_lines(0, lines, true).max(0) as usize;
-        state.report_visible(self.tracked.source(0..end).end);
-        self.body.redraw();
+        let font = if self.family.value() > 0 {
+            Font::by_name(&state.font_family)
+        } else {
+            Font::Helvetica
+        };
+        self.body.update(state, font, bounds);
     }
 }
 
@@ -726,19 +663,7 @@ fn main() {
                 EventMsg::Key(key, ctrl, shift) => {
                     model.key(&key, ctrl, shift);
                 }
-                EventMsg::CopySelection => {
-                    if let Some((start, end)) = ui.buffer.selection_position()
-                        && let Some(text) = state
-                            .body
-                            .get(ui.tracked.source(start as usize..end as usize))
-                    {
-                        app::copy(text);
-                    }
-                }
-                EventMsg::Context(pos, x, y) => {
-                    let start = ui.body.line_start(pos).max(0);
-                    let end = ui.body.line_end(start, true).max(start);
-                    let line = ui.tracked.source(start as usize..end as usize);
+                EventMsg::Context(line, x, y) => {
                     let marked =
                         txtreader_core::history::bookmark_slot(&state.bookmarks, line.clone())
                             .is_ok();
@@ -770,7 +695,7 @@ fn main() {
                 }
                 EventMsg::Find => {
                     model.dispatch(Action::Search(ui.search.value()));
-                    app::set_focus(&ui.body);
+                    app::set_focus(&ui.body.frame);
                 }
                 EventMsg::Format => ui.formatting = !ui.formatting,
                 EventMsg::Focus => {
@@ -788,7 +713,7 @@ fn main() {
                         ui.search.set_value("");
                         model.dispatch(Action::Search(String::new()));
                     }
-                    app::set_focus(&ui.body);
+                    app::set_focus(&ui.body.frame);
                 }
                 EventMsg::Rule => {
                     if let Some(rule) =
@@ -829,7 +754,7 @@ fn main() {
             if focus_marks && next.sidebar && !next.fullscreen && next.tab == Tab::Marks {
                 app::set_focus(&ui.list);
             } else if ui.list.has_focus() && (!next.sidebar || next.fullscreen) {
-                app::set_focus(&ui.body);
+                app::set_focus(&ui.body.frame);
             }
             if size != (ui.viewport.w(), ui.viewport.h()) {
                 tx.send(EventMsg::Resize);

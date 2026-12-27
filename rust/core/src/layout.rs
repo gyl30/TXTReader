@@ -162,7 +162,8 @@ impl Lines<'_> {
     pub fn centered(&self, offset: usize) -> usize {
         let rows = self.layout.rows;
         let after = self.text.ceil_char_boundary(offset + 1);
-        let start = self.backward(after, rows.div_ceil(2));
+        let before = (rows as f32 * 0.5 / crate::history::FONT_LINE_RATIO).round() as usize;
+        let start = self.backward(after, before + 1);
         if self.forward(start, rows) == self.text.len() {
             self.backward(self.text.len(), rows).min(start)
         } else {

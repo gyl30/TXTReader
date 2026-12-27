@@ -44,22 +44,84 @@ def send(*keys):
     time.sleep(0.35)
 
 
-def run_reader(binary, root, check_tray):
+def visual_check(wid, binary):
+    from PIL import ImageGrab
+
+    def resize(width, height):
+        subprocess.run([
+            "xdotool", "windowmove", wid, "0", "0", "windowsize", wid,
+            str(width), str(height), "mousemove", "1200", "850",
+        ], check=True)
+        time.sleep(0.5)
+
+    def capture():
+        return ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
+
+    def pixels(image, color):
+        return sum(n for n, rgb in image.getcolors(image.width * image.height) if rgb == color)
+
+    # libui places the chapter selector above the page. Other readers use a sidebar.
+    left = 20 if binary.name == "txtreader-libui" else 280
+    resize(1080, 720)
+    image = capture()
+    title = image.crop((left, 110, 760, 255))
+    assert pixels(title, (28, 75, 160)) > 500, "米白纸张未显示蓝色章标题"
+    body = image.crop((left, 270, 1000, 550))
+    assert pixels(body, (34, 34, 34)) > 1000, "正文颜色错误"
+    # At 1x scale Qt places the centers of successive short paragraphs 149 px apart.
+    # Allow for differences in glyph bounds and rounding between font engines.
+    centers = []
+    for top, bottom in [(110, 255), (265, 395), (410, 555)]:
+        band = image.crop((left, top, 980, bottom)).convert("L")
+        bounds = band.point(lambda v: 255 if v < 154 else 0).getbbox()
+        assert bounds and 26 <= bounds[3] - bounds[1] <= 65, (top, bounds)
+        centers.append(top + (bounds[1] + bounds[3]) / 2)
+    assert all(abs(b - a - 149) <= 6 for a, b in zip(centers, centers[1:])), centers
+    if binary.name == "txtreader-iced":
+        assert image.crop((300, 682, 700, 715)).convert("L").getextrema()[0] > 154, "正文覆盖底栏"
+
+    resize(720, 430)
+    send("slash")
+    subprocess.run(["xdotool", "type", "--delay", "90", "moon"], check=True)
+    send("Return")
+
+    def highlighted():
+        frame = capture()
+        region = frame.crop((left, 135, 693, 376))
+        if pixels(region, (49, 106, 197)) > 1000:
+            return frame
+
+    image = wait_for(highlighted, "窄窗口中未显示当前搜索高亮")
+    if binary.name == "txtreader-iced":
+        assert image.crop((260, 390, 320, 425)).convert("L").getextrema()[0] > 154, "搜索后正文覆盖底栏"
+    close_window(wid)
+
+
+def run_reader(binary, root, check_tray, visual):
     sample = root / "阅读测试.txt"
     gap = "　\t\n\n" * 1024
     text = "".join(
         f"第{n}章 远山\n" + gap + "山色空濛 🌉 moonlight\n" * 80 for n in (1, 2)
     )
+    if visual:
+        text = ("第1章 夜航\n风从河面吹来。\n船尾的灯亮了。\n岸边有人招手。\n"
+                "钟声传到对岸。\n渡口只剩一条小船。\n日落后，最后一班船缓缓驶出港口。\n"
+                "moon 河上的月光。\n" + "雾散了，远山清晰可见。\n" * 20)
     sample.write_text(text, encoding="utf-8")
     path = root / "txtreader-rust/history.json"
     path.parent.mkdir()
-    path.write_text('{"preferences":{"sidebar":true},"recent":[]}')
+    preferences = {"sidebar": True}
+    if visual:
+        preferences["theme"] = "xp"
+    path.write_text(json.dumps({"preferences": preferences, "recent": []}))
     proc = subprocess.Popen([binary, sample])
     try:
         wid = wait_for(window, "没有找到阅读窗口")
         subprocess.run(["xdotool", "windowfocus", wid], check=True)
         time.sleep(1.2)
-        if check_tray:
+        if visual:
+            visual_check(wid, binary)
+        elif check_tray:
             check_tray(proc, wid)
         else:
             def bookmarks():
@@ -148,6 +210,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tray", action="store_true")
     mode.add_argument("--tray-loss", action="store_true")
+    mode.add_argument("--visual", action="store_true")
     args = parser.parse_args()
     if not os.environ.get("TXTREADER_TEST_DESKTOP"):
         env = dict(os.environ, TXTREADER_TEST_DESKTOP="1")
@@ -164,4 +227,5 @@ if __name__ == "__main__":
             NO_AT_BRIDGE="1", WEBKIT_DISABLE_DMABUF_RENDERER="1", GTK_A11Y="none", GDK_BACKEND="x11", QT_QPA_PLATFORM="xcb", WINIT_UNIX_BACKEND="x11",
             GTK_IM_MODULE="gtk-im-context-simple", XMODIFIERS="@im=none",
         )
-        run_reader(args.binary.resolve(), root, tray_check(args.tray_loss) if args.tray or args.tray_loss else None)
+        check_tray = tray_check(args.tray_loss) if args.tray or args.tray_loss else None
+        run_reader(args.binary.resolve(), root, check_tray, args.visual)

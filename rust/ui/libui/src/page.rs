@@ -123,7 +123,7 @@ struct PageLayout {
     width: f64,
     capacity: usize,
     tracked: TrackedText,
-    lines: Vec<(Range<usize>, f64)>,
+    lines: Vec<(Range<usize>, f64, bool)>,
 }
 
 impl PageLayout {
@@ -133,11 +133,8 @@ impl PageLayout {
         let mut start = 0;
         'page: for logical in tracked.text.split('\n') {
             let offset = tracked.source(start..start).start;
-            let indent = if offset == 0 {
-                s.indent
-            } else {
-                s.headings.binary_search(&offset).is_err()
-            };
+            let heading = s.headings.binary_search(&offset).is_ok();
+            let indent = if offset == 0 { s.indent } else { !heading };
             let mut inset = if indent {
                 (2. * f64::from(s.font_size)).min(width / 2.)
             } else {
@@ -146,7 +143,7 @@ impl PageLayout {
             let end = start + logical.len();
             loop {
                 let stop = tracked.row_end(start..end, |text| measure(text, font) <= width - inset);
-                lines.push((start..stop, inset));
+                lines.push((start..stop, inset, heading));
                 inset = 0.;
                 if lines.len() >= capacity {
                     break 'page;
@@ -201,7 +198,7 @@ extern "C" fn draw(h: *mut uiAreaHandler, _: *mut uiArea, p: *mut uiAreaDrawPara
     if page.size.replace((w, h)) != (w, h) {
         let _ = page.tx.send(Message::Act(Action::Resize {
             width: available as f32,
-            height: (h - 24.) as f32,
+            height: h as f32,
         }));
     }
     let s = page.screen.borrow();
@@ -252,12 +249,7 @@ extern "C" fn draw(h: *mut uiAreaHandler, _: *mut uiArea, p: *mut uiAreaDrawPara
     };
     let width = f64::from(s.width).min(available);
     let step = f64::from(s.line_height());
-    let (r, g, b) = color(s.ink);
-    let top = if s.headings.first() == Some(&0) {
-        f64::from(s.font_size)
-    } else {
-        10.
-    };
+    let top = f64::from(s.heading_space().max(4.));
     let mut y = top - f64::from(s.scroll_y);
     let capacity = (h / step).ceil() as usize + 2;
     let mut cache = page.layout.borrow_mut();
@@ -284,11 +276,12 @@ extern "C" fn draw(h: *mut uiAreaHandler, _: *mut uiArea, p: *mut uiAreaDrawPara
     let mut rows = page.rows.borrow_mut();
     rows.clear();
     let mut visible = s.body.len();
-    for &(Range { start, end }, inset) in &layout.lines {
+    for &(Range { start, end }, inset, heading) in &layout.lines {
+        let (r, g, b) = color(if heading { s.heading_ink } else { s.ink });
         if start > 0 && tracked.text[..start].ends_with('\n') {
-            y += f64::from(s.font_size) * 0.75;
+            y += f64::from(s.paragraph_gap());
         }
-        if start > 0 && y + step > h {
+        if start > 0 && y + f64::from(s.text_height()) > h {
             visible = tracked.source(start..start).start;
             break;
         }

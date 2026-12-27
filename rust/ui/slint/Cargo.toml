@@ -12,3 +12,7 @@ tray = ["txtreader-core/tray"]
 txtreader-core.workspace = true
 slint = { version = "1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
 rfd.workspace = true
+
+# Match Xilem's Fontconfig loading mode when Cargo unifies the sys crate.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+fontique = { version = "0.11", default-features = false, features = ["fontconfig-dlopen"] }

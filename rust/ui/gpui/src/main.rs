@@ -476,7 +476,8 @@ impl Reader {
         let mut side = div()
             .flex()
             .flex_col()
-            .w(px(232.))
+            .w(px(s.sidebar_width))
+            .max_w(relative(0.5))
             .bg(rgb(p.sidebar))
             .flex_none()
             .gap_2()
@@ -571,9 +572,7 @@ impl Reader {
             .min_w_0()
             .justify_center()
             .px(px(s.font_size * 0.75))
-            .when(s.headings.first() == Some(&0), |v| {
-                v.pt(px(s.font_size * 1.1))
-            })
+            .pt(px(s.heading_space()))
             .bg(rgb(s.paper))
             .overflow_hidden()
             .child(
@@ -746,11 +745,15 @@ impl Render for Reader {
         let width = f32::from(viewport.width)
             - 18.
             - state.font_size * 1.5
-            - if state.sidebar { 240. } else { 0. };
+            - if state.sidebar {
+                state.sidebar_width.min(f32::from(viewport.width) * 0.5) + 8.
+            } else {
+                0.
+            };
         let searching = self.editing.is_some() || self.searching;
         let height = f32::from(viewport.height)
             - if chrome {
-                166. + if self.panel != Panel::Reading {
+                138. + if self.panel != Panel::Reading {
                     40.
                 } else {
                     0.
@@ -838,13 +841,14 @@ impl Render for Reader {
         }
         ui = ui.child(center.child(self.page(&s, cx)));
         if !s.fullscreen && s.loaded {
+            let inset = 8. + f32::from(p.frame_width);
             let track = div()
                 .id("progress")
                 .role(gpui::Role::Slider)
                 .aria_label("阅读进度")
                 .aria_numeric_value(f64::from(s.progress) * 100.)
-                .flex_1()
-                .h(px(12.))
+                .w_full()
+                .h(px(5.))
                 .rounded_md()
                 .bg(rgb(p.selected))
                 .cursor_pointer()
@@ -855,19 +859,19 @@ impl Render for Reader {
                         .w(relative(s.progress))
                         .bg(rgb(p.accent)),
                 )
-                .on_click(cx.listener(|this, e: &gpui::ClickEvent, window, cx| {
-                    let pos = (f32::from(e.position().x) - 58.)
-                        / (f32::from(window.viewport_size().width) - 116.);
+                .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                    let pos = (f32::from(e.position().x) - inset)
+                        / (f32::from(window.viewport_size().width) - 2. * inset).max(1.);
                     this.run(Command::Send(Action::Jump(pos.clamp(0., 1.))), cx);
                 }));
-            ui = ui
-                .child(
-                    row()
-                        .child(button(&s, "上页", Command::Send(Action::Page(-1)), cx))
-                        .child(track)
-                        .child(button(&s, "下页", Command::Send(Action::Page(1)), cx)),
-                )
-                .child(div().truncate().child(s.status.clone()));
+            ui = ui.child(track).child(
+                row()
+                    .child(div().flex_1().truncate().child(s.chapter_label.clone()))
+                    .child(button(&s, "上页", Command::Send(Action::Page(-1)), cx))
+                    .child(button(&s, "下页", Command::Send(Action::Page(1)), cx))
+                    .child(s.search_label.clone())
+                    .child(s.progress_label.clone()),
+            );
         }
         if let Some(menu) = &self.menu {
             if menu.revision == s.body_revision && window.is_window_active() {

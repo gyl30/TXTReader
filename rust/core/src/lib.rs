@@ -45,8 +45,31 @@ impl VisiblePage {
 }
 
 impl Screen {
+    pub fn text_height(&self) -> f32 {
+        self.font_size * history::FONT_LINE_RATIO
+    }
+
     pub fn line_height(&self) -> f32 {
-        self.font_size * history::FONT_LINE_RATIO * self.line_spacing
+        self.text_height() * self.line_spacing
+    }
+
+    pub fn paragraph_gap(&self) -> f32 {
+        self.font_size * 0.75
+    }
+
+    pub fn heading_space(&self) -> f32 {
+        if self.headings.first() == Some(&0) {
+            self.text_height()
+        } else {
+            0.
+        }
+    }
+
+    pub fn heading_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.headings.iter().map(|&start| {
+            let rest = &self.body[start..];
+            start..start + rest.find('\n').unwrap_or(rest.len())
+        })
     }
 
     pub fn report_visible(&self, end: usize) {
@@ -70,6 +93,7 @@ pub enum Action {
     Item(usize),
     ListPage(i32),
     ToggleSidebar,
+    SidebarWidth(f32),
     Chapter(i32),
     Page(i32),
     HalfPage(i32),
@@ -108,6 +132,9 @@ pub struct Screen {
     pub indent: bool,
     pub headings: Vec<usize>,
     pub status: String,
+    pub chapter_label: String,
+    pub progress_label: String,
+    pub search_label: String,
     pub items: std::sync::Arc<Vec<String>>,
     pub items_revision: u64,
     pub body_revision: u64,
@@ -127,6 +154,7 @@ pub struct Screen {
     pub selected: Option<usize>,
     pub tab: Tab,
     pub sidebar: bool,
+    pub sidebar_width: f32,
     pub font_family: String,
     pub font_size: f32,
     pub line_spacing: f32,
@@ -134,6 +162,7 @@ pub struct Screen {
     pub width: f32,
     pub paper: u32,
     pub ink: u32,
+    pub heading_ink: u32,
     pub theme: theme::Theme,
     pub fullscreen: bool,
     pub scrolling: bool,

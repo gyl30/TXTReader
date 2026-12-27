@@ -31,7 +31,7 @@ pub struct Preferences {
 }
 
 const DEFAULT_FONT_SIZE: f32 = 38. * 96. / 72.;
-pub const FONT_LINE_RATIO: f32 = 1.4;
+pub const FONT_LINE_RATIO: f32 = 1.46;
 
 impl Default for Preferences {
     fn default() -> Self {

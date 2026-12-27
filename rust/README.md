@@ -116,9 +116,12 @@ cargo +stable test --locked -p txtreader-gpui
 
 `tests/desktop.py` 需要 Xvfb、xdotool、dbus-run-session，以及安装了 Xlib、dbus 和 PyGObject 的 Python 3。每次使用独立的显示环境、会话总线和临时阅读记录。普通模式检查跨空白段的书签位置、章节边界、全屏防误删、恢复后正常删除和无托盘时退出。托盘模式会模拟 StatusNotifierWatcher。
 
+`--visual` 还需要支持 XCB 的 Pillow、中文字体和 100% 显示缩放。它会检查 XP 主题的章标题色、正文色、短段间距和窄窗搜索高亮。对 Iced 还会检查正文是否覆盖底栏。可将下方命令中的可执行文件换成其他 Rust 前端。
+
 ```sh
 cargo build --locked -p txtreader --features tray
 python3 rust/tests/desktop.py target/debug/txtreader
+python3 rust/tests/desktop.py target/debug/txtreader --visual
 python3 rust/tests/desktop.py target/debug/txtreader --tray
 python3 rust/tests/desktop.py target/debug/txtreader --tray-loss
 ```

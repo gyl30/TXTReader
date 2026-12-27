@@ -22,6 +22,7 @@ enum Request {
     Item(usize),
     ListPage(i32),
     Sidebar,
+    SidebarWidth(f32),
     Chapter(i32),
     Page(i32),
     Lines(i32),
@@ -60,6 +61,7 @@ impl Request {
             Self::Item(index) => Action::Item(index.min(199)),
             Self::ListPage(n) => Action::ListPage(n.signum()),
             Self::Sidebar => Action::ToggleSidebar,
+            Self::SidebarWidth(width) => Action::SidebarWidth(width),
             Self::Chapter(n) => Action::Chapter(n.signum()),
             Self::Page(n) => Action::Page(n.signum()),
             Self::Lines(n) => Action::Lines(n.clamp(-20, 20)),
@@ -107,6 +109,8 @@ struct View {
     palette: &'static Palette,
     theme_name: &'static str,
     line_height: f32,
+    paragraph_gap: f32,
+    heading_space: f32,
 }
 
 #[tauri::command]
@@ -195,6 +199,8 @@ fn update(
         palette: screen.theme.palette(),
         theme_name: screen.theme.name(),
         line_height: screen.line_height(),
+        paragraph_gap: screen.paragraph_gap(),
+        heading_space: screen.heading_space(),
         screen,
     })
 }

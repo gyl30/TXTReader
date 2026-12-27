@@ -52,7 +52,7 @@ impl Paragraphs {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(screen.font_size * 0.75));
+            .gap(px(screen.paragraph_gap()));
         let mut lines = Vec::new();
         let mut start = 0;
         for part in page.text.split_inclusive('\n') {
@@ -72,6 +72,13 @@ impl Paragraphs {
                 div()
                     .w_full()
                     .flex_none()
+                    .when(
+                        screen
+                            .headings
+                            .binary_search(&page.source(start..start).start)
+                            .is_ok(),
+                        |div| div.text_color(rgb(screen.heading_ink)),
+                    )
                     .min_h(px(screen.line_height()))
                     .child(text),
             );

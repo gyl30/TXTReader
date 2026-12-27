@@ -15,13 +15,15 @@ use xilem::{
             PointerButton, PointerButtonEvent, PointerEvent, PointerUpdate, PropertiesMut,
             PropertiesRef, RegisterCtx, StyleProperty, TextEvent, Widget, WidgetId,
             keyboard::{Key, KeyState},
-            render_text,
         },
         kurbo::{Affine, Size},
-        parley::{Affinity, Cursor, Layout, LayoutAccessibility, Selection, style::LineHeight},
+        parley::{
+            Affinity, Cursor, Layout, LayoutAccessibility, PositionedLayoutItem, Selection,
+            style::LineHeight,
+        },
         peniko::Fill,
         util::bounding_box_to_rect,
-        vello::Scene,
+        vello::{Glyph, Scene},
     },
 };
 
@@ -44,6 +46,10 @@ pub(super) struct Page {
     revision: u64,
     family: String,
     hits: Arc<[Range<usize>]>,
+    headings: Arc<[Range<usize>]>,
+    heading_ink: Color,
+    heading_space: f32,
+    paragraph_gap: f32,
     active: Option<usize>,
     size: f32,
     scroll_y: f32,
@@ -70,6 +76,13 @@ impl Page {
             visible: screen.visible.clone(),
             events,
             family: screen.font_family.clone(),
+            headings: screen
+                .heading_ranges()
+                .map(|range| tracked.display(range))
+                .collect(),
+            heading_ink: color(screen.heading_ink),
+            heading_space: screen.heading_space(),
+            paragraph_gap: screen.paragraph_gap(),
             source: std::mem::take(&mut screen.body).into(),
             tracked,
             hits,
@@ -101,6 +114,7 @@ impl View<State, (), ViewCtx> for Page {
             ctx.create_pod(ReadingText {
                 page: self.clone(),
                 layout: Layout::default(),
+                offsets: Vec::new(),
                 selection: Selection::default(),
                 accessibility: LayoutAccessibility::default(),
             })
@@ -134,6 +148,7 @@ impl View<State, (), ViewCtx> for Page {
             el.ctx.request_layout();
         } else if self.scroll_y != prev.scroll_y
             || self.ink != prev.ink
+            || self.heading_ink != prev.heading_ink
             || self.tint != prev.tint
             || self.current != prev.current
         {
@@ -174,11 +189,22 @@ impl View<State, (), ViewCtx> for Page {
 pub(super) struct ReadingText {
     page: Page,
     layout: Layout<BrushIndex>,
+    offsets: Vec<f32>,
     selection: Selection,
     accessibility: LayoutAccessibility,
 }
 
 impl ReadingText {
+    fn layout_y(&self, point: f64) -> f32 {
+        let y = point as f32 + self.page.scroll_y;
+        for (line, &offset) in self.layout.lines().zip(&self.offsets) {
+            if y < line.metrics().max_coord + offset {
+                return (y - offset).max(line.metrics().min_coord);
+            }
+        }
+        self.layout.height()
+    }
+
     fn range(&self, range: Range<usize>) -> Selection {
         Selection::new(
             Cursor::from_byte_index(&self.layout, range.start, Affinity::Downstream),
@@ -216,6 +242,9 @@ impl Widget for ReadingText {
             page.line_height,
         )));
         builder.push_default(StyleProperty::LetterSpacing(page.tracking));
+        for range in page.headings.iter() {
+            builder.push(StyleProperty::Brush(BrushIndex(2)), range.clone());
+        }
         if let Some(start) = page.active
             && let Some(hit) = page.hits.iter().find(|hit| hit.start == start)
         {
@@ -223,16 +252,25 @@ impl Widget for ReadingText {
         }
         builder.build_into(&mut self.layout, &page.tracked.text);
         self.layout.break_all_lines(Some(bc.max().width as f32));
+        let mut offset = page.heading_space;
+        self.offsets.clear();
+        for line in self.layout.lines() {
+            self.offsets.push(offset);
+            if page.tracked.text[line.text_range()].ends_with('\n') {
+                offset += page.paragraph_gap;
+            }
+        }
         let size = bc.constrain(Size::new(
             self.layout.width().into(),
-            self.layout.height().into(),
+            (self.layout.height() + offset).into(),
         ));
         let end = self
             .layout
             .lines()
+            .zip(&self.offsets)
             .skip(1)
-            .find(|line| line.metrics().max_coord > size.height as f32)
-            .map_or(page.tracked.text.len(), |line| line.text_range().start);
+            .find(|(line, delta)| line.metrics().max_coord + **delta > size.height as f32)
+            .map_or(page.tracked.text.len(), |(line, _)| line.text_range().start);
         if page.visible.report(page.tracked.source(end..end).start) {
             page.events.send(Input::Measured);
         }
@@ -242,15 +280,18 @@ impl Widget for ReadingText {
     fn paint(&mut self, ctx: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, scene: &mut Scene) {
         let page = &self.page;
         scene.push_clip_layer(Affine::IDENTITY, &ctx.size().to_rect());
+        let translate =
+            |index: usize| Affine::translate((0., f64::from(self.offsets[index] - page.scroll_y)));
         let mut fill = |selection: Selection, brush: Color| {
-            selection.geometry_with(&self.layout, |rect, _| {
-                scene.fill(
-                    Fill::NonZero,
-                    Affine::translate((0., -f64::from(page.scroll_y))),
-                    brush,
-                    None,
-                    &bounding_box_to_rect(rect),
-                );
+            selection.geometry_with(&self.layout, |rect, index| {
+                let mut bounds = bounding_box_to_rect(rect);
+                let inset = (bounds.height()
+                    - f64::from(page.size * txtreader_core::history::FONT_LINE_RATIO))
+                .max(0.)
+                    * 0.5;
+                bounds.y0 += inset;
+                bounds.y1 -= inset;
+                scene.fill(Fill::NonZero, translate(index), brush, None, &bounds);
             });
         };
         for hit in page.hits.iter() {
@@ -262,13 +303,45 @@ impl Widget for ReadingText {
             fill(self.range(hit.clone()), bg);
         }
         fill(self.selection, page.selection);
-        render_text(
-            scene,
-            Affine::translate((0., -f64::from(page.scroll_y))),
-            &self.layout,
-            &[page.ink.into(), page.foreground.into()],
-            true,
-        );
+        let brushes = [page.ink, page.foreground, page.heading_ink];
+        for (index, line) in self.layout.lines().enumerate() {
+            if line.metrics().min_coord + self.offsets[index] - page.scroll_y
+                >= ctx.size().height as f32
+            {
+                break;
+            }
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(glyphs) = item else {
+                    continue;
+                };
+                let run = glyphs.run();
+                let skew = run
+                    .synthesis()
+                    .skew()
+                    .map(|angle| Affine::skew(angle.to_radians().tan().into(), 0.));
+                let mut x = glyphs.offset();
+                scene
+                    .draw_glyphs(run.font())
+                    .brush(brushes[glyphs.style().brush.0])
+                    .hint(true)
+                    .transform(translate(index))
+                    .glyph_transform(skew)
+                    .font_size(run.font_size())
+                    .normalized_coords(run.normalized_coords())
+                    .draw(
+                        Fill::NonZero,
+                        glyphs.glyphs().map(|glyph| {
+                            let positioned = Glyph {
+                                id: glyph.id,
+                                x: x + glyph.x,
+                                y: glyphs.baseline() - glyph.y,
+                            };
+                            x += glyph.advance;
+                            positioned
+                        }),
+                    );
+            }
+        }
         scene.pop_layer();
     }
 
@@ -285,12 +358,9 @@ impl Widget for ReadingText {
                 ..
             }) => {
                 let p = ctx.local_position(state.position);
-                let mut line = Selection::line_from_point(
-                    &self.layout,
-                    p.x as f32,
-                    p.y as f32 + self.page.scroll_y,
-                )
-                .text_range();
+                let mut line =
+                    Selection::line_from_point(&self.layout, p.x as f32, self.layout_y(p.y))
+                        .text_range();
                 if self.page.tracked.text[line.clone()].ends_with('\n') {
                     line.end -= 1;
                 }
@@ -308,7 +378,7 @@ impl Widget for ReadingText {
                 ..
             }) => {
                 let p = ctx.local_position(state.position);
-                let (x, y) = (p.x as f32, p.y as f32 + self.page.scroll_y);
+                let (x, y) = (p.x as f32, self.layout_y(p.y));
                 self.selection = match state.count {
                     2 => Selection::word_from_point(&self.layout, x, y),
                     3 => Selection::line_from_point(&self.layout, x, y),
@@ -320,11 +390,9 @@ impl Widget for ReadingText {
             }
             PointerEvent::Move(PointerUpdate { current, .. }) if ctx.is_active() => {
                 let p = ctx.local_position(current.position);
-                self.selection = self.selection.extend_to_point(
-                    &self.layout,
-                    p.x as f32,
-                    p.y as f32 + self.page.scroll_y,
-                );
+                self.selection =
+                    self.selection
+                        .extend_to_point(&self.layout, p.x as f32, self.layout_y(p.y));
             }
             _ => return,
         }
@@ -366,7 +434,7 @@ impl Widget for ReadingText {
             node,
             || NodeId::from(WidgetId::next()),
             0.,
-            0.,
+            f64::from(self.page.heading_space - self.page.scroll_y),
         );
     }
 }

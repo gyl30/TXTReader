@@ -426,7 +426,7 @@ impl Desktop {
             || matches!(action, Rule(_))
             || (self.tab == crate::Tab::Marks
                 && matches!(action, ToggleMark | ToggleMarkAt { .. } | DeleteMark));
-        if !matches!(action, ClearRecent | Tick | Resize { .. }) {
+        if !matches!(action, ClearRecent | Tick | Resize { .. } | SidebarWidth(_)) {
             self.clear_pending = false;
         }
         let prefs = &mut self.history.preferences;
@@ -458,6 +458,9 @@ impl Desktop {
             }
             Item(i) => self.item(i, &layout),
             ToggleSidebar => prefs.sidebar = !prefs.sidebar,
+            SidebarWidth(width) if width.is_finite() => {
+                prefs.sidebar_width = width.clamp(120., 600.)
+            }
             FontFamily(name) => prefs.font_family = name,
             Font(n) => prefs.font_size = (prefs.font_size + n as f32 * 8. / 3.).clamp(12., 96.),
             Spacing(n) => prefs.line_spacing = (prefs.line_spacing + n as f32 * 0.1).clamp(1., 3.),
@@ -789,6 +792,9 @@ impl Desktop {
             indent: false,
             headings: Vec::new(),
             status: String::new(),
+            chapter_label: String::new(),
+            progress_label: String::new(),
+            search_label: String::new(),
             items: self.list_items(end),
             items_revision: self.cache.items_revision,
             body_revision: self.cache.body_revision,
@@ -810,6 +816,7 @@ impl Desktop {
                 .map(|i| i - self.list_base),
             tab: self.tab,
             sidebar: self.sidebar_visible(),
+            sidebar_width: prefs.sidebar_width,
             font_family: prefs.font_family.clone(),
             font_size: prefs.font_size,
             line_spacing: prefs.line_spacing,
@@ -817,6 +824,7 @@ impl Desktop {
             width: prefs.width,
             paper,
             ink,
+            heading_ink: background::heading_ink(prefs),
             theme: prefs.theme,
             fullscreen: self.fullscreen,
             scrolling: self.scroll.is_some(),
@@ -865,22 +873,28 @@ impl Desktop {
             screen.highlights.clone_from(&page.highlights);
             screen.active_hit = page.active_hit;
             screen.body.clone_from(&page.body);
+            let percent = r.book.percent(r.position);
+            screen
+                .chapter_label
+                .clone_from(&r.book.chapters[chapter].title);
+            screen.progress_label = format!("进度: {percent:.2}%");
             screen.progress =
                 if page.at_end && self.visible_end().is_none_or(|end| end == text.len()) {
                     1.
                 } else {
-                    (r.book.percent(r.position) / 100.) as f32
+                    (percent / 100.) as f32
                 };
             screen.status = format!(
                 "{:.2}%   {}   第 {} / {} 章",
-                r.book.percent(r.position),
+                percent,
                 r.book.encoding,
                 chapter + 1,
                 r.book.chapters.len()
             );
             if !screen.query.is_empty() {
                 screen.status.push_str("   搜索 ");
-                screen.status.push_str(&r.search.position_label());
+                screen.search_label = r.search.position_label();
+                screen.status.push_str(&screen.search_label);
             }
             screen.status.push_str("  ");
             screen.status.push_str(&r.book.chapters[chapter].title);
@@ -892,7 +906,11 @@ impl Desktop {
         } else if !self.notice.is_empty() {
             screen.status.clone_from(&self.notice);
         }
+        if self.opening.busy() || self.searches.busy() || !self.notice.is_empty() {
+            screen.chapter_label.clone_from(&screen.status);
+        }
         if self.store.is_none() {
+            screen.chapter_label.push_str("   阅读记录只读");
             screen.status.push_str("   阅读记录只读");
         }
         screen

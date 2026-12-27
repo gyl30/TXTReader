@@ -91,7 +91,7 @@ impl Reader {
         {
             self.button(
                 state,
-                Bounds(10. + i as f32 * 77., top, 76., 32.),
+                Bounds(i as f32 * self.sidebar / 3., top, self.sidebar / 3., 30.),
                 name,
                 Control::Run(Tab(tab)),
                 state.tab == tab,
@@ -113,7 +113,7 @@ impl Reader {
                 Bounds(
                     10.,
                     top + 38. + (i - self.list_offset) as f32 * 32.,
-                    228.,
+                    self.sidebar - 20.,
                     30.,
                 ),
                 title,
@@ -179,7 +179,7 @@ impl Reader {
             top += 40.;
         }
         self.sidebar = if self.desktop.sidebar_visible() {
-            248.
+            prefs.sidebar_width.min(width * 0.5)
         } else {
             0.
         };
@@ -365,11 +365,8 @@ impl Reader {
             return state;
         }
         self.canvas.fill(area, state.paper);
-        let inset = if state.headings.first() == Some(&0) {
-            (state.font_size * 1.1).min(h * 0.15)
-        } else {
-            0.
-        };
+        let inset = (state.heading_space() - (state.line_height() - state.text_height()) / 2.)
+            .clamp(0., (h * 0.25).max(0.));
         let body = Bounds(
             area.0 + (area.2 - line_width) * 0.5,
             top + inset,
@@ -397,13 +394,23 @@ impl Reader {
             .fill(Bounds(0., bar.1, state.progress * width, 4.), p.accent);
         self.controls.push((bar, Control::Progress(bar)));
         self.canvas.label(
-            Bounds(12., height - 36., width - 134., 30.),
-            &state.status,
+            Bounds(12., height - 36., (width - 330.).max(1.), 30.),
+            &state.chapter_label,
+            p.text,
+        );
+        self.canvas.label(
+            Bounds(width - 200., height - 36., 72., 30.),
+            &state.search_label,
+            p.text,
+        );
+        self.canvas.label(
+            Bounds(width - 120., height - 36., 110., 30.),
+            &state.progress_label,
             p.text,
         );
         self.toolbar(
             &state,
-            width - 112.,
+            width - 318.,
             height - 36.,
             [("上页", Run(Page(-1))), ("下页", Run(Page(1)))],
         );

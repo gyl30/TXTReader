@@ -231,6 +231,9 @@ impl Viewport {
             let fraction = ((p.y - track.top() - half) / span).clamp(0., 1.);
             self.jump((fraction * len as f32) as usize);
         }
+        if !bar.hovered() && !bar.dragged() {
+            return;
+        }
         let fraction = if self.at_end {
             1.
         } else {
@@ -296,7 +299,12 @@ impl Viewport {
                     0.
                 };
                 starts.push(range.start);
-                job.append(&text[range], indent, format.clone());
+                let mut paragraph = format.clone();
+                if heading {
+                    paragraph.color =
+                        crate::appearance::rgb(txtreader_core::background::heading_ink(style));
+                }
+                job.append(&text[range], indent, paragraph);
             }
             let mut galley = ui.painter().layout_job(job);
             let rows = Arc::make_mut(&mut galley);
@@ -546,11 +554,24 @@ impl Block {
                     .count();
                 origin.x + row.pos.x + row.x_offset(CharIndex(col))
             };
-            let rect = Rect::from_min_max(
-                pos2(x(range.start), origin.y + row.min_y()),
-                pos2(x(range.end), origin.y + row.max_y()),
-            );
-            painter.rect_filled(rect, 2., color);
+            let glyphs = row.visuals.mesh_bounds;
+            let height = row
+                .glyphs
+                .iter()
+                .map(|glyph| glyph.font_height)
+                .fold(0., f32::max)
+                .max(glyphs.height())
+                .min(row.height());
+            let top = origin.y
+                + row.pos.y
+                + if glyphs.is_positive() {
+                    glyphs.center().y - height * 0.5
+                } else {
+                    0.
+                };
+            let rect =
+                Rect::from_min_max(pos2(x(range.start), top), pos2(x(range.end), top + height));
+            painter.rect_filled(rect, 0., color);
             if let Some(ink) = foreground {
                 painter
                     .with_clip_rect(rect)

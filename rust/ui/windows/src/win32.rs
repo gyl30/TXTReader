@@ -179,10 +179,14 @@ fn rich_text(hwnd: HWND, s: &Screen, replace: bool) {
     let mut spacing = PARAFORMAT2 {
         Base: PARAFORMAT {
             cbSize: size_of::<PARAFORMAT2>() as u32,
-            dwMask: PFM_LINESPACING | PFM_SPACEAFTER | PFM_STARTINDENT | PFM_OFFSET,
+            dwMask: PFM_LINESPACING
+                | PFM_SPACEAFTER
+                | PFM_SPACEBEFORE
+                | PFM_STARTINDENT
+                | PFM_OFFSET,
             ..Default::default()
         },
-        dySpaceAfter: (s.font_size * 0.75 * 15.) as i32,
+        dySpaceAfter: (s.paragraph_gap() * 15.) as i32,
         bLineSpacingRule: 4,
         dyLineSpacing: (s.line_height() * 15.) as i32,
         ..Default::default()
@@ -214,6 +218,11 @@ fn rich_text(hwnd: HWND, s: &Screen, replace: bool) {
             } else {
                 s.headings.binary_search(&offset).is_err()
             };
+            spacing.dySpaceBefore = if offset == 0 {
+                (s.heading_space() * 15.) as i32
+            } else {
+                0
+            };
             spacing.Base.dxStartIndent = if indent {
                 (s.font_size * 30.) as i32
             } else {
@@ -232,8 +241,24 @@ fn rich_text(hwnd: HWND, s: &Screen, replace: bool) {
                 None,
                 Some(LPARAM(&spacing as *const _ as isize)),
             );
+            let end = position + line.encode_utf16().count();
+            if s.heading_ink != s.ink && s.headings.binary_search(&offset).is_ok() {
+                fmt.Base.crTextColor = rgb(s.heading_ink);
+                SendMessageW(
+                    hwnd,
+                    EM_SETSEL,
+                    Some(WPARAM(position)),
+                    Some(LPARAM(end as isize)),
+                );
+                SendMessageW(
+                    hwnd,
+                    EM_SETCHARFORMAT,
+                    Some(WPARAM(SCF_SELECTION as usize)),
+                    Some(LPARAM(&fmt as *const _ as isize)),
+                );
+            }
             offset += line.len();
-            position += line.encode_utf16().count();
+            position = end;
         }
         fmt.Base.dwEffects = CFE_EFFECTS::default();
         // RichEdit uses UTF-16 offsets. Count each span only once.
@@ -475,7 +500,7 @@ impl Window {
             0
         };
         let left = if sidebar {
-            (rect.right / 4).clamp(180, 320)
+            (s.sidebar_width as i32).min(rect.right / 2)
         } else {
             0
         };
@@ -507,7 +532,7 @@ impl Window {
             rect.bottom - 36,
             220,
             28,
-            !full,
+            !full && s.loaded,
         );
         place(
             self.theme,
@@ -566,7 +591,10 @@ impl Window {
         if resize
             || changed_book
             || self.previous.as_ref().is_none_or(|p| {
-                p.width != s.width || p.fullscreen != s.fullscreen || p.sidebar != s.sidebar
+                p.width != s.width
+                    || p.fullscreen != s.fullscreen
+                    || p.sidebar != s.sidebar
+                    || p.sidebar_width != s.sidebar_width
             })
         {
             self.layout(&s)?;
@@ -621,8 +649,19 @@ impl Window {
         if previous.is_none_or(|p| p.title != s.title) {
             set_text(self.hwnd, &s.title);
         }
-        if previous.is_none_or(|p| p.status != s.status) {
-            set_text(self.status, &s.status);
+        if previous.is_none_or(|p| {
+            p.chapter_label != s.chapter_label
+                || p.search_label != s.search_label
+                || p.progress_label != s.progress_label
+        }) {
+            let labels = [&s.chapter_label, &s.search_label, &s.progress_label];
+            let status = labels
+                .into_iter()
+                .map(String::as_str)
+                .filter(|label| !label.is_empty())
+                .collect::<Vec<_>>()
+                .join("   ");
+            set_text(self.status, &status);
         }
         if self
             .previous
@@ -683,6 +722,7 @@ impl Window {
             && (replace
                 || previous.is_some_and(|p| {
                     p.ink != s.ink
+                        || p.heading_ink != s.heading_ink
                         || p.font_family != s.font_family
                         || p.line_spacing != s.line_spacing
                         || p.letter_spacing != s.letter_spacing

@@ -21,6 +21,14 @@ const DARK: [u32; 11] = [
     0x242034, 0x28281A,
 ];
 
+pub fn heading_ink(prefs: &Preferences) -> u32 {
+    if !prefs.dynamic && prefs.background() == 6 {
+        0x1C4BA0
+    } else {
+        colors(prefs, 0.).1
+    }
+}
+
 pub fn colors(prefs: &Preferences, elapsed: f64) -> (u32, u32) {
     let index = prefs.background();
     let (_, paper, ink) = PAPERS[index];

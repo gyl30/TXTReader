@@ -11,6 +11,7 @@ slint::slint! {
     import { Palette, LineEdit, ScrollView, Slider } from "std-widgets.slint";
 
     export struct Cursor { x:float, y:float }
+    export struct Paragraph { content:string, start:int, top:float, heading:bool, bytes:int }
     export struct Tint { x:float, y:float, width:float, height:float }
     export enum Command {
         open, recent, sidebar, prev, next, mark, auto, slower, faster, fullscreen, theme,
@@ -85,6 +86,12 @@ slint::slint! {
         icon:app-icon;
         in property <string> content;
         in property <string> status;
+        in property <string> search-label;
+        in property <string> progress-label;
+        in property <float> sidebar-width;
+        in property <float> heading-space;
+        in property <color> heading-ink;
+        in property <[Paragraph]> paragraphs;
         in property <[string]> items;
         in property <int> selected;
         in property <[string]> tools;
@@ -131,9 +138,6 @@ slint::slint! {
             body.set-selection-offsets(offset,offset);
             return caret;
         }
-        public function select-match(start:int, end:int) {
-            body.set-selection-offsets(start,end);
-        }
         callback command(Command);
         callback tool(int);
         callback select-row(int);
@@ -144,12 +148,19 @@ slint::slint! {
         callback pattern(string);
         callback choose-family(string);
         callback inspect-row(float) -> string;
+        callback offset-at(float,float)->int;
+        in-out property <int> anchor;
+        in-out property <int> head;
+        in property <int> text-length;
         callback copy-text(int, int) -> string;
         callback mark-row();
         property <string> row-label;
         property <length> menu-x;
         property <length> menu-y;
         public function dismiss-menu() {context.close();}
+        // Size controls after layout so their constraints do not feed back into window sizing.
+        property <length> available-width: 1120px;
+        changed width => { self.available-width = self.width; }
         preferred-width: 1120px;
         preferred-height: 760px;
         title: title-text;
@@ -202,6 +213,19 @@ slint::slint! {
         Timer {running:root.ticking;interval:root.scrolling ? 24ms : 100ms;triggered=>{root.command(Command.tick);}}
         keys:=FocusScope {
             key-pressed(e)=>{
+                if root.loaded && e.modifiers.control && (e.text=="c" || e.text==Key.Insert) {
+                    if root.anchor!=root.head {
+                        clipboard.text=root.copy-text(root.anchor,root.head);
+                        clipboard.select-all();
+                        clipboard.copy();
+                    }
+                    return accept;
+                }
+                if root.loaded && e.modifiers.control && e.text=="a" {
+                    root.anchor=0;
+                    root.head=root.text-length;
+                    return accept;
+                }
                 if e.text==Key.Tab || e.text==Key.Backtab {return reject;}
                 if e.text==Key.Escape && !root.clear-pending && (root.searching || root.editing-rule) {root.hide-query();return accept;}
                 if e.text=="/" {root.focus-query(false);return accept;}
@@ -285,7 +309,7 @@ slint::slint! {
                     spacing:6px;
                     if !root.loaded:Rectangle{horizontal-stretch:1;}
                     if !root.loaded || root.sidebar:VerticalLayout{
-                        width:root.loaded ? 260px : 440px;
+                        width:root.loaded ? min(root.sidebar-width * 1px, root.available-width / 2) : 440px;
                         spacing:root.loaded ? 5px : 12px;
                         if !root.loaded:Rectangle{vertical-stretch:1;}
                         if !root.loaded:VerticalLayout {
@@ -339,18 +363,6 @@ slint::slint! {
                         property <length> measure: self.width - min(80px, root.size * 1.6px);
                         changed measure=>{root.resize-body(self.measure/1px,self.height/1px);}
                         changed height=>{root.resize-body(self.measure/1px,self.height/1px);}
-                        TouchArea{
-                            enabled:root.loaded;
-                            scroll-event(e)=>{root.command(e.delta-y<0?Command.down:Command.up);accept}
-                            pointer-event(e)=>{
-                                if e.button==PointerEventButton.right && e.kind==PointerEventKind.down {
-                                    root.menu-x=self.mouse-x;
-                                    root.menu-y=self.mouse-y;
-                                    root.row-label=root.inspect-row((self.mouse-y - body.y)/1px);
-                                    context.show();
-                                }
-                            }
-                        }
                         context:=PopupWindow {
                             x:root.menu-x;
                             y:root.menu-y;
@@ -373,44 +385,81 @@ slint::slint! {
                         }
                         clipboard:=TextInput{visible:false;single-line:false;read-only:true;}
                         body:=TextInput{
-                            visible:root.loaded;
-                            key-pressed(e)=>{
-                                if e.modifiers.control && (e.text=="c" || e.text==Key.Insert) {
-                                    clipboard.text=root.copy-text(self.anchor-position-byte-offset,self.cursor-position-byte-offset);
-                                    clipboard.select-all();
-                                    clipboard.copy();
-                                    return accept;
-                                }
-                                return reject;
-                            }
+                            visible:false;
                             cursor-position-changed(pos)=>{root.caret={x:pos.x / 1px,y:pos.y / 1px};}
                             single-line:false;
-                            selection-background-color:root.match-bg;
-                            selection-foreground-color:root.match-fg;
                             width:min(page.measure,root.measure * 1px);
                             x:(page.width - self.width)/2;
-                            y:14px - root.scroll-y * 1px;
-                            height:page.height - 28px + root.scroll-y * 1px;
+                            y:(root.heading-space - root.scroll-y) * 1px;
+                            height:max(1px, page.height - root.heading-space * 1px);
                             read-only:true;
                             text:root.content;
-                            color:root.ink;
                             font-size:root.size * 1px;
                             font-family:root.family;
-                            line-height-factor:root.spacing * 0.84;
+                            line-height-factor:root.spacing * 0.86;
                             letter-spacing:root.letter-spacing * 1px;
                             wrap:word-wrap;
                             vertical-alignment:top;
                         }
+                        for block in root.paragraphs:TextInput{
+                            property <int> a: clamp(root.anchor - block.start,0,block.bytes);
+                            property <int> b: clamp(root.head - block.start,0,block.bytes);
+                            init=>{self.set-selection-offsets(self.a,self.b);}
+                            changed a=>{self.set-selection-offsets(self.a,self.b);}
+                            changed b=>{self.set-selection-offsets(self.a,self.b);}
+                            changed text=>{self.set-selection-offsets(self.a,self.b);}
+                            single-line:false;
+                            read-only:true;
+                            selection-background-color:root.match-bg;
+                            selection-foreground-color:root.match-fg;
+                            width:body.width;
+                            x:body.x;
+                            y:body.y + block.top * 1px;
+                            height:self.preferred-height;
+                            text:block.content;
+                            color:block.heading ? root.heading-ink : root.ink;
+                            font-size:body.font-size;
+                            font-family:body.font-family;
+                            line-height-factor:body.line-height-factor;
+                            letter-spacing:body.letter-spacing;
+                            wrap:word-wrap;
+                            vertical-alignment:top;
+                        }
+                        TouchArea{
+                            enabled:root.loaded;
+                            mouse-cursor:text;
+                            function offset()->int {
+                                return root.offset-at((self.mouse-x - body.x)/1px,(self.mouse-y - body.y)/1px);
+                            }
+                            moved=>{root.head=self.offset();}
+                            scroll-event(e)=>{root.command(e.delta-y<0?Command.down:Command.up);accept}
+                            pointer-event(e)=>{
+                                if e.button==PointerEventButton.left && e.kind==PointerEventKind.down {
+                                    keys.focus();
+                                    root.anchor=self.offset();
+                                    root.head=root.anchor;
+                                }
+                                if e.button==PointerEventButton.right && e.kind==PointerEventKind.down {
+                                    root.menu-x=self.mouse-x;
+                                    root.menu-y=self.mouse-y;
+                                    root.row-label=root.inspect-row((self.mouse-y - body.y)/1px);
+                                    context.show();
+                                }
+                            }
+                        }
                     }
                 }
-                if root.chrome && root.loaded:HorizontalLayout{
-                    Button{text:"上页";clicked=>{root.command(Command.page-up);keys.focus();}}
+                if root.chrome:HorizontalLayout{
+                    spacing:6px;
+                    Text{text:root.status;color:Skin.text;overflow:elide;horizontal-stretch:1;}
+                    if root.loaded:Button{text:"上页";clicked=>{root.command(Command.page-up);keys.focus();}}
                     if root.scrolling:Button{text:"减速";clicked=>{root.command(Command.slower);keys.focus();}}
                     if root.scrolling:Button{text:"加速";clicked=>{root.command(Command.faster);keys.focus();}}
-                    Slider{maximum:1;value:root.progress;changed(value)=>{root.jump(value);}}
-                    Button{text:"下页";clicked=>{root.command(Command.page-down);keys.focus();}}
+                    if root.loaded:Slider{maximum:1;width:min(180px, root.available-width / 4);value:root.progress;changed(value)=>{root.jump(value);}}
+                    if root.loaded:Button{text:"下页";clicked=>{root.command(Command.page-down);keys.focus();}}
+                    Text{text:root.search-label;color:Skin.text;}
+                    Text{text:root.progress-label;color:Skin.text;}
                 }
-                if root.chrome:Text{text:root.status;color:Skin.text;overflow:elide;}
             }
         }
     }
@@ -459,6 +508,7 @@ struct Revisions {
     book: Cell<Option<u64>>,
     body: Cell<Option<u64>>,
     items: Cell<Option<u64>>,
+    layout: RefCell<TextMap>,
 }
 
 // TextInput exposes one selection. Use its own shaped cursor coordinates for
@@ -468,6 +518,7 @@ fn tint_matches(
     highlights: &[std::ops::Range<usize>],
     active: Option<usize>,
     line: f32,
+    caret: impl Fn(usize) -> Cursor,
 ) {
     let mut tints = Vec::new();
     let mut ranges = highlights
@@ -479,8 +530,8 @@ fn tint_matches(
         while let Some(next) = ranges.next_if(|r| r.start == end) {
             end = next.end;
         }
-        let start = ui.invoke_cursor_at(hit.start as i32);
-        let stop = ui.invoke_cursor_at(end as i32);
+        let start = caret(hit.start);
+        let stop = caret(end);
         if start.y == stop.y {
             tints.push(Tint {
                 x: start.x.min(stop.x),
@@ -540,6 +591,9 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     ui.set_family(s.font_family.as_str().into());
     ui.set_size(s.font_size);
     ui.set_spacing(s.line_height() / s.font_size);
+    ui.set_sidebar_width(s.sidebar_width);
+    ui.set_heading_space(s.heading_space());
+    ui.set_heading_ink(Color::from_argb_encoded(0xff000000 | s.heading_ink));
     ui.set_scroll_y(s.scroll_y);
     ui.set_letter_spacing(s.letter_spacing);
     ui.set_measure(s.width);
@@ -554,11 +608,12 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
             .collect();
         let active = s.active_hit.map(|i| tracked.display(i..i).start);
         ui.set_content(tracked.text.as_str().into());
+        let layout = TextMap::new(&tracked.text, s.paragraph_gap());
+        let caret = |at| layout.cursor(ui, at);
         if s.loaded && !s.body.is_empty() && ui.get_text_height() > 0. {
             let limit = (ui.get_text_height() - s.line_height()).max(0.);
-            let offsets: Vec<_> = tracked.text.char_indices().map(|(i, _)| i).collect();
-            let first_hidden =
-                offsets.partition_point(|&i| ui.invoke_cursor_at(i as i32).y <= limit);
+            let offsets = &layout.offsets;
+            let first_hidden = offsets.partition_point(|&i| caret(i).y <= limit);
             let end = offsets
                 .get(first_hidden)
                 .copied()
@@ -566,16 +621,39 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
             s.report_visible(tracked.source(end..end).start);
         }
         if !s.highlights.is_empty() || ui.get_tints().row_count() > 0 {
-            tint_matches(ui, &highlights, active, s.line_height());
+            tint_matches(ui, &highlights, active, s.line_height(), caret);
         }
         let hit = highlights
             .iter()
             .find(|r| Some(r.start) == active)
             .cloned()
             .unwrap_or_default();
-        ui.invoke_select_match(hit.start as i32, hit.end as i32);
+        ui.set_anchor(hit.start as i32);
+        ui.set_head(hit.end as i32);
+        ui.set_text_length(tracked.text.len() as i32);
+        let mut paragraphs = Vec::new();
+        if s.loaded {
+            for (&start, content) in layout.starts.iter().zip(tracked.text.split('\n')) {
+                let top = caret(start).y;
+                if top > ui.get_text_height() + s.line_height() {
+                    break;
+                }
+                let offset = tracked.source(start..start).start;
+                paragraphs.push(Paragraph {
+                    content: content.into(),
+                    top,
+                    start: start as i32,
+                    heading: s.headings.binary_search(&offset).is_ok(),
+                    bytes: content.len() as i32,
+                });
+            }
+        }
+        revisions.layout.replace(layout);
+        ui.set_paragraphs(Rc::new(VecModel::from(paragraphs)).into());
     }
-    ui.set_status(s.status.into());
+    ui.set_status(s.chapter_label.into());
+    ui.set_search_label(s.search_label.into());
+    ui.set_progress_label(s.progress_label.into());
     if revisions.items.replace(Some(s.items_revision)) != Some(s.items_revision) {
         ui.set_items(strings(s.items.iter().map(|v| v.as_str().into())));
     }
@@ -628,36 +706,77 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     }
 }
 
-// Slint exposes the shaped caret position for UTF-8 byte offsets. Search
-// monotonically increasing row coordinates, including soft wraps.
-fn clicked_line(
-    ui: &Reader,
-    s: &Screen,
-    tracked: &TrackedText,
-    y: f32,
-) -> Option<std::ops::Range<usize>> {
-    if !(s.loaded && y >= 0. && y.is_finite()) {
-        return None;
+#[derive(Default)]
+struct TextMap {
+    starts: Vec<usize>,
+    offsets: Vec<usize>,
+    gap: f32,
+}
+
+impl TextMap {
+    fn new(text: &str, gap: f32) -> Self {
+        Self {
+            starts: std::iter::once(0)
+                .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+                .collect(),
+            offsets: text
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain([text.len()])
+                .collect(),
+            gap,
+        }
     }
-    let offsets: Vec<_> = tracked
-        .text
-        .char_indices()
-        .map(|(i, _)| i)
-        .chain([tracked.text.len()])
-        .collect();
-    let upper = offsets.partition_point(|&i| ui.invoke_cursor_at(i as i32).y <= y);
-    let last = *offsets.get(upper.checked_sub(1)?)?;
-    let top = ui.invoke_cursor_at(last as i32).y;
-    if y >= top + s.line_height() {
-        return None;
+
+    fn cursor(&self, ui: &Reader, at: usize) -> Cursor {
+        let mut cursor = ui.invoke_cursor_at(at as i32);
+        let paragraph = self
+            .starts
+            .partition_point(|&start| start <= at)
+            .saturating_sub(1);
+        cursor.y += paragraph as f32 * self.gap;
+        cursor
     }
-    let first = offsets.partition_point(|&i| ui.invoke_cursor_at(i as i32).y < top);
-    let start = *offsets.get(first)?;
-    let end = offsets.get(upper).copied().unwrap_or(tracked.text.len());
-    let line = tracked.source(start..end);
-    let text = s.body.get(line.clone())?.trim_end_matches(['\r', '\n']);
-    (line.start < s.body.len() && !text.contains('\n'))
-        .then_some(line.start..line.start + text.len())
+
+    fn row(&self, ui: &Reader, y: f32) -> &[usize] {
+        let top = |i| self.cursor(ui, i).y;
+        let upper = self.offsets.partition_point(|&i| top(i) <= y);
+        if upper == 0 {
+            return &[];
+        }
+        let start = top(self.offsets[upper - 1]);
+        let first = self.offsets[..upper].partition_point(|&i| top(i) < start);
+        &self.offsets[first..upper]
+    }
+
+    fn offset_at(&self, ui: &Reader, x: f32, y: f32) -> usize {
+        let row = self.row(ui, y);
+        let pos = |i| self.cursor(ui, i).x;
+        let right = row.partition_point(|&i| pos(i) < x);
+        match (
+            right.checked_sub(1).and_then(|i| row.get(i)),
+            row.get(right),
+        ) {
+            (Some(&a), Some(&b)) if x < (pos(a) + pos(b)) * 0.5 => a,
+            (_, Some(&b)) => b,
+            (Some(&a), None) => a,
+            _ => 0,
+        }
+    }
+
+    fn clicked_line(&self, ui: &Reader, s: &Screen, y: f32) -> Option<std::ops::Range<usize>> {
+        let row = self.row(ui, y);
+        let start = *row.first()?;
+        if y >= self.cursor(ui, start).y + s.line_height() {
+            return None;
+        }
+        let last = *row.last()?;
+        let tracked = TrackedText::for_page(s, 0.);
+        let end = tracked.text.ceil_char_boundary(last.saturating_add(1));
+        let line = tracked.source(start..end);
+        let text = s.body.get(line.clone())?.trim_end_matches(['\r', '\n']);
+        (!text.is_empty() && !text.contains('\n')).then_some(line.start..line.start + text.len())
+    }
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -737,19 +856,15 @@ fn main() -> Result<(), slint::PlatformError> {
         let range = tracked.source(a.min(b).max(0) as usize..a.max(b).max(0) as usize);
         s.body.get(range).unwrap_or_default().into()
     });
+    let cache = revisions.clone();
+    let reader = ui.as_weak();
+    ui.on_offset_at(move |x, y| cache.layout.borrow().offset_at(&reader.unwrap(), x, y) as i32);
+    let cache = revisions.clone();
     let model = state.clone();
     ui.on_inspect_row(move |y| {
         let ui = weak.unwrap();
         let screen = model.borrow().screen();
-        let tracked = TrackedText::for_page(&screen, 0.);
-        let line = clicked_line(&ui, &screen, &tracked, y);
-        let hit = screen
-            .highlights
-            .iter()
-            .find(|r| Some(r.start) == screen.active_hit)
-            .map(|r| tracked.display(r.clone()))
-            .unwrap_or_default();
-        ui.invoke_select_match(hit.start as i32, hit.end as i32);
+        let line = cache.layout.borrow().clicked_line(&ui, &screen, y);
         let Some(line) = line else {
             selected.take();
             return SharedString::default();

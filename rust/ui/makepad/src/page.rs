@@ -47,6 +47,14 @@ pub struct ReadingText {
     #[rust]
     ink: u32,
     #[rust]
+    heading_ink: u32,
+    #[rust]
+    headings: Vec<usize>,
+    #[rust]
+    heading_space: f32,
+    #[rust]
+    paragraph_gap: f32,
+    #[rust]
     foreground: u32,
     #[rust]
     background: u32,
@@ -82,6 +90,7 @@ impl ReadingText {
             self.text.clone_from(&page.body);
             self.letter_spacing = page.letter_spacing;
             self.tracked = TrackedText::for_screen(page);
+            self.headings.clone_from(&page.headings);
             self.selection = Selection::default();
             self.layout = None;
         }
@@ -89,6 +98,8 @@ impl ReadingText {
             || self.font_family != page.font_family
             || self.line_height != line_height
             || self.ink != page.ink
+            || self.heading_ink != page.heading_ink
+            || self.heading_space != page.heading_space()
             || self.foreground != page.match_fg
             || self.active != page.active_hit
             || self.hits != page.highlights
@@ -98,6 +109,9 @@ impl ReadingText {
             self.hits.clone_from(&page.highlights);
             self.active = page.active_hit;
             self.ink = page.ink;
+            self.heading_ink = page.heading_ink;
+            self.heading_space = page.heading_space();
+            self.paragraph_gap = page.paragraph_gap();
             self.foreground = page.match_fg;
             style.font_size = size;
             self.line_height = line_height;
@@ -154,26 +168,42 @@ impl ReadingText {
             width,
         );
         let placed = Rc::make_mut(&mut layout);
-        let mut top = 0.;
+        let mut top = self.heading_space;
         for row in &mut placed.rows {
             row.origin_in_lpxs.y =
                 top + (self.line_height + row.ascender_in_lpxs + row.descender_in_lpxs) * 0.5;
             top += self.line_height;
             if row.newline {
-                top += self.draw_text.text_style.font_size;
+                top += self.paragraph_gap;
             }
         }
         placed.size_in_lpxs.height = top;
-        if let Some(hit) = self.hits.iter().find(|r| Some(r.start) == self.active) {
-            let hit = self.tracked.display(hit.clone());
+        let hit = self
+            .hits
+            .iter()
+            .find(|r| Some(r.start) == self.active)
+            .map(|hit| self.tracked.display(hit.clone()));
+        if hit.is_some() || self.ink != self.heading_ink {
+            let mut heading = false;
             for row in &mut placed.rows {
+                let at = row.text.start_in_parent();
+                if at == 0 || self.tracked.text.as_bytes()[at - 1] == b'\n' {
+                    heading = self
+                        .headings
+                        .binary_search(&self.tracked.source(at..at).start)
+                        .is_ok();
+                }
                 for glyph in &mut row.glyphs {
                     let byte = row.text.start_in_parent() + glyph.cluster;
-                    glyph.color = Some(glyph_color(if hit.contains(&byte) {
-                        self.foreground
-                    } else {
-                        self.ink
-                    }));
+                    glyph.color = Some(glyph_color(
+                        if hit.as_ref().is_some_and(|h| h.contains(&byte)) {
+                            self.foreground
+                        } else if heading {
+                            self.heading_ink
+                        } else {
+                            self.ink
+                        },
+                    ));
                 }
             }
         }

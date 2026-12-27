@@ -45,12 +45,9 @@ fn Page(
     let mut paragraphs = Vec::new();
     let mut hits = highlights.iter().peekable();
     for paragraph in body.split_inclusive('\n') {
-        let at_start = if offset == 0 {
-            indent
-        } else {
-            headings.binary_search(&offset).is_err()
-        };
-        let class = if at_start && !paragraph.starts_with(char::is_whitespace) {
+        let class = if headings.binary_search(&offset).is_ok() {
+            "heading"
+        } else if (offset > 0 || indent) && !paragraph.starts_with(char::is_whitespace) {
             "indent"
         } else {
             ""
@@ -124,8 +121,16 @@ fn focus_paper() {
 
 fn reader() -> Element {
     let mut doc = use_signal(Desktop::new);
-    use_effect(|| {
-        let _ = document::eval(include_str!("../../tauri/web/sidebar.js"));
+    use_effect(move || {
+        let mut sidebar = document::eval(concat!(
+            include_str!("../../tauri/web/sidebar.js"),
+            "\nwatchSidebarWidth(width => dioxus.send(width)); await dioxus.recv();"
+        ));
+        spawn(async move {
+            while let Ok(width) = sidebar.recv::<f32>().await {
+                doc.write().dispatch(Action::SidebarWidth(width));
+            }
+        });
     });
     use_effect(move || {
         let mut menu = document::eval(concat!(
@@ -258,15 +263,18 @@ fn reader() -> Element {
         }
         e.prevent_default();
     };
-    let chapter = s.headings.first() == Some(&0);
     let style = format!(
         "color:#{:06x};background:#{:06x};font-size:{}px;line-height:{};letter-spacing:{}px;\
+        --heading_ink:#{:06x};--heading-space:{}px;--paragraph-gap:{}px;\
         --match_bg:#{:06x};--match_fg:#{:06x};--match_tint:#{:06x};--scroll-y:{}px",
         s.ink,
         s.paper,
         s.font_size,
         s.line_height() / s.font_size,
         s.letter_spacing,
+        s.heading_ink,
+        s.heading_space(),
+        s.paragraph_gap(),
         s.match_bg,
         s.match_fg,
         s.match_tint,
@@ -343,7 +351,7 @@ fn reader() -> Element {
             if !fullscreen && editing().is_none() && panel()==Panel::Settings {
                 nav {id:"settings",aria_label:"排版和阅读设置",
                     button {class:"theme",title:"切换界面主题",onclick:move |_|send(Action::Theme),"主题 · {theme_name}"}
-                    for pair in APPEARANCE[..8].chunks_exact(2) {
+                    for pair in APPEARANCE[..8].as_chunks::<2>().0 {
                         div {class:"group",
                             for cmd in pair {
                                 button {onclick:{let action=cmd.action.clone();move |_|send(action.clone())},"{cmd.label}"}
@@ -374,7 +382,7 @@ fn reader() -> Element {
                     button {onclick:move |_|{editing.set(None);focus_paper();},"取消"}
                 }
             }
-            main {
+            main { style:"--sidebar-width:{s.sidebar_width}px",
                 if s.sidebar {
                     aside {
                         section {
@@ -413,21 +421,23 @@ fn reader() -> Element {
                         let dy=e.delta().strip_units().y;
                         if dy!=0. {send(Action::Lines(if dy>0.{3}else{-3}));}
                     },
-                    div {id:"body", max_width:"{s.width}px", class:if chapter {"chapter"} else {""},
+                    div {id:"body", max_width:"{s.width}px",
                         "data-revision":if loaded {s.body_revision.to_string()}else{String::new()},
                         "data-bookmarks":format!("{:?}",s.bookmarks),
                         font_family:if s.font_family.is_empty() {"inherit".to_string()}else{format!("{:?}", s.font_family)},
                         Page {body:s.body,highlights:s.highlights,active:s.active_hit,headings:s.headings,indent:s.indent}}
                 }
             }
-            if !fullscreen {
+            if !fullscreen && (loaded || !s.status.is_empty()) {
                 footer {
-                    span {"{s.status}"}
+                    span { title:"{s.status}", "{s.chapter_label}"}
                     if loaded {
                     button {onclick:move |_|send(Action::Page(-1)),"上页"}
                     input {r#type:"range",aria_label:"阅读进度",onkeydown:move |e|if matches!(e.key(),Key::ArrowRight|Key::ArrowLeft|Key::ArrowUp|Key::ArrowDown|Key::Home|Key::End|Key::PageUp|Key::PageDown){e.stop_propagation()},min:"0",max:"10000",value:"{progress}",
                         oninput:move |e|if let Ok(value)=e.value().parse::<f32>(){send(Action::Jump(value/10000.));}}
                     button {onclick:move |_|send(Action::Page(1)),"下页"}
+                    output {"{s.search_label}"}
+                    output {"{s.progress_label}"}
                     }
                 }
             }

@@ -199,6 +199,42 @@ fn failed_open_and_clearing_recent_keep_progress_and_marks() {
 }
 
 #[test]
+fn paper_controls_heading_color_even_when_the_window_theme_differs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    for _ in 0..6 {
+        d.dispatch(Background);
+    }
+    let s = d.screen();
+    assert_eq!(s.theme, crate::theme::Theme::Light);
+    assert_eq!(
+        (s.paper, s.ink, s.heading_ink),
+        (0xFAF8EF, 0x222222, 0x1C4BA0)
+    );
+    assert_eq!(&s.body[s.heading_ranges().next().unwrap()], "第1章 山海");
+    assert!(s.heading_space() > 0.);
+    d.dispatch(Dynamic);
+    let dynamic = d.screen();
+    assert_eq!(dynamic.heading_ink, dynamic.ink);
+    d.dispatch(Dynamic);
+    assert_eq!(d.screen().heading_ink, s.heading_ink);
+}
+
+#[test]
+fn sidebar_width_survives_restart_and_invalid_measurements() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(SidebarWidth(348.));
+    d.dispatch(SidebarWidth(f32::NAN));
+    d.dispatch(ToggleSidebar);
+    drop(d);
+    let mut d = session(dir.path());
+    d.dispatch(ToggleSidebar);
+    assert_eq!(d.screen().sidebar_width, 348.);
+}
+
+#[test]
 fn palettes_layout_and_chrome_are_independent() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());

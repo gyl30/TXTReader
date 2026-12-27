@@ -69,6 +69,7 @@ function render(screen) {
     $('[data-op="Background"]').disabled = screen.dynamic;
     $('[data-op="Dynamic"]').classList.toggle("active", screen.dynamic);
     $("aside").hidden = !screen.sidebar;
+    if (screen.sidebar_width !== old?.sidebar_width) $("main").style.setProperty("--sidebar-width", screen.sidebar_width + "px");
     $('[data-op="Dynamic"]').setAttribute("aria-pressed", screen.dynamic);
     $('[data-op="Sidebar"]').setAttribute("aria-pressed", screen.sidebar);
     if (screen.scroll_y !== old?.scroll_y) article.style.setProperty("--scroll-y", screen.scroll_y + "px");
@@ -78,9 +79,15 @@ function render(screen) {
         for (const button of document.querySelectorAll('[data-op="Speed"]')) button.hidden = !screen.scrolling;
     }
     $("#prev").disabled = $("#next").disabled = !screen.has_matches;
-    if (screen.status !== old?.status) $("#status").textContent = screen.status;
+    if (screen.status !== old?.status) {
+        $("#status").textContent = screen.chapter_label;
+        $("#status").title = screen.status;
+        $("#search-status").textContent = screen.search_label;
+        $("#progress-status").textContent = screen.progress_label;
+    }
+    $("footer").hidden = !screen.loaded && !screen.status;
     $("#progress").value = Math.round(screen.progress * 10000);
-    for (const prop of ["paper", "ink", "match_bg", "match_fg", "match_tint"]) {
+    for (const prop of ["paper", "ink", "heading_ink", "match_bg", "match_fg", "match_tint"]) {
         if (screen[prop] !== old?.[prop]) article.style.setProperty("--" + prop, "#" + screen[prop].toString(16).padStart(6, "0"));
     }
     if (screen.body_revision !== old?.body_revision || screen.loaded !== old?.loaded) body.dataset.revision = screen.loaded ? screen.body_revision : "";
@@ -92,7 +99,8 @@ function render(screen) {
     body.style.fontSize = screen.font_size + "px";
     body.style.lineHeight = screen.line_height + "px";
     article.style.fontSize = screen.font_size + "px";
-    body.classList.toggle("chapter", screen.headings[0] === 0);
+    body.style.setProperty("--heading-space", screen.heading_space + "px");
+    body.style.setProperty("--paragraph-gap", screen.paragraph_gap + "px");
     body.style.letterSpacing = screen.letter_spacing + "px";
     body.style.maxWidth = screen.width + "px";
     if (screen.body_revision !== old?.body_revision) {
@@ -105,7 +113,8 @@ function render(screen) {
             const newline = bytes.indexOf(10, pos);
             const stop = newline < 0 ? bytes.length : newline + 1;
             const paragraph = document.createElement("span");
-            if ((pos ? !headings.has(pos) : screen.indent) && !/^\s/.test(decoder.decode(bytes.subarray(pos, stop)))) {
+            if (headings.has(pos)) paragraph.className = "heading";
+            else if ((pos || screen.indent) && !/^\s/.test(decoder.decode(bytes.subarray(pos, stop)))) {
                 paragraph.className = "indent";
             }
             while (pos < stop) {
@@ -259,4 +268,5 @@ new ResizeObserver(([entry]) => {
     const {width, height} = entry.contentRect;
     if (width && height) update("Resize", [width, height]);
 }).observe(article);
+watchSidebarWidth(width => update("SidebarWidth", width));
 window.refresh();

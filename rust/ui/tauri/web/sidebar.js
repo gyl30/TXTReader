@@ -29,3 +29,14 @@ document.addEventListener("keydown", event => {
         event.stopPropagation();
     }
 }, true);
+
+function watchSidebarWidth(save) {
+    document.addEventListener("mousedown", event => {
+        const side = event.target.closest("aside");
+        if (!side || event.button !== 0) return;
+        const before = side.style.width;
+        document.addEventListener("mouseup", () => {
+            if (side.isConnected && side.offsetWidth && before !== side.style.width) save(side.offsetWidth);
+        }, { once: true });
+    });
+}

@@ -73,7 +73,7 @@ header, nav, #searchbar, footer { flex-shrink: 0; }
 main { display: flex; flex: 1; min-height: 0; }
 aside {
     display: flex; flex-direction: column; resize: horizontal; overflow: auto;
-    background: var(--sidebar); width: 248px; min-width: 200px; max-width: 50%;
+    background: var(--sidebar); width: var(--sidebar-width); box-sizing: border-box; min-width: 200px; max-width: min(600px, 50%);
     border-right: 1px solid var(--border);
 }
 section:first-child button { flex: 1; }
@@ -92,15 +92,16 @@ section:last-child { justify-content: center; border-top: 1px solid var(--border
     margin-bottom: 2px; border: none;
 }
 article {
-    padding: 0 min(.75em, 5vw); flex: 1; min-width: 0; overflow: hidden; outline: none;
+    padding: 0 min(48px, 7vw); flex: 1; min-width: 0; overflow: hidden; outline: none;
     background: var(--paper); color: var(--ink);
 }
 article > div { white-space: pre-wrap; overflow-wrap: anywhere; margin: auto; }
 #body > span { display: block; }
-#body > span + span { padding-top: .75em; }
-#body.chapter { padding-top: min(1.1em, 10vh); }
+#body > span + span { padding-top: var(--paragraph-gap); }
+#body { padding-top: clamp(0px, calc(var(--heading-space) - (1lh - 1.46em) / 2), 15vh); }
+#body > .heading { color: var(--heading_ink); }
 #body > .indent { text-indent: min(2em, 35%); }
-.welcome { display: flex; flex-direction: column; align-items: flex-start; width: min(420px, 90%); margin: auto; gap: 12px; }
+.welcome { display: flex; flex-direction: column; align-items: flex-start; width: min(440px, 90%); margin: auto; gap: 12px; }
 .welcome h1 { font-size: 30px; margin: 0; }
 .welcome button { padding: 6px 16px; }
 article.scrolling > #body {
@@ -108,10 +109,11 @@ article.scrolling > #body {
     clip-path: inset(var(--scroll-y, 0px) 0 0);
 }
 mark { background: var(--match_tint); color: inherit; }
-mark.current { background: var(--match_bg); color: var(--match_fg); text-decoration: underline; }
-footer { border-top: 1px solid var(--border); }
+mark.current { background: var(--match_bg); color: var(--match_fg); }
+footer { border-top: 1px solid var(--border); color: var(--muted); padding: 0 10px; }
+footer output:not(:empty) { padding-left: 10px; margin-left: 6px; border-left: 1px solid var(--border); }
 footer span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-footer input { width: 20%; }
+footer input { width: 18%; min-width: 60px; }
 dialog { color: var(--text); background: var(--window); border: 1px solid var(--border); padding: 22px; border-radius: 8px; }
 #regex { display: block; min-width: 350px; margin: 12px 0; }
 

@@ -327,7 +327,8 @@ impl Model {
                 }),
         ))
         .style(move |st| {
-            st.width(232)
+            st.width(s.with(|s| s.sidebar_width))
+                .max_width(50.pct())
                 .background(color(s.with(|a| a.theme.palette().sidebar)))
                 .height_full()
                 .gap(7)
@@ -362,33 +363,48 @@ fn color(rgb: u32) -> Color {
 
 type Rows = RwSignal<Vec<(Range<f32>, Range<usize>)>>;
 
+struct Paragraph {
+    layout: TextLayout,
+    start: usize,
+    top: f32,
+}
+
 fn highlight(
-    layout: &TextLayout,
+    paragraphs: &[Paragraph],
+    text_height: f32,
     range: Range<usize>,
     color: floem::peniko::Color,
 ) -> impl View + use<> {
     let mut fills = Vec::new();
-    for run in layout.layout_runs() {
-        let line = &layout.lines_range()[run.line_i];
-        if line.start >= range.end {
+    for Paragraph { layout, start, top } in paragraphs {
+        if *start >= range.end {
             break;
         }
-        if line.end <= range.start {
-            continue;
-        }
-        let cursor = |i: usize| Cursor::new(run.line_i, i.clamp(line.start, line.end) - line.start);
-        if let Some((x, w)) = run.highlight(cursor(range.start), cursor(range.end))
-            && w > 0.
-        {
-            let (y, h) = (run.line_top, run.line_height);
-            fills.push(empty().style(move |st| {
-                st.absolute()
-                    .inset_left(x)
-                    .inset_top(y)
-                    .width(w)
-                    .height(h)
-                    .background(color)
-            }));
+        for run in layout.layout_runs() {
+            let line = &layout.lines_range()[run.line_i];
+            let line = start + line.start..start + line.end;
+            if line.start >= range.end {
+                break;
+            }
+            if line.end <= range.start {
+                continue;
+            }
+            let cursor =
+                |i: usize| Cursor::new(run.line_i, i.clamp(line.start, line.end) - line.start);
+            if let Some((x, w)) = run.highlight(cursor(range.start), cursor(range.end))
+                && w > 0.
+            {
+                let h = text_height.min(run.line_height);
+                let y = top + run.line_top + (run.line_height - h) * 0.5;
+                fills.push(empty().style(move |st| {
+                    st.absolute()
+                        .inset_left(x)
+                        .inset_top(y)
+                        .width(w)
+                        .height(h)
+                        .background(color)
+                }));
+            }
         }
     }
     stack_from_iter(fills).style(|st| st.absolute().size_full())
@@ -408,32 +424,50 @@ fn reading_text(
         .font_size(s.font_size)
         .line_height(LineHeightValue::Px(s.line_height()))
         .color(color(s.ink));
-    let mut spans = AttrsList::new(normal);
-    if let Some(hit) = s
+    let active = s
         .highlights
         .iter()
         .find(|hit| Some(hit.start) == s.active_hit)
-    {
-        spans.add_span(
-            tracked.display(hit.clone()),
-            normal.color(color(s.match_fg)),
-        );
-    }
-    let mut layout = TextLayout::new();
-    layout.set_text(&tracked.text, spans);
-    layout.set_size(width, f32::MAX);
-    let lines: Vec<_> = layout
-        .layout_runs()
-        .map(|run| {
-            let start = layout.lines_range()[run.line_i].start;
+        .map(|hit| tracked.display(hit.clone()));
+    let mut lines = Vec::new();
+    let mut paragraphs = Vec::new();
+    let mut top = s.heading_space();
+    let mut start = 0;
+    for content in tracked.text.split('\n') {
+        let offset = tracked.source(start..start).start;
+        let ink = if s.headings.binary_search(&offset).is_ok() {
+            s.heading_ink
+        } else {
+            s.ink
+        };
+        let mut spans = AttrsList::new(normal.color(color(ink)));
+        if let Some(range) = &active {
+            let from = range.start.saturating_sub(start);
+            let to = range.end.saturating_sub(start).min(content.len());
+            if from < to {
+                spans.add_span(from..to, normal.color(color(s.match_fg)));
+            }
+        }
+        let mut layout = TextLayout::new();
+        layout.set_text(content, spans);
+        layout.set_size(width, f32::MAX);
+        for run in layout.layout_runs() {
             let lo = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
             let hi = run.glyphs.iter().map(|g| g.end).max().unwrap_or(0);
-            (
-                run.line_top..run.line_top + run.line_height,
+            let y = top + run.line_top;
+            lines.push((
+                y..y + run.line_height,
                 tracked.source(start + lo..start + hi),
-            )
-        })
-        .collect();
+            ));
+        }
+        let advance = layout.size().height as f32 + s.paragraph_gap();
+        paragraphs.push(Paragraph { layout, start, top });
+        top += advance;
+        start += content.len() + 1;
+        if top > height + s.line_height() && height > 0. {
+            break;
+        }
+    }
     if height > 0. {
         let end = lines
             .iter()
@@ -452,10 +486,22 @@ fn reading_text(
             } else {
                 s.match_tint
             };
-            highlight(&layout, tracked.display(hit.clone()), color(bg))
+            highlight(
+                &paragraphs,
+                s.text_height(),
+                tracked.display(hit.clone()),
+                color(bg),
+            )
         })
         .collect::<Vec<_>>();
-    let layout = Rc::new(layout);
+    let layout = Rc::new(paragraphs);
+    let text = stack_from_iter((0..layout.len()).map(|index| {
+        let paragraphs = layout.clone();
+        let top = layout[index].top;
+        rich_text(move || paragraphs[index].layout.clone())
+            .style(move |st| st.absolute().inset_top(top).width_full())
+    }))
+    .style(|st| st.absolute().size_full());
     selection.set(0..0);
     let tracked = Rc::new(tracked);
     let anchor = RwSignal::new(None);
@@ -463,24 +509,31 @@ fn reading_text(
         let layout = layout.clone();
         let tracked = tracked.clone();
         move |e: &Event| {
-            let cursor = layout.hit_point(e.point()?);
-            let at = layout.lines_range().get(cursor.line)?.start + cursor.index;
+            let mut point = e.point()?;
+            let index = layout
+                .partition_point(|p| f64::from(p.top) <= point.y)
+                .saturating_sub(1);
+            let paragraph = layout.get(index)?;
+            point.y -= f64::from(paragraph.top);
+            let cursor = paragraph.layout.hit_point(point);
+            let at = paragraph.start + cursor.index;
             Some(tracked.source(at..at).start)
         }
     };
     let down = hit_test.clone();
+    let text_height = s.text_height();
     let select = layout.clone();
     let bg = color(s.theme.palette().selected);
     stack((
         stack_from_iter(fills).style(|st| st.absolute().size_full()),
         dyn_container(
             move || selection.get(),
-            move |range| highlight(&select, tracked.display(range), bg),
+            move |range| highlight(&select, text_height, tracked.display(range), bg),
         )
         .style(|st| st.absolute().size_full()),
-        rich_text(move || (*layout).clone()).style(|st| st.width_full()),
+        text,
     ))
-    .style(|st| st.width_full())
+    .style(move |st| st.width_full().height(top))
     .on_event_cont(EventListener::PointerDown, move |e| {
         anchor.set(down(e));
         selection.set(0..0);
@@ -511,7 +564,7 @@ fn reader(core: Desktop) -> impl IntoView {
                 a.match_bg,
                 a.match_fg,
                 a.match_tint,
-                a.ink,
+                (a.ink, a.heading_ink),
                 width.get(),
                 height.get(),
             )
@@ -707,18 +760,18 @@ fn reader(core: Desktop) -> impl IntoView {
                 .flex_basis(0)
                 .height_full()
                 .justify_center()
-                .padding_vert(16)
+                .padding_vert(0)
                 .padding_horiz(s.with(|a| (a.font_size * 0.8).min(40.)))
                 .apply_if(!s.with(|a| a.loaded), |st| st.hide())
                 .background(color(s.with(|a| a.paper)))
         })
         .on_resize(move |rect| {
             if rect.width() > 100. && rect.height() > 100. {
-                height.set(rect.height() as f32 - 32.);
+                height.set(rect.height() as f32);
                 model.dispatch(Action::Resize {
                     width: rect.width() as f32
                         - s.with_untracked(|a| (a.font_size * 0.8).min(40.) * 2.),
-                    height: rect.height() as f32 - 32.,
+                    height: rect.height() as f32,
                 })
             }
         })
@@ -731,7 +784,7 @@ fn reader(core: Desktop) -> impl IntoView {
             let mut menu = Menu::new("");
             if let Some(point) = e.point()
                 && let Some(line) = rows.with_untracked(|rows| {
-                    let y = point.y as f32 - 16. + s.with_untracked(|a| a.scroll_y);
+                    let y = point.y as f32 + s.with_untracked(|a| a.scroll_y);
                     rows.iter()
                         .find(|(ys, _)| ys.contains(&y))
                         .map(|(_, line)| line.clone())
@@ -758,6 +811,8 @@ fn reader(core: Desktop) -> impl IntoView {
         })
         .on_click_cont(move |_| model.page.request_focus());
     let bottom = h_stack((
+        label(move || s.with(|a| a.chapter_label.clone()))
+            .style(|st| st.flex_grow(1_f32).min_width(0).text_ellipsis()),
         model.controls(vec![("上页", Action::Page(-1))]),
         slider::slider(move || (s.with(|a| a.progress) as f64 * 100.).pct())
             .slider_style(move |st| {
@@ -769,11 +824,13 @@ fn reader(core: Desktop) -> impl IntoView {
                 })
             })
             .on_change_pct(move |p| model.dispatch(Action::Jump(p.0 as f32 / 100.)))
-            .style(|st| st.flex_grow(1_f32)),
+            .style(|st| st.width(15.pct())),
         model.controls(vec![("下页", Action::Page(1))]),
         model
             .commands(commands::SPEED)
             .style(move |st| st.apply_if(!s.with(|a| a.scrolling), |st| st.hide())),
+        label(move || s.with(|a| a.search_label.clone())),
+        label(move || s.with(|a| a.progress_label.clone())),
     ))
     .style(move |st| {
         st.width_full()
@@ -789,7 +846,7 @@ fn reader(core: Desktop) -> impl IntoView {
                 .style(move |st| skin::button(st, s.with(|a| a.theme), true))
                 .action(move || model.open()),
         ))
-        .style(|st| st.gap(12).width(420).max_width(100.pct()).items_start()),
+        .style(|st| st.gap(12).width(440).max_width(100.pct()).items_start()),
     )
     .style(move |st| {
         st.flex_grow(1_f32)
@@ -805,23 +862,24 @@ fn reader(core: Desktop) -> impl IntoView {
         searchbar,
         h_stack((model.sidebar(), page, welcome)).style(|st| {
             st.width_full()
-                .gap(8)
+                .gap(1)
                 .flex_grow(1_f32)
                 .flex_basis(0)
                 .min_height(0)
         }),
         bottom,
         label(move || s.with(|a| a.status.clone())).style(move |st| {
-            st.width_full()
-                .text_ellipsis()
-                .apply_if(!model.chrome(), |st| st.hide())
+            st.width_full().text_ellipsis().apply_if(
+                !model.chrome() || s.with(|a| a.loaded || a.status.is_empty()),
+                |st| st.hide(),
+            )
         }),
     ))
     .style(move |st| {
         skin::window(st, s.with(|s| s.theme), model.chrome())
             .size_full()
             .font_size(15.)
-            .padding(if model.chrome() { 8 } else { 0 })
+            .padding(if model.chrome() { 4 } else { 0 })
             .gap(6)
     })
     .window_title(move || format!("{} · Floem", s.with(|a| a.title.clone())))

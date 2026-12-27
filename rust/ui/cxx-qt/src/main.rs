@@ -13,6 +13,7 @@ mod ffi {
         Item,
         ListPage,
         ToggleSidebar,
+        SidebarWidth,
         Chapter,
         Page,
         Lines,
@@ -45,10 +46,15 @@ mod ffi {
     struct Snapshot {
         title: String,
         body: String,
-        headings: Vec<usize>,
+        headings: Vec<i32>,
+        heading_ink: u32,
+        paragraph_gap: f32,
         indent: bool,
         tab: i32,
         status: String,
+        chapter_label: String,
+        progress_label: String,
+        search_label: String,
         items: Vec<String>,
         items_revision: u64,
         body_revision: u64,
@@ -66,6 +72,7 @@ mod ffi {
         match_tint: u32,
         selected: i32,
         sidebar: bool,
+        sidebar_width: f32,
         font: f32,
         line_height: f32,
         letter_spacing: f32,
@@ -127,6 +134,7 @@ impl Model {
             Command::Item if n >= 0 => Action::Item(n as usize),
             Command::ListPage => Action::ListPage(n),
             Command::ToggleSidebar => Action::ToggleSidebar,
+            Command::SidebarWidth => Action::SidebarWidth(n as f32),
             Command::Chapter => Action::Chapter(n),
             Command::Page => Action::Page(n),
             Command::Lines => Action::Lines(n),
@@ -191,13 +199,18 @@ impl Model {
 
     fn snapshot(&self, previous_items: u64) -> Snapshot {
         let s = self.0.screen();
-        let mut pos = 0;
-        let mut utf16 = 0;
-        let mut index = |at: usize| {
-            utf16 += s.body[pos..at].encode_utf16().count() as i32;
-            pos = at;
-            utf16
+        let body = s.body.as_str();
+        let to_utf16 = || {
+            let mut pos = 0;
+            let mut utf16 = 0;
+            move |at: usize| {
+                utf16 += body[pos..at].encode_utf16().count() as i32;
+                pos = at;
+                utf16
+            }
         };
+        let headings = s.headings.iter().copied().map(to_utf16()).collect();
+        let mut index = to_utf16();
         let hits = s
             .highlights
             .iter()
@@ -209,6 +222,7 @@ impl Model {
             .collect();
         Snapshot {
             line_height: s.line_height(),
+            paragraph_gap: s.paragraph_gap(),
             mark_label: s.mark_label().into(),
             marks: s.tab == Tab::Marks,
             has_matches: s.has_matches,
@@ -225,7 +239,8 @@ impl Model {
             match_tint: s.match_tint,
             title: s.title,
             body: s.body,
-            headings: s.headings,
+            headings,
+            heading_ink: s.heading_ink,
             indent: s.indent,
             tab: match s.tab {
                 Tab::Chapters => 0,
@@ -234,6 +249,9 @@ impl Model {
                 Tab::Recent => -1,
             },
             status: s.status,
+            chapter_label: s.chapter_label,
+            progress_label: s.progress_label,
+            search_label: s.search_label,
             items: if previous_items == s.items_revision {
                 Vec::new()
             } else {
@@ -241,6 +259,7 @@ impl Model {
             },
             selected: s.selected.map_or(-1, |i| i as i32),
             sidebar: s.sidebar,
+            sidebar_width: s.sidebar_width,
             font: s.font_size,
             letter_spacing: s.letter_spacing,
             width: s.width,

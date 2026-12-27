@@ -100,7 +100,7 @@ live_design! {
                             }
                             sheet=<SolidView>{
                                 draw_bg:{color:#faf7ee}
-                                padding:24,align:{x:0.5}
+                                padding:{left:24,right:24},align:{x:0.5}
                                 column=<View>{
                                     clip_x:true,clip_y:true,align:{x:0.5}
                                     body_text=<ReadingPage>{}
@@ -109,9 +109,11 @@ live_design! {
                         }
                         footer=<View>{
                             height:Fit,spacing:6,align:{y:0.5}
+                            status=<Label>{width:Fill,draw_text:{wrap:Ellipsis}}
                             first=<Button>{text:"卷首"} page_up=<Button>{text:"上页"}
                             slower=<Button>{text:"减速"} faster=<Button>{text:"加速"} page_down=<Button>{text:"下页"} last=<Button>{text:"卷尾"}
-                            status=<Label>{width:Fill,draw_text:{wrap:Ellipsis}}
+                            result=<Label>{}
+                            progress=<Label>{}
                         }
                     }
                     reading_menu=<SolidView>{
@@ -234,7 +236,7 @@ fn style_button(cx: &mut Cx, button: &ButtonRef, theme: AppTheme, selected: bool
 }
 
 impl App {
-    fn apply_theme(&self, cx: &mut Cx, theme: AppTheme, loaded: bool) {
+    fn apply_theme(&self, cx: &mut Cx, theme: AppTheme, loaded: bool, width: f32) {
         let p = theme.palette();
         let window = color(p.window);
         let sidebar = color(p.sidebar);
@@ -247,7 +249,7 @@ impl App {
         self.ui
             .view(id!(body))
             .apply_over(cx, live! {draw_bg:{color:(window)}});
-        let side_width = if loaded { 245. } else { 440. };
+        let side_width = if loaded { f64::from(width) } else { 440. };
         let side_color = if loaded { sidebar } else { window };
         self.ui
             .view(id!(side))
@@ -255,9 +257,11 @@ impl App {
         self.ui
             .view(id!(reading_menu))
             .apply_over(cx, live! {draw_bg:{color:(sidebar)}});
-        self.ui
-            .label(id!(status))
-            .apply_over(cx, live! {draw_text:{color:(muted)}});
+        for id in [id!(status), id!(result), id!(progress)] {
+            self.ui
+                .label(id)
+                .apply_over(cx, live! {draw_text:{color:(muted)}});
+        }
         self.ui
             .button(id!(theme_switch))
             .set_text(cx, &format!("主题 · {}", theme.name()));
@@ -362,7 +366,7 @@ impl App {
             .as_ref()
             .is_none_or(|s| s.theme != state.theme || s.loaded != state.loaded)
         {
-            self.apply_theme(cx, state.theme, state.loaded);
+            self.apply_theme(cx, state.theme, state.loaded, state.sidebar_width);
         }
         for (id, action) in commands() {
             self.ui.button(id).set_enabled(cx, state.enabled(&action));
@@ -406,7 +410,13 @@ impl App {
         self.ui
             .view(id!(options))
             .set_visible(cx, self.options && !state.fullscreen);
-        self.ui.label(id!(status)).set_text(cx, &state.status);
+        self.ui
+            .label(id!(status))
+            .set_text(cx, &state.chapter_label);
+        self.ui.label(id!(result)).set_text(cx, &state.search_label);
+        self.ui
+            .label(id!(progress))
+            .set_text(cx, &state.progress_label);
         self.ui
             .button(id!(play))
             .set_text(cx, if state.scrolling { "暂停" } else { "滚动" });

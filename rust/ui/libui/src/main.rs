@@ -108,6 +108,8 @@ struct Ui {
     copy_view: bool,
     progress: Slider,
     status: Label,
+    search_status: Label,
+    progress_status: Label,
 }
 
 impl Ui {
@@ -246,6 +248,10 @@ impl Ui {
         footer.append(speed.clone(), Compact);
         action(&mut footer, tx, "上页", Action::Page(-1));
         action(&mut footer, tx, "下页", Action::Page(1));
+        let search_status = Label::new("");
+        let progress_status = Label::new("");
+        footer.append(search_status.clone(), Compact);
+        footer.append(progress_status.clone(), Compact);
         root.append(footer.clone(), Compact);
         window.set_child(root);
         copy.hide();
@@ -292,6 +298,8 @@ impl Ui {
             copy_view: false,
             progress,
             status,
+            search_status,
+            progress_status,
         }
     }
 
@@ -437,7 +445,9 @@ impl Ui {
                 .set_title(&format!("{} · libui", s.title.replace('\0', " ")));
         }
         if old.is_none_or(|o| o.status != s.status) {
-            self.status.set_text(&s.status.replace('\0', " "));
+            self.search_status.set_text(&s.search_label);
+            self.progress_status.set_text(&s.progress_label);
+            self.status.set_text(&s.chapter_label.replace('\0', " "));
         }
         if old.is_none_or(|o| o.progress != s.progress) {
             self.progress

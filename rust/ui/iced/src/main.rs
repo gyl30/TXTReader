@@ -1,18 +1,18 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod page;
 mod skin;
 use iced::{
     Color, Element, Event, Fill, Font, Point, Size, Subscription, Task, event, keyboard, mouse,
     time,
     widget::{
-        button, column, container, mouse_area, operation, pick_list, pin, rich_text, row,
-        scrollable, slider, span, stack, text, text_editor, text_input,
+        button, column, container, mouse_area, operation, pick_list, row, scrollable, slider,
+        stack, text, text_input,
     },
     window,
 };
 use skin::Skin;
 use std::{sync::OnceLock, time::Duration};
-use txtreader_core::tracking::TrackedText;
 use txtreader_core::{Action, Desktop, Screen, Tab, commands};
 
 fn main() -> iced::Result {
@@ -64,8 +64,8 @@ struct Reader {
     hidden: bool,
     desktop: Desktop,
     screen: Screen,
-    page: text_editor::Content,
-    tracked: TrackedText,
+    page: page::Page,
+    anchor: Option<usize>,
     mark_focus: Option<(u64, usize)>,
     pointer: Point,
     context: Option<(Point, Option<std::ops::Range<usize>>)>,
@@ -85,8 +85,9 @@ enum Message {
     Send(Action),
     Pick,
     Text(String),
-    Select(text_editor::Action),
-    CopySelection,
+    Press,
+    Release,
+    SelectLine,
     ClearFocus,
     Pointer(Point),
     Context,
@@ -103,7 +104,6 @@ impl Reader {
     fn new() -> (Self, Task<Message>) {
         let desktop = Desktop::new();
         let screen = desktop.screen();
-        let tracked = TrackedText::for_screen(&screen);
         #[cfg(all(feature = "tray", target_os = "linux"))]
         let (tray, start) = {
             let (sender, events) = iced::futures::channel::mpsc::unbounded();
@@ -120,8 +120,8 @@ impl Reader {
                 tray,
                 #[cfg(all(feature = "tray", target_os = "linux"))]
                 hidden: false,
-                page: text_editor::Content::with_text(&tracked.text),
-                tracked,
+                page: page::Page::default(),
+                anchor: None,
                 mark_focus: None,
                 pointer: Point::ORIGIN,
                 context: None,
@@ -185,57 +185,8 @@ impl Reader {
         }
     }
 
-    fn paragraph(&self) -> Option<iced::advanced::graphics::text::Paragraph> {
-        use iced::advanced::{
-            graphics::text::Paragraph,
-            text::{Paragraph as _, Shaping, Text, Wrapping},
-        };
-        let s = &self.screen;
-        let (width, _) = self.area?;
-        Some(Paragraph::with_text(Text {
-            content: &self.tracked.text,
-            bounds: Size::new(width.min(s.width).max(1.), f32::INFINITY),
-            size: s.font_size.into(),
-            line_height: text::LineHeight::Absolute(s.line_height().into()),
-            font: font(s),
-            align_x: Default::default(),
-            align_y: iced::alignment::Vertical::Top,
-            shaping: Shaping::Advanced,
-            wrapping: Wrapping::WordOrGlyph,
-        }))
-    }
-
-    fn report_visible(&self) {
-        let Some((_, height)) = self.area else { return };
-        let Some(paragraph) = self.paragraph() else {
-            return;
-        };
-        let end = paragraph
-            .buffer()
-            .layout_runs()
-            .skip(1)
-            .find(|run| run.line_top + run.line_height > height)
-            .and_then(|run| {
-                let lo = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
-                self.tracked.offset(run.line_i, lo)
-            })
-            .map_or(self.screen.body.len(), |i| self.tracked.source(i..i).start);
-        self.screen.report_visible(end);
-    }
-
-    fn clicked_line(&self) -> Option<std::ops::Range<usize>> {
-        let s = &self.screen;
-        let y = self.pointer.y - 18. + s.scroll_y;
-        let paragraph = self.paragraph()?;
-        let run = paragraph
-            .buffer()
-            .layout_runs()
-            .find(|run| (run.line_top..run.line_top + run.line_height).contains(&y))?;
-        let start = self.tracked.offset(run.line_i, 0)?;
-        let lo = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
-        let hi = run.glyphs.iter().map(|g| g.end).max().unwrap_or(0);
-        let line = self.tracked.source(start + lo..start + hi);
-        (s.loaded && line.start < s.body.len()).then_some(line)
+    fn page_point(&self) -> Point {
+        Point::new(self.pointer.x, self.pointer.y + self.screen.scroll_y)
     }
 
     fn update(&mut self, msg: Message) -> Task<Message> {
@@ -272,31 +223,35 @@ impl Reader {
             }
             Message::Pointer(point) => {
                 self.pointer = point;
+                if let Some(anchor) = self.anchor
+                    && let Some(at) = self.page.hit(self.page_point())
+                {
+                    self.page.selection = anchor.min(at)..anchor.max(at);
+                }
                 return Task::none();
             }
             Message::Context => {
                 self.mark_focus = None;
-                self.context = Some((self.pointer, self.clicked_line()));
+                self.context = Some((self.pointer, self.page.line(self.page_point().y)));
                 return Task::none();
             }
             Message::ClearFocus => {
                 self.mark_focus = None;
                 return Task::none();
             }
-            Message::CopySelection => {
-                let cursor = self.page.cursor();
-                if let Some(anchor) = cursor.selection
-                    && let Some(a) = self.tracked.offset(anchor.line, anchor.column)
-                    && let Some(b) = self
-                        .tracked
-                        .offset(cursor.position.line, cursor.position.column)
-                    && let Some(value) = self
-                        .screen
-                        .body
-                        .get(self.tracked.source(a.min(b)..a.max(b)))
-                {
-                    return iced::clipboard::write(value.to_owned());
-                }
+            Message::Press => {
+                self.mark_focus = None;
+                self.context = None;
+                self.anchor = self.page.hit(self.page_point());
+                self.page.selection = 0..0;
+                return Task::none();
+            }
+            Message::Release => {
+                self.anchor = None;
+                return Task::none();
+            }
+            Message::SelectLine => {
+                self.page.selection = self.page.line(self.page_point().y).unwrap_or_default();
                 return Task::none();
             }
             Message::Pick => {
@@ -323,17 +278,6 @@ impl Reader {
                     self.rule_mode = false;
                 }
                 self.desktop.dispatch(action)
-            }
-            Message::Select(action) => {
-                self.context = None;
-                self.mark_focus = None;
-                if let text_editor::Action::Scroll { lines } = action {
-                    return self.update(Message::Send(Action::Lines(lines)));
-                }
-                if !action.is_edit() {
-                    self.page.perform(action);
-                }
-                return Task::none();
             }
             Message::Text(s) => {
                 self.input = s;
@@ -401,6 +345,15 @@ impl Reader {
                 {
                     return self.update(Message::Send(Action::DeleteMark));
                 }
+                (true, "c") if !self.editing && !self.page.selection.is_empty() => {
+                    return iced::clipboard::write(
+                        self.screen.body[self.page.selection.clone()].to_owned(),
+                    );
+                }
+                (true, "a") if !self.editing && self.screen.loaded => {
+                    self.page.selection = 0..self.screen.body.len();
+                    return Task::none();
+                }
                 (true, "o") => return self.update(Message::Pick),
                 (true, "r") => return self.update(Message::Focus(true)),
                 (false, "/") => return self.update(Message::Focus(false)),
@@ -427,18 +380,25 @@ impl Reader {
         }
         if next.body_revision != self.screen.body_revision {
             self.context = None;
-            self.tracked = TrackedText::for_screen(&next);
-            self.page = text_editor::Content::with_text(&self.tracked.text);
+            self.anchor = None;
+            self.page = page::Page::default();
         }
         if focus_marks && next.enabled(&Action::DeleteMark) {
             self.mark_focus = next.selected.map(|i| (next.items_revision, i));
         } else if !next.enabled(&Action::DeleteMark) {
             self.mark_focus = None;
         }
-        let measure = resized || next.body_revision != self.screen.body_revision;
+        let measure = resized
+            || next.body_revision != self.screen.body_revision
+            || next.ink != self.screen.ink
+            || next.heading_ink != self.screen.heading_ink
+            || next.match_bg != self.screen.match_bg;
         self.screen = next;
-        if measure && self.screen.loaded {
-            self.report_visible();
+        if measure
+            && self.screen.loaded
+            && let Some((width, height)) = self.area
+        {
+            self.page = page::Page::layout(&self.screen, width, height);
         }
         if self.icon != Some(self.screen.theme) {
             #[cfg(all(feature = "tray", target_os = "linux"))]
@@ -599,7 +559,7 @@ impl Reader {
                     .style(move |_| skin.toolbar()),
             );
         }
-        let mut center = row![].spacing(8).height(Fill);
+        let mut center = row![].spacing(1).height(Fill);
         if s.sidebar {
             let mut list = column![].spacing(3);
             for (i, label) in s.items.iter().enumerate() {
@@ -619,7 +579,7 @@ impl Reader {
                 );
             }
             let mut side = column![tabs, scrollable(list).height(Fill)]
-                .width(232)
+                .width(s.sidebar_width.min(340.))
                 .spacing(6);
             if s.paged() {
                 side = side.push(
@@ -642,84 +602,35 @@ impl Reader {
             }
             center = center.push(container(side).style(move |_| skin.sidebar()));
         }
-        let body: Element<'_, Message> = if s.highlights.is_empty() {
-            text_editor(&self.page)
-                .id("reader")
-                .height(Fill)
-                .padding(0)
-                .font(font(s))
-                .wrapping(iced::advanced::text::Wrapping::WordOrGlyph)
-                .size(s.font_size)
-                .line_height(text::LineHeight::Absolute(s.line_height().into()))
-                .style(move |_, _| text_editor::Style {
-                    background: rgb(s.paper).into(),
-                    value: rgb(s.ink),
-                    border: Default::default(),
-                    placeholder: Color::TRANSPARENT,
-                    selection: rgb(s.match_tint),
-                })
-                .key_binding(|k| match text_editor::Binding::from_key_press(k)? {
-                    text_editor::Binding::Copy => {
-                        Some(text_editor::Binding::Custom(Message::CopySelection))
-                    }
-                    b @ (text_editor::Binding::SelectAll | text_editor::Binding::Select(_)) => {
-                        Some(b)
-                    }
-                    _ => None,
-                })
-                .on_action(Message::Select)
-                .into()
-        } else {
-            let mut runs = Vec::new();
-            let mut pos = 0;
-            for r in &s.highlights {
-                let current = s.active_hit == Some(r.start);
-                let r = self.tracked.display(r.clone());
-                runs.push(span(&self.tracked.text[pos..r.start]));
-                runs.push(
-                    span(&self.tracked.text[r.clone()])
-                        .background(rgb(if current { s.match_bg } else { s.match_tint }))
-                        .color(rgb(if current { s.match_fg } else { s.ink })),
-                );
-                pos = r.end;
-            }
-            runs.push(span(&self.tracked.text[pos..]));
-            rich_text::<(), _, _, _>(runs)
-                .width(Fill)
-                .font(font(s))
-                .wrapping(iced::advanced::text::Wrapping::WordOrGlyph)
-                .size(s.font_size)
-                .line_height(text::LineHeight::Absolute(s.line_height().into()))
-                .color(rgb(s.ink))
-                .into()
-        };
-        let viewport = container(pin(body).y(-s.scroll_y))
-            .width(Fill)
-            .height(Fill)
-            .max_width(s.width)
-            .clip(true);
+        let body = Element::new(page::Surface(&self.page, s));
+        let viewport = container(
+            mouse_area(body)
+                .on_press(Message::Press)
+                .on_double_click(Message::SelectLine)
+                .on_release(Message::Release)
+                .on_exit(Message::Release)
+                .on_move(Message::Pointer)
+                .on_right_press(Message::Context),
+        )
+        .width(Fill)
+        .height(Fill)
+        .max_width(s.width);
         let page = container(
             iced::widget::sensor(viewport)
                 .on_show(Message::Size)
                 .on_resize(Message::Size),
         )
-        .padding([18., (s.font_size * 0.8).min(40.)])
+        .padding([0., (s.font_size * 0.9).min(46.)])
         .center_x(Fill)
         .height(Fill)
-        .clip(true)
         .style(move |_| container::background(rgb(s.paper)));
-        let mut page = stack![
-            mouse_area(page)
-                .on_move(Message::Pointer)
-                .on_right_press(Message::Context)
-                .on_scroll(|delta| {
-                    let lines = match delta {
-                        mouse::ScrollDelta::Lines { y, .. } => y * 3.,
-                        mouse::ScrollDelta::Pixels { y, .. } => y.signum(),
-                    };
-                    Message::Send(Action::Lines(-lines.round() as i32))
-                }),
-        ];
+        let mut page = stack![mouse_area(page).on_scroll(|delta| {
+            let lines = match delta {
+                mouse::ScrollDelta::Lines { y, .. } => y * 3.,
+                mouse::ScrollDelta::Pixels { y, .. } => y.signum(),
+            };
+            Message::Send(Action::Lines(-lines.round() as i32))
+        }),];
         if let Some((point, line)) = &self.context {
             let mut menu = column![].spacing(3);
             if let Some(line) = line {
@@ -754,29 +665,36 @@ impl Reader {
                     .on_press(Message::Pick),
             ]
             .spacing(12)
-            .width(420);
+            .width(440);
             center = center.push(container(welcome).center(Fill));
         }
         layout = layout.push(center);
         if chrome && s.loaded {
-            let mut footer = row![control("上页", Action::Page(-1))]
-                .align_y(iced::Center)
-                .spacing(10);
+            let mut footer = row![
+                text(&s.chapter_label)
+                    .size(14)
+                    .width(Fill)
+                    .wrapping(text::Wrapping::None),
+                control("上页", Action::Page(-1))
+            ]
+            .align_y(iced::Center)
+            .spacing(10);
             if s.scrolling {
                 for c in commands::SPEED {
                     footer = footer.push(control(c.label, c.action));
                 }
             }
-            layout = layout
-                .push(
-                    footer
-                        .push(
-                            slider(0.0..=1., s.progress, |f| Message::Send(Action::Jump(f)))
-                                .step(0.001_f32),
-                        )
-                        .push(control("下页", Action::Page(1))),
-                )
-                .push(text(&s.status).size(14));
+            layout = layout.push(
+                footer
+                    .push(
+                        slider(0.0..=1., s.progress, |f| Message::Send(Action::Jump(f)))
+                            .step(0.001_f32)
+                            .width(125),
+                    )
+                    .push(control("下页", Action::Page(1)))
+                    .push(text(&s.search_label).size(14))
+                    .push(text(&s.progress_label).size(14)),
+            );
         }
         if !s.loaded && !s.status.is_empty() {
             layout = layout.push(text(&s.status).size(14));
@@ -789,7 +707,7 @@ impl Reader {
                     container::Style::default()
                 }
             })
-            .padding(if chrome { 8 } else { 0 })
+            .padding(if chrome { 4 } else { 0 })
             .into()
     }
 }

@@ -43,6 +43,8 @@ class Window final : public QMainWindow
     QTextEdit* text = new QTextEdit;
     QSlider* progress = new QSlider(Qt::Horizontal);
     QLabel* status = new QLabel;
+    QLabel* searchStatus = new QLabel;
+    QLabel* progressStatus = new QLabel;
     QSettings preferences{"TXTReader", "txtreader-cxx-qt"};
     QSystemTrayIcon* tray = nullptr;
     QTimer timer;
@@ -332,8 +334,11 @@ class Window final : public QMainWindow
         footer->setVisible(paged || s.marks);
         sidebar->setVisible(s.sidebar);
         statusBar()->setVisible(!s.fullscreen && (s.loaded || !s.status.empty()));
-        status->setText(status->fontMetrics().elidedText(string(s.status), Qt::ElideRight, status->width()));
+        status->setText(status->fontMetrics().elidedText(string(s.chapter_label), Qt::ElideRight, status->width()));
         status->setToolTip(string(s.status));
+        searchStatus->setVisible(!s.search_label.empty());
+        searchStatus->setText(string(s.search_label));
+        progressStatus->setText(string(s.progress_label));
         progress->setValue(qRound(s.progress * 10000));
         if (itemsRevision != s.items_revision)
         {
@@ -399,19 +404,16 @@ class Window final : public QMainWindow
             format.setLineHeight(lineHeight, QTextBlockFormat::FixedHeight);
             format.setLeftMargin(margin);
             format.setRightMargin(margin);
-            format.setBottomMargin(s.font * 0.75);
-            const auto source = string(s.body);
-            size_t start = 0;
+            format.setBottomMargin(s.paragraph_gap);
             block.beginEditBlock();
             do
             {
-                const auto paragraph = block.block();
+                const int start = block.block().position();
                 const bool heading = std::binary_search(s.headings.begin(), s.headings.end(), start);
                 format.setTextIndent(
                     (start == 0 ? s.indent : !heading) ? qMin(2.0 * s.font, qMax(0.0, text->viewport()->width() - 2.0 * margin - 2.0 * s.font)) : 0.);
                 format.setTopMargin(heading ? s.font : 0.);
                 block.setBlockFormat(format);
-                start += source.mid(paragraph.position(), paragraph.length()).toUtf8().size();
             } while (block.movePosition(QTextCursor::NextBlock));
             block.endEditBlock();
         }
@@ -427,6 +429,18 @@ class Window final : public QMainWindow
         if (!changed && !colorsChanged)
             return;
         QList<QTextEdit::ExtraSelection> ranges;
+        if (s.heading_ink != s.ink)
+        {
+            for (const int start : s.headings)
+            {
+                QTextEdit::ExtraSelection range;
+                range.cursor = text->textCursor();
+                range.cursor.setPosition(start);
+                range.cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+                range.format.setForeground(QColor::fromRgb(s.heading_ink));
+                ranges << range;
+            }
+        }
         for (const auto& hit : s.hits)
         {
             QTextEdit::ExtraSelection range;
@@ -654,6 +668,8 @@ class Window final : public QMainWindow
         action(pageActions, "下页", Command::Page, 1);
         statusBar()->addWidget(pageActions);
         statusBar()->addWidget(progress, 1);
+        statusBar()->addPermanentWidget(searchStatus);
+        statusBar()->addPermanentWidget(progressStatus);
         progress->setRange(0, 10000);
         connect(progress, &QSlider::sliderMoved, this, [this](int value) { send(Command::Jump, value); });
         connect(&timer, &QTimer::timeout, this, [this] { send(Command::Tick); });
@@ -669,7 +685,9 @@ class Window final : public QMainWindow
                 });
         QMainWindow::setMinimumSize(720, 430);
         QMainWindow::resize(1100, 768);
-        split->setSizes({251, 849});
+        const int sidebarWidth = qRound(model.snapshot(itemsRevision).sidebar_width);
+        split->setSizes({sidebarWidth, width() - sidebarWidth});
+        connect(split, &QSplitter::splitterMoved, this, [this] { this->model.send(Command::SidebarWidth, sidebar->width(), {}); });
         window_chrome::install(this);
         qApp->installEventFilter(this);
         text->setFocus();

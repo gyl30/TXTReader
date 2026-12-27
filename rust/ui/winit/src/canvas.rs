@@ -183,11 +183,7 @@ impl Canvas {
             });
         }
         buffer.shape_until_scroll(&mut self.fonts, false);
-        let paragraph_gap = if page.is_some() {
-            (size * s * 0.75).round()
-        } else {
-            0.
-        };
+        let paragraph_gap = page.map_or(0., |p| (p.paragraph_gap() * s).round());
         let mut offsets = Vec::new();
         if let Some(page) = page.filter(|p| p.loaded) {
             offsets.extend(LineIter::new(text).map(|(range, _)| range.start));
@@ -219,8 +215,12 @@ impl Canvas {
                     };
                     let left = glyph.x.round() / s;
                     let right = (glyph.x + glyph.w).round() / s;
-                    let top = (row_y / s).max(0.);
-                    let bottom = ((row_y + run.line_height) / s).min(h);
+                    let inset = (run.line_height
+                        - size * s * txtreader_core::history::FONT_LINE_RATIO)
+                        .max(0.)
+                        * 0.5;
+                    let top = ((row_y + inset) / s).max(0.);
+                    let bottom = ((row_y + run.line_height - inset) / s).min(h);
                     if bottom <= top {
                         continue;
                     }
@@ -236,6 +236,16 @@ impl Canvas {
         let pixels = self.pixels.data_mut();
         for run in buffer.layout_runs() {
             let baseline = (run.line_y + run.line_i as f32 * paragraph_gap).round() as i32;
+            let ink = page
+                .filter(|p| {
+                    p.heading_ink != ink
+                        && offsets.get(run.line_i).is_some_and(|&at| {
+                            p.headings
+                                .binary_search(&tracked.source(at..at).start)
+                                .is_ok()
+                        })
+                })
+                .map_or(ink, |p| p.heading_ink);
             for glyph in run.glyphs {
                 let physical = glyph.physical((0., 0.), 1.);
                 self.cache.with_pixels(

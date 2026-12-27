@@ -285,7 +285,7 @@ impl App {
         let mut buffer = surface.buffer_mut()?;
         for (dest, src) in buffer
             .iter_mut()
-            .zip(ui.canvas.pixels.data().chunks_exact(4))
+            .zip(ui.canvas.pixels.data().as_chunks::<4>().0)
         {
             *dest = u32::from_be_bytes([0, src[0], src[1], src[2]]);
         }

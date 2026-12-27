@@ -220,14 +220,19 @@ fn options(s: &State, screen: &Screen, c: Controls) -> impl WidgetView<State> + 
 fn view(state: &mut State) -> impl WidgetView<State> + use<> {
     let margin = (state.desktop.preferences().font_size * 0.8).min(40.);
     let side = if state.desktop.sidebar_visible() {
-        236.
+        state
+            .desktop
+            .preferences()
+            .sidebar_width
+            .min(state.size.0 / 2.)
+            + 8.
     } else {
         0.
     };
     let bars = if state.desktop.fullscreen() {
-        70.
+        20.
     } else {
-        174. + if state.settings { 123. } else { 0. } + if state.searching { 42. } else { 0. }
+        90. + if state.settings { 123. } else { 0. } + if state.searching { 42. } else { 0. }
     };
     state.desktop.dispatch(Action::Resize {
         width: state.size.0 - side - 30. - 2. * margin,
@@ -285,7 +290,7 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
                 .enabled(&Action::ClearRecent)
                 .then(|| c.command(&screen, screen.clear_label(), Action::ClearRecent)),
         )))
-        .width(228.px())
+        .width(f64::from(side - 8.).px())
         .background_color(color(p.sidebar))
     });
     let menu = state.menu.clone().map(|(revision, line, selected)| {
@@ -316,7 +321,7 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
         .min((state.size.0 - side - 30. - 2. * margin).max(32.));
     let paper = sized_box(sized_box(body).width(f64::from(width).px()))
         .expand()
-        .padding(Padding::from_vh(22., f64::from(margin)))
+        .padding(Padding::from_vh(0., f64::from(margin)))
         .background_color(color(screen.paper));
     let welcome = sized_box(
         flex_col((
@@ -327,7 +332,7 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
         .cross_axis_alignment(CrossAxisAlignment::Start)
         .gap(12.px()),
     )
-    .width(420.px());
+    .width(440.px());
     let content = flex_row((
         sidebar,
         screen.loaded.then(|| paper.flex(1.)),
@@ -348,26 +353,33 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
         (state.settings && !screen.fullscreen).then(|| options(state, &screen, c)),
         menu,
         content.flex(1.),
-        (!screen.fullscreen).then(|| {
-            label(screen.status.clone())
-                .text_size(14.)
-                .color(color(p.muted))
-        }),
+        (!screen.fullscreen && !screen.loaded && !screen.status.is_empty())
+            .then(|| label(screen.status.clone()).color(color(p.muted))),
         (!screen.fullscreen && screen.loaded).then(|| {
             flex_row((
-                c.command(&screen, "卷首", Action::Home),
+                label(screen.chapter_label.clone())
+                    .text_size(13.)
+                    .color(color(p.muted))
+                    .flex(1.),
+                line_buttons.then(|| c.command(&screen, "卷首", Action::Home)),
                 c.command(&screen, "上页", Action::Page(-1)),
                 line_buttons.then(|| c.command(&screen, "上行", Action::Lines(-1))),
                 screen.scrolling.then(|| c.group(&screen, &commands::SPEED)),
                 line_buttons.then(|| c.command(&screen, "下行", Action::Lines(1))),
                 c.command(&screen, "下页", Action::Page(1)),
-                c.command(&screen, "卷尾", Action::End),
+                line_buttons.then(|| c.command(&screen, "卷尾", Action::End)),
+                label(format!(
+                    "{}    {}",
+                    screen.search_label, screen.progress_label
+                ))
+                .text_size(13.)
+                .color(color(p.muted)),
             ))
             .gap(4.px())
         }),
     ))
     .cross_axis_alignment(CrossAxisAlignment::Fill)
-    .padding(12.);
+    .padding(4.);
     let main = sized_box(main)
         .expand()
         .background_color(color(p.window))

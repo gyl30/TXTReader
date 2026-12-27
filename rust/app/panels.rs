@@ -85,14 +85,14 @@ impl App {
     }
 
     pub(super) fn toolbar(&mut self, ui: &mut Ui) {
-        if self.reader.is_none() {
-            return;
-        }
         Panel::top("tools")
             .frame(Frame::side_top_panel(ui.style()).inner_margin(8))
             .show(ui, |ui| {
                 if !self.fullscreen {
                     ui.horizontal(|ui| self.reading_tools(ui));
+                }
+                if self.reader.is_none() {
+                    return;
                 }
                 if self.focus_search {
                     self.search_open = true;
@@ -116,6 +116,12 @@ impl App {
                 }
             });
         });
+        if self.reader.is_none() {
+            for label in ["目录", "上章", "下章", "书签"] {
+                ui.add_enabled(false, Button::new(label));
+            }
+            return;
+        }
         if ui
             .toggle_value(&mut self.history.preferences.sidebar, "目录")
             .changed()
@@ -260,7 +266,7 @@ impl App {
         let mut change = None;
         Panel::bottom("progress").show(ui, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(format!("进度：{progress:.2}%"));
+                ui.label(format!("进度: {progress:.2}%"));
                 if !reader.search.query.is_empty() {
                     ui.separator();
                     ui.label(reader.search.position_label());

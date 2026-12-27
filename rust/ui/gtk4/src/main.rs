@@ -95,13 +95,16 @@ struct Ui {
     paragraph: gtk::TextTag,
     status: Label,
     progress: gtk::Scale,
+    search_status: Label,
+    progress_status: Label,
+    heading: gtk::TextTag,
     css: gtk::CssProvider,
     marker: gtk::TextTag,
     tracking: gtk::TextTag,
 }
 
 impl Ui {
-    fn new(tx: &Sender<Message>) -> Self {
+    fn new(tx: &Sender<Message>, sidebar_width: f32) -> Self {
         let window = Window::builder()
             .default_width(1120)
             .default_height(740)
@@ -120,13 +123,10 @@ impl Ui {
         });
         header.pack_end(&theme);
         window.set_titlebar(Some(&header));
-        let root = Row::new(Vertical, 7);
-        root.set_margin_start(10);
-        root.set_margin_end(10);
-        root.set_margin_top(8);
-        root.set_margin_bottom(8);
+        let root = Row::new(Vertical, 0);
         window.set_child(Some(&root));
         let bar = row();
+        bar.add_css_class("tools");
         let open = tx.clone();
         button(&bar, "打开", move || {
             let _ = open.send(Message::Open);
@@ -148,6 +148,7 @@ impl Ui {
         action(&bar, tx, "全屏", Action::Fullscreen);
         root.append(&bar);
         let find_bar = row();
+        find_bar.add_css_class("tools");
         find_bar.set_visible(false);
         let search = Entry::builder()
             .placeholder_text("搜索全文   /")
@@ -197,14 +198,20 @@ impl Ui {
         root.append(&style);
         let middle = gtk::Paned::new(Horizontal);
         middle.set_vexpand(true);
-        middle.set_position(251);
+        middle.set_position(sidebar_width.round() as i32);
+        let resized = tx.clone();
+        middle.connect_position_notify(move |paned| {
+            if paned.is_mapped() && paned.start_child().is_some_and(|side| side.is_visible()) {
+                let _ = resized.send(Message::Act(Action::SidebarWidth(paned.position() as f32)));
+            }
+        });
         middle.set_resize_start_child(false);
         root.append(&middle);
         let sidebar = Row::new(Vertical, 6);
         sidebar.add_css_class("navigation");
         let tabs = row();
         for cmd in commands::TABS {
-            command(&tabs, tx, cmd);
+            command(&tabs, tx, cmd).set_hexpand(true);
         }
 
         sidebar.append(&tabs);
@@ -235,6 +242,8 @@ impl Ui {
             .build();
         body.add_css_class("paper");
         let marker = gtk::TextTag::new(None);
+        let heading = gtk::TextTag::new(None);
+        body.buffer().tag_table().add(&heading);
         let active = gtk::TextTag::new(None);
         body.buffer().tag_table().add(&active);
         let tracking = gtk::TextTag::new(None);
@@ -253,7 +262,7 @@ impl Ui {
         welcome.set_halign(gtk::Align::Center);
         welcome.set_valign(gtk::Align::Center);
         welcome.set_vexpand(true);
-        welcome.set_width_request(400);
+        welcome.set_width_request(440);
         let title = Label::new(Some("开始阅读"));
         title.add_css_class("welcome-title");
         title.set_xalign(0.);
@@ -340,16 +349,22 @@ impl Ui {
         window.add_controller(key);
         let status = Label::new(None);
         status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        status.set_max_width_chars(60);
+        status.set_hexpand(true);
+        status.set_xalign(0.);
+        let search_status = Label::new(None);
+        let progress_status = Label::new(None);
+        search_status.add_css_class("status");
+        progress_status.add_css_class("status");
         status.add_css_class("status");
         let progress = gtk::Scale::with_range(Horizontal, 0., 1., 0.001);
-        progress.set_hexpand(true);
+        progress.set_width_request(144);
         let jump = tx.clone();
         progress.connect_change_value(move |_, _, v| {
             let _ = jump.send(Message::Act(Action::Jump(v.clamp(0., 1.) as f32)));
             Propagation::Proceed
         });
         let bottom = row();
+        bottom.add_css_class("bottom");
         bottom.append(&status);
         let speed = row();
         for cmd in commands::SPEED {
@@ -359,6 +374,8 @@ impl Ui {
         action(&bottom, tx, "上页", Action::Page(-1));
         bottom.append(&progress);
         action(&bottom, tx, "下页", Action::Page(1));
+        bottom.append(&search_status);
+        bottom.append(&progress_status);
         root.append(&bottom);
         let chrome = gtk::CssProvider::new();
         gtk::style_context_add_provider_for_display(
@@ -416,6 +433,9 @@ impl Ui {
             paragraph,
             status,
             progress,
+            search_status,
+            progress_status,
+            heading,
             css,
             marker,
             tracking,
@@ -556,7 +576,9 @@ impl Ui {
             .set_visible(s.paged() || s.tab == Tab::Marks || s.enabled(&Action::ClearRecent));
         self.sidebar.set_visible(s.sidebar);
         if old.is_none_or(|p| p.status != s.status) {
-            self.status.set_text(&s.status);
+            self.status.set_text(&s.chapter_label);
+            self.progress_status.set_text(&s.progress_label);
+            self.search_status.set_text(&s.search_label);
             self.status.set_tooltip_text(Some(&s.status));
         }
         self.progress.set_value(s.progress as f64);
@@ -621,6 +643,10 @@ impl Ui {
             self.active
                 .set_foreground(Some(&format!("#{:06x}", s.match_fg)));
         }
+        if old.is_none_or(|p| p.heading_ink != s.heading_ink) {
+            self.heading
+                .set_foreground(Some(&format!("#{:06x}", s.heading_ink)));
+        }
         if old.is_none_or(|p| p.body_revision != s.body_revision || p.active_hit != s.active_hit) {
             let buffer = self.body.buffer();
             buffer.set_text(&s.body);
@@ -632,9 +658,9 @@ impl Ui {
             for line in s.body.split_inclusive('\n') {
                 let mut b = a;
                 b.forward_line();
-                if (offset == 0 && s.indent)
-                    || (offset > 0 && s.headings.binary_search(&offset).is_err())
-                {
+                if s.headings.binary_search(&offset).is_ok() {
+                    buffer.apply_tag(&self.heading, &a, &b);
+                } else if offset > 0 || s.indent {
                     buffer.apply_tag(&self.paragraph, &a, &b);
                 }
                 a = b;
@@ -668,16 +694,11 @@ impl Ui {
             ((self.body.width() - s.width as i32) / 2).max((self.body.width() / 14).clamp(16, 44));
         self.body.set_left_margin(margin);
         self.body.set_right_margin(margin);
-        let gap = (s.line_height() - s.font_size * txtreader_core::history::FONT_LINE_RATIO)
-            .max(0.)
-            .round() as i32;
-        self.body.set_top_margin(if s.headings.first() == Some(&0) {
-            s.font_size as i32
-        } else {
-            12
-        });
+        let gap = (s.line_height() - s.text_height()).max(0.).round() as i32;
         self.body
-            .set_pixels_below_lines(gap + (s.font_size * 0.75) as i32);
+            .set_top_margin(s.heading_space().round().max(4.) as i32);
+        self.body
+            .set_pixels_below_lines(gap + s.paragraph_gap().round() as i32);
         self.body.set_pixels_inside_wrap(gap);
         self.background.set_sensitive(!s.dynamic);
         if old.is_none_or(|p| p.theme != s.theme) {
@@ -717,7 +738,7 @@ fn main() {
     gtk::init().expect("无法初始化 GTK4");
     let mut model = Desktop::new();
     let (tx, rx) = mpsc::channel();
-    let ui = Ui::new(&tx);
+    let ui = Ui::new(&tx, model.screen().sidebar_width);
     let chooser = std::cell::OnceCell::new();
     let mut screen = model.screen();
     ui.render(&screen, None);
@@ -833,7 +854,7 @@ fn main() {
             size = new_size;
             model.dispatch(Action::Resize {
                 width: (size.0 - 2 * (size.0 / 14).clamp(16, 44)) as f32,
-                height: (size.1 - 24) as f32,
+                height: (size.1 - ui.body.bottom_margin()) as f32,
             });
             changed = true;
         }
