@@ -1,5 +1,6 @@
 """Run reader regression tests on a private X11 desktop and session bus."""
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -188,6 +189,11 @@ def run_reader(binary, root, check_tray, scenario):
     if scenario in ("visual", "fullscreen"):
         preferences["theme"] = "xp"
     path.write_text(json.dumps({"preferences": preferences, "recent": []}))
+
+    def bookmarks():
+        entries = json.loads(path.read_text())["recent"]
+        return entries[0]["bookmarks"] if entries else []
+
     proc = subprocess.Popen([binary] if scenario == "welcome" else [binary, sample])
     try:
         wid = wait_for(window, "没有找到阅读窗口")
@@ -203,12 +209,10 @@ def run_reader(binary, root, check_tray, scenario):
         elif scenario == "visual":
             visual_check(wid, binary)
         elif check_tray:
-            check_tray(proc, wid)
+            send("m")
+            wait_for(bookmarks, "关闭前未保存书签")
+            check_tray(proc, wid, bookmarks)
         else:
-            def bookmarks():
-                entries = json.loads(path.read_text())["recent"]
-                return entries[0]["bookmarks"] if entries else []
-
             # Opening an empty bookmark list must leave reading shortcuts available.
             send("apostrophe")
             send("j", "j", "j", "j", "bracketleft", "bracketleft")
@@ -244,6 +248,69 @@ def run_reader(binary, root, check_tray, scenario):
             proc.wait(timeout=5)
 
 
+def exercise_tray(proc, wid, bookmarks, activate, release_host, quit_reader):
+    if not release_host:
+        activate()
+        wait_for(lambda: not window(), "点击托盘未隐藏窗口")
+        activate()
+        wid = wait_for(window, "点击托盘未显示窗口")
+    close_window(wid)
+    wait_for(lambda: not window(), "关闭后未隐藏")
+    assert proc.poll() is None
+    if release_host:
+        release_host()
+        shown = wait_for(window, "托盘服务退出后未恢复隐藏窗口")
+    else:
+        activate()
+        shown = wait_for(window, "点击托盘未恢复窗口")
+    subprocess.run(["xdotool", "mousemove", "--window", shown, "400", "400",
+                    "windowfocus", shown], check=True)
+    time.sleep(1.2)
+    send("apostrophe", "Delete")
+    wait_for(lambda: not bookmarks(), "恢复后无法删除原书签")
+    if release_host:
+        close_window(shown)
+    else:
+        quit_reader()
+
+
+def xembed_check(stack, root, host_loss):
+    # Qt's xcb plugin needs a window manager to map a withdrawn window again.
+    config = root / "twmrc"
+    config.write_text("RandomPlacement\nNoTitle\nNoGrabServer\nUsePPosition \"on\"\n" + "".join(
+        f'{name}Font "fixed"\n' for name in ("Title", "Resize", "Menu", "Icon", "IconManager")
+    ))
+    wm = stack.enter_context(subprocess.Popen(
+        ["twm", "-f", config], env=dict(os.environ, LC_ALL="C"),
+    ))
+    stack.callback(wm.terminate)
+    time.sleep(0.4)
+    assert wm.poll() is None, "窗口管理器未启动"
+    tray = stack.enter_context(subprocess.Popen([
+        "stalonetray", "--config", "/dev/null", "--geometry", "1x1-0+0",
+        "--icon-size", "32", "--slot-size", "32", "--window-type", "dock",
+    ]))
+    stack.callback(tray.terminate)
+    wait_for(lambda: subprocess.run(
+        ["xdotool", "search", "--onlyvisible", "--name", "stalonetray"],
+        capture_output=True,
+    ).returncode == 0, "X11 托盘没有启动")
+
+    def click(button):
+        subprocess.run(["xdotool", "mousemove", "1264", "16", "click", button], check=True)
+        time.sleep(0.5)
+
+    def quit_reader():
+        click("3")
+        subprocess.run(["xdotool", "mousemove", "1220", "57", "click", "1"], check=True)
+
+    def check(proc, wid, bookmarks):
+        exercise_tray(proc, wid, bookmarks, lambda: click("1"),
+                      tray.terminate if host_loss else None, quit_reader)
+
+    return check
+
+
 def tray_check(host_loss):
     # The mock host runs on the private bus. Never register on the user's desktop.
     import dbus
@@ -276,23 +343,18 @@ def tray_check(host_loss):
     loop = GLib.MainLoop()
     threading.Thread(target=loop.run, daemon=True).start()
 
-    def check(proc, wid):
+    def check(proc, wid, bookmarks):
         service = wait_for(lambda: watcher.item, "未注册托盘")
         item = dbus.Interface(bus.get_object(service, "/StatusNotifierItem"), "org.kde.StatusNotifierItem")
-        close_window(wid)
-        wait_for(lambda: not window(), "关闭后未隐藏")
-        assert proc.poll() is None
-        if host_loss:
-            bus.release_name(name)
-            shown = wait_for(window, "托盘服务退出后未恢复隐藏窗口")
-            close_window(shown)
-            return
-        item.Activate(0, 0)
-        wait_for(window, "点击托盘未恢复窗口")
-        menu = dbus.Interface(bus.get_object(service, "/MenuBar"), "com.canonical.dbusmenu")
-        _, layout = menu.GetLayout(0, -1, [])
-        quit_id = next(entry[0] for entry in layout[2] if entry[1].get("label") == "退出")
-        menu.Event(quit_id, "clicked", dbus.String("", variant_level=1), 0)
+
+        def quit_reader():
+            menu = dbus.Interface(bus.get_object(service, "/MenuBar"), "com.canonical.dbusmenu")
+            _, layout = menu.GetLayout(0, -1, [])
+            quit_id = next(entry[0] for entry in layout[2] if entry[1].get("label") == "退出")
+            menu.Event(quit_id, "clicked", dbus.String("", variant_level=1), 0, ignore_reply=True)
+
+        release = (lambda: bus.release_name(name)) if host_loss else None
+        exercise_tray(proc, wid, bookmarks, lambda: item.Activate(0, 0), release, quit_reader)
 
     return check
 
@@ -314,12 +376,17 @@ if __name__ == "__main__":
             "--config-file=" + str(Path(__file__).with_name("session.conf").resolve()),
             "--", sys.executable, *sys.argv,
         ], env=env))
-    with tempfile.TemporaryDirectory() as temp:
+    with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
         root = Path(temp)
         os.environ.update(
             XDG_CONFIG_HOME=temp, XDG_CACHE_HOME=temp + "/cache", XDG_DATA_HOME=temp + "/data",
             NO_AT_BRIDGE="1", WEBKIT_DISABLE_DMABUF_RENDERER="1", GTK_A11Y="none", GDK_BACKEND="x11", QT_QPA_PLATFORM="xcb", WINIT_UNIX_BACKEND="x11",
             GTK_IM_MODULE="gtk-im-context-simple", XMODIFIERS="@im=none",
         )
-        check_tray = tray_check(args.tray_loss) if args.tray or args.tray_loss else None
+        check_tray = None
+        if args.tray or args.tray_loss:
+            if args.binary.name == "txtreader-cxx-qt":
+                check_tray = xembed_check(stack, root, args.tray_loss)
+            else:
+                check_tray = tray_check(args.tray_loss)
         run_reader(args.binary.resolve(), root, check_tray, args.scenario)
