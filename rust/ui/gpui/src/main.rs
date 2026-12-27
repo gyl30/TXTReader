@@ -412,6 +412,9 @@ impl Reader {
     fn sidebar(&self, s: &Screen, cx: &mut Context<Self>) -> Div {
         let p = s.theme.palette();
         let mut list = div().id("list").flex_1().overflow_y_scroll();
+        if !s.empty_hint.is_empty() {
+            list = list.child(div().p_2().text_color(rgb(p.muted)).child(s.empty_hint));
+        }
         for (index, title) in s.items.iter().enumerate() {
             list = list.child(
                 div()

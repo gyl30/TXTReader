@@ -99,6 +99,7 @@ struct Ui {
     style: gtk_style::Style,
     navigation: Row,
     list: Combobox,
+    empty_hint: Label,
     query: SearchEntry,
     rule: Entry,
     #[cfg(target_os = "linux")]
@@ -193,6 +194,8 @@ impl Ui {
             }
         });
         navigation.append(list.clone(), Stretchy);
+        let empty_hint = Label::new("");
+        navigation.append(empty_hint.clone(), Stretchy);
         let previous = action(&mut navigation, tx, "上组", Action::ListPage(-1));
         let next = action(&mut navigation, tx, "下组", Action::ListPage(1));
         let delete = action(&mut navigation, tx, "删除书签", Action::DeleteMark);
@@ -289,6 +292,7 @@ impl Ui {
             style,
             navigation,
             list,
+            empty_hint,
             query,
             rule,
             #[cfg(target_os = "linux")]
@@ -418,6 +422,14 @@ impl Ui {
             state(&mut self.next, s.paged(), s.can_next_group);
         }
         if old.is_none_or(|o| o.items_revision != s.items_revision) {
+            if s.empty_hint.is_empty() {
+                self.empty_hint.hide();
+                self.list.show();
+            } else {
+                self.list.hide();
+                self.empty_hint.set_text(&s.empty_hint.replace('\n', "，"));
+                self.empty_hint.show();
+            }
             self.list.clear();
             for item in s.items.iter() {
                 self.list.append(&item.replace('\0', " "));

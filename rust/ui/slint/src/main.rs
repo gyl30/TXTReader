@@ -93,6 +93,7 @@ slint::slint! {
         in property <color> heading-ink;
         in property <[Paragraph]> paragraphs;
         in property <[string]> items;
+        in property <string> empty-hint;
         in property <int> selected;
         in property <[string]> tools;
         in property <string> mark-label;
@@ -103,6 +104,7 @@ slint::slint! {
         in property <bool> prev-group;
         in property <bool> next-group;
         in property <bool> loaded;
+        in property <bool> has-matches;
         in property <bool> scrolling;
         in property <color> match-bg;
         in property <color> match-fg;
@@ -285,8 +287,8 @@ slint::slint! {
                                     }
                                 }
                                 Button{text:root.editing-rule?"应用":"查找";clicked=>{root.apply-query();}}
-                                if !root.editing-rule && root.query!="":Button{text:"上一个";clicked=>{root.command(Command.prev-hit);keys.focus();}}
-                                if !root.editing-rule && root.query!="":Button{text:"下一个";clicked=>{root.command(Command.next-hit);keys.focus();}}
+                                if !root.editing-rule:Button{text:"上一个";enabled:root.has-matches;clicked=>{root.command(Command.prev-hit);keys.focus();}}
+                                if !root.editing-rule:Button{text:"下一个";enabled:root.has-matches;clicked=>{root.command(Command.next-hit);keys.focus();}}
                                 Button{text:root.editing-rule?"取消":"关闭查找";clicked=>{root.close-query();}}
                             }
                         }
@@ -334,6 +336,7 @@ slint::slint! {
                                 content-width: self.visible-width;
                                 VerticalLayout{
                                     spacing:2px;
+                                    if root.empty-hint!="":Text{text:root.empty-hint;wrap:word-wrap;color:Skin.text;}
                                     for item[i] in root.items:Rectangle{
                                         height:max(34px,item-label.preferred-height + 10px);
                                         accessible-role:button;
@@ -585,6 +588,7 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     ui.set_prev_group(s.can_prev_group);
     ui.set_next_group(s.can_next_group);
     ui.set_loaded(s.loaded);
+    ui.set_has_matches(s.has_matches);
     ui.set_scrolling(s.scrolling);
     ui.set_match_bg(Color::from_argb_encoded(0xff000000 | s.match_bg));
     ui.set_match_fg(Color::from_argb_encoded(0xff000000 | s.match_fg));
@@ -655,6 +659,7 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     ui.set_search_label(s.search_label.into());
     ui.set_progress_label(s.progress_label.into());
     if revisions.items.replace(Some(s.items_revision)) != Some(s.items_revision) {
+        ui.set_empty_hint(s.empty_hint.into());
         ui.set_items(strings(s.items.iter().map(|v| v.as_str().into())));
     }
     ui.set_selected(s.selected.map_or(-1, |v| v as i32));

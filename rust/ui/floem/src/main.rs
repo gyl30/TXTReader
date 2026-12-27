@@ -310,6 +310,11 @@ impl Model {
         self.list.set(Some(list.id()));
         v_stack((
             self.commands(commands::TABS),
+            label(move || s.with(|a| a.empty_hint)).style(move |st| {
+                st.padding(7)
+                    .width_full()
+                    .apply_if(s.with(|a| a.empty_hint.is_empty()), |st| st.hide())
+            }),
             list,
             self.controls(vec![
                 ("上组", Action::ListPage(-1)),

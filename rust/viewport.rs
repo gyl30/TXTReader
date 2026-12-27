@@ -277,7 +277,7 @@ impl Viewport {
             let mut job = LayoutJob::default();
             job.wrap.max_width = width;
             let mut starts = Vec::new();
-            let mut gap = 0.;
+            let mut headings = Vec::new();
             for range in paragraph_ranges(text, block.clone()) {
                 let first = starts.is_empty();
                 if !first {
@@ -299,9 +299,7 @@ impl Viewport {
                 starts.push(range.start);
                 let mut paragraph = format.clone();
                 if heading {
-                    if index == 0 && first {
-                        gap = (style.font_size * 1.4).min(height * 0.2);
-                    }
+                    headings.push(starts.len() - 1);
                     paragraph.color =
                         crate::appearance::rgb(txtreader_core::background::heading_ink(style));
                 }
@@ -309,10 +307,18 @@ impl Viewport {
             }
             let mut galley = ui.painter().layout_job(job);
             let rows = Arc::make_mut(&mut galley);
+            let mut gap = 0.;
+            let mut paragraph = 0;
+            let mut headings = headings.into_iter().peekable();
             for row in &mut rows.rows {
+                if headings.next_if_eq(&paragraph).is_some() {
+                    gap += (style.font_size * crate::history::FONT_LINE_RATIO)
+                        .min((height - line).max(0.));
+                }
                 row.pos.y += gap;
                 if row.ends_with_newline {
                     gap += paragraph_gap;
+                    paragraph += 1;
                 }
             }
             if index + 1 < self.blocks.len() && text.as_bytes()[block.end - 1] == b'\n' {
@@ -320,7 +326,7 @@ impl Viewport {
             }
             rows.rect.max.y += gap;
             rows.mesh_bounds.max.y += gap;
-            Block::new(starts, galley)
+            Block::new(starts, galley, paragraph_gap)
         };
         let pending = std::mem::take(&mut self.pending);
         let moving = pending != Scroll::default()
@@ -485,6 +491,7 @@ impl Page {
 struct Block {
     y: f32,
     galley: Arc<Galley>,
+    paragraph_gap: f32,
     lines: Vec<Range<usize>>,
 }
 
@@ -493,26 +500,34 @@ impl Block {
         self.y + self.galley.size().y
     }
 
-    // The first row includes the opening margin, the last the gap to the next block.
+    // Qt assigns each paragraph gap to the preceding line and the space
+    // above a chapter heading to the heading itself.
     fn row_top(&self, row: usize) -> f32 {
         if row == 0 {
-            0.
+            return 0.;
+        }
+        if row == self.lines.len() {
+            return self.galley.size().y;
+        }
+        self.row_bottom(&self.galley.rows[row - 1])
+    }
+
+    fn row_bottom(&self, row: &egui::epaint::text::PlacedRow) -> f32 {
+        if row.ends_with_newline {
+            row.max_y() + self.paragraph_gap
         } else {
-            self.galley
-                .rows
-                .get(row)
-                .map_or(self.galley.size().y, |r| r.min_y())
+            row.max_y()
         }
     }
 
     fn row_at(&self, y: f32) -> usize {
         self.galley
             .rows
-            .partition_point(|r| self.y + r.max_y() <= y)
+            .partition_point(|r| self.y + self.row_bottom(r) <= y)
             .min(self.lines.len() - 1)
     }
 
-    fn new(starts: Vec<usize>, galley: Arc<Galley>) -> Self {
+    fn new(starts: Vec<usize>, galley: Arc<Galley>, paragraph_gap: f32) -> Self {
         let mut paragraphs = starts.into_iter();
         let mut start = paragraphs.next().unwrap();
         let mut chars = galley.text().chars();
@@ -538,6 +553,7 @@ impl Block {
         Self {
             y: 0.,
             galley,
+            paragraph_gap,
             lines,
         }
     }

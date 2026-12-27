@@ -42,11 +42,10 @@ impl Search {
     }
 
     pub fn position_label(&self) -> String {
-        let current = if self.hits.is_empty() {
-            0
-        } else {
-            self.selected + 1
-        };
+        if self.hits.is_empty() {
+            return String::new();
+        }
+        let current = self.selected + 1;
         format!(
             "{current} / {}{}",
             self.hits.len(),

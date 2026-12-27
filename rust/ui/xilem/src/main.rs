@@ -278,6 +278,7 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
     let sidebar = screen.sidebar.then(|| {
         sized_box(flex_col((
             c.group(&screen, &commands::TABS),
+            (!screen.empty_hint.is_empty()).then(|| label(screen.empty_hint).color(color(p.muted))),
             portal(flex_col(items).cross_axis_alignment(CrossAxisAlignment::Fill)).flex(1.),
             screen.paged().then(|| {
                 flex_row((
@@ -360,6 +361,7 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
                 label(screen.chapter_label.clone())
                     .text_size(13.)
                     .color(color(p.muted))
+                    .prop(LineBreaking::Clip)
                     .flex(1.),
                 line_buttons.then(|| c.command(&screen, "卷首", Action::Home)),
                 c.command(&screen, "上页", Action::Page(-1)),

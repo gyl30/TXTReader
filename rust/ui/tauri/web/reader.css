@@ -78,6 +78,7 @@ aside {
 }
 section:first-child button { flex: 1; }
 section:last-child { justify-content: center; border-top: 1px solid var(--border); }
+#empty-hint { padding: 12px 8px; text-align: center; white-space: pre-line; }
 #list { overflow: auto; flex: 1; }
 #reader:is([data-theme=light],[data-theme=dark]) {
     section:first-child { gap: 0; padding: 0; }

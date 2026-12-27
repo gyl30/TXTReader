@@ -562,6 +562,9 @@ impl Reader {
         let mut center = row![].spacing(1).height(Fill);
         if s.sidebar {
             let mut list = column![].spacing(3);
+            if !s.empty_hint.is_empty() {
+                list = list.push(text(s.empty_hint).size(14));
+            }
             for (i, label) in s.items.iter().enumerate() {
                 list = list.push(
                     button(text(label).size(15))
@@ -671,10 +674,13 @@ impl Reader {
         layout = layout.push(center);
         if chrome && s.loaded {
             let mut footer = row![
-                text(&s.chapter_label)
-                    .size(14)
-                    .width(Fill)
-                    .wrapping(text::Wrapping::None),
+                container(
+                    text(&s.chapter_label)
+                        .size(14)
+                        .wrapping(text::Wrapping::None)
+                )
+                .width(Fill)
+                .clip(true),
                 control("上页", Action::Page(-1))
             ]
             .align_y(iced::Center)

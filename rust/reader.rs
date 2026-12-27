@@ -23,10 +23,7 @@ impl Reader {
     }
 
     pub fn chapter(&self) -> usize {
-        self.book
-            .chapters
-            .partition_point(|c| c.offset <= self.view.position())
-            .saturating_sub(1)
+        self.book.chapter_at(self.view.position())
     }
 
     pub fn change_chapter(&mut self, delta: isize) {

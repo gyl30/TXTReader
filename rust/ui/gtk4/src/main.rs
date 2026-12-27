@@ -514,7 +514,7 @@ impl Ui {
         dialog.present();
     }
 
-    fn report_visible(&self, s: &Screen) {
+    fn report_visible(&self, s: &Screen, model: &mut Desktop) {
         if !s.loaded || !self.body.is_mapped() {
             return;
         }
@@ -522,6 +522,16 @@ impl Ui {
         let start = buffer.start_iter();
         let mut next = start;
         let rect = self.body.visible_rect();
+        if s.scroll_y == 0.
+            && let Some(at) = s.active_hit
+        {
+            let it = buffer.iter_at_offset(s.body[..at].chars().count() as i32);
+            model.report_match(
+                s.body_revision,
+                self.body.iter_location(&it).y() - rect.y(),
+                rect.height(),
+            );
+        }
         while self.body.forward_display_line(&mut next) {
             let bounds = self.body.iter_location(&next);
             if bounds.y() + bounds.height() > rect.y() + rect.height() {
@@ -600,6 +610,10 @@ impl Ui {
             while let Some(row) = self.list.first_child() {
                 self.list.remove(&row);
             }
+            let hint = Label::new(Some(s.empty_hint));
+            hint.set_wrap(true);
+            hint.set_margin_top(12);
+            self.list.set_placeholder(Some(&hint));
             for item in s.items.iter() {
                 let label = Label::new(Some(item));
                 label.set_tooltip_text(Some(item));
@@ -769,6 +783,10 @@ fn main() {
     let mut last = Instant::now();
     let mut size = (0, 0);
     let mut timer = None;
+    let frame = || ui.body.frame_clock().map(|clock| clock.frame_counter());
+    // Before GTK has laid out the new buffer, iter_location can still report
+    // heights from the previous page and incorrectly trigger a second jump.
+    let mut pending_layout = frame();
     while ui.window.is_visible() || hidden.get() {
         let interval = Duration::from_millis(if screen.scrolling || screen.busy {
             24
@@ -785,7 +803,9 @@ fn main() {
         ctx.iteration(true);
         let mut changed = false;
         let mut focus_marks = false;
-        ui.report_visible(&screen);
+        if pending_layout != frame() {
+            ui.report_visible(&screen, &mut model);
+        }
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 #[cfg(all(feature = "tray", target_os = "linux"))]
@@ -867,6 +887,9 @@ fn main() {
                 tray.set_theme(next.theme);
             }
             ui.render(&next, Some(&screen));
+            if next.body_revision != screen.body_revision {
+                pending_layout = frame();
+            }
             if focus_marks
                 && next.enabled(&Action::DeleteMark)
                 && let Some(row) = ui.list.selected_row()

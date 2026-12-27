@@ -139,6 +139,7 @@ struct Ui {
     divider: Frame,
     side: Flex,
     list: HoldBrowser,
+    empty_hint: Frame,
     viewport: Group,
     body: page::Body,
     family: Choice,
@@ -247,6 +248,10 @@ impl Ui {
         }
         tabs.end();
         side.fixed(&tabs, 32);
+        let mut empty_hint = Frame::default();
+        empty_hint.set_align(
+            fltk::enums::Align::Inside | fltk::enums::Align::Top | fltk::enums::Align::Wrap,
+        );
         let mut list = HoldBrowser::default();
         list.set_format_char('\u{1f}');
         list.set_text_size(14);
@@ -360,6 +365,7 @@ impl Ui {
             divider,
             side,
             list,
+            empty_hint,
             viewport,
             body,
             family,
@@ -404,6 +410,7 @@ impl Ui {
         self.side.set_frame(FrameType::FlatBox);
         self.side.set_color(Color::from_hex(p.sidebar));
         self.list.set_color(Color::from_hex(p.sidebar));
+        self.empty_hint.set_label_color(Color::from_hex(p.text));
         self.list.set_selection_color(Color::from_hex(p.accent));
         self.search.set_color(Color::from_hex(p.base));
         self.search.set_text_color(Color::from_hex(p.text));
@@ -520,6 +527,10 @@ impl Ui {
             || previous
                 .is_none_or(|p| p.items_revision != state.items_revision || p.tab != state.tab)
         {
+            self.empty_hint.set_label(state.empty_hint);
+            visible(&mut self.empty_hint, !state.empty_hint.is_empty());
+            visible(&mut self.list, state.empty_hint.is_empty());
+            self.side.recalc();
             self.list.clear();
             draw::set_font(Font::Helvetica, self.list.text_size());
             let width = self.side.w() - app::scrollbar_size() - 14;

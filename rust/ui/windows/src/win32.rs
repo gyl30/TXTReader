@@ -37,6 +37,7 @@ const FONT_FAMILY: usize = 10;
 const RESET_FONT: usize = 11;
 const START: usize = 12;
 const WELCOME: usize = 13;
+const EMPTY_HINT: usize = 14;
 // The SDK defines TBM_GETPOS as WM_USER, which windows-rs does not re-export.
 const TBM_GETPOS: u32 = WM_USER;
 const FIRST_ACTION: usize = 100;
@@ -309,6 +310,7 @@ struct Window {
     body: HWND,
     welcome: HWND,
     list: HWND,
+    empty_hint: HWND,
     progress: HWND,
     status: HWND,
     theme: HWND,
@@ -401,6 +403,7 @@ impl Window {
                 0,
                 ES_MULTILINE | ES_READONLY | WS_VSCROLL.0 as i32,
             )?;
+            let empty_hint = child(hwnd, w!("STATIC"), "", EMPTY_HINT, 0)?;
             let list = child(
                 hwnd,
                 w!("LISTBOX"),
@@ -432,6 +435,7 @@ impl Window {
                 body,
                 welcome,
                 list,
+                empty_hint,
                 status,
                 progress,
                 theme,
@@ -517,7 +521,23 @@ impl Window {
             48,
             !s.loaded,
         );
-        place(self.list, 6, bar + extra + 9, left - 10, height, sidebar);
+        let show_hint = !s.empty_hint.is_empty();
+        place(
+            self.list,
+            6,
+            bar + extra + 9,
+            left - 10,
+            height,
+            sidebar && !show_hint,
+        );
+        place(
+            self.empty_hint,
+            10,
+            bar + extra + 12,
+            left - 18,
+            height,
+            sidebar && show_hint,
+        );
         place(
             self.status,
             10,
@@ -595,6 +615,7 @@ impl Window {
                     || p.fullscreen != s.fullscreen
                     || p.sidebar != s.sidebar
                     || p.sidebar_width != s.sidebar_width
+                    || p.empty_hint != s.empty_hint
             })
         {
             self.layout(&s)?;
@@ -611,6 +632,7 @@ impl Window {
                 for handle in [
                     self.hwnd,
                     self.list,
+                    self.empty_hint,
                     self.query,
                     self.status,
                     self.theme,
@@ -679,6 +701,7 @@ impl Window {
         }
         let list_changed = previous.is_none_or(|p| p.items_revision != s.items_revision);
         if list_changed {
+            set_text(self.empty_hint, s.empty_hint);
             unsafe {
                 SendMessageW(self.list, LB_RESETCONTENT, None, None);
                 for title in s.items.iter() {

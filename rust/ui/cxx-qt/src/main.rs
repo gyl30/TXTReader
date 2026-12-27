@@ -56,6 +56,7 @@ mod ffi {
         progress_label: String,
         search_label: String,
         items: Vec<String>,
+        empty_hint: String,
         items_revision: u64,
         body_revision: u64,
         book_revision: u64,
@@ -105,6 +106,7 @@ mod ffi {
         fn resize(self: &mut Model, w: i32, h: i32);
         fn busy(self: &Model) -> bool;
         fn visible(self: &Model, revision: u64, end: usize);
+        fn match_line(self: &mut Model, revision: u64, top: i32, height: i32);
         fn recent(self: &Model) -> Vec<String>;
         fn open_recent(self: &mut Model, i: usize);
         fn snapshot(self: &Model, previous_items: u64) -> Snapshot;
@@ -177,6 +179,10 @@ impl Model {
 
     fn visible(&self, revision: u64, end: usize) {
         self.0.report_visible(revision, end);
+    }
+
+    fn match_line(&mut self, revision: u64, top: i32, height: i32) {
+        self.0.report_match(revision, top, height);
     }
 
     fn recent(&self) -> Vec<String> {
@@ -252,6 +258,7 @@ impl Model {
             chapter_label: s.chapter_label,
             progress_label: s.progress_label,
             search_label: s.search_label,
+            empty_hint: s.empty_hint.into(),
             items: if previous_items == s.items_revision {
                 Vec::new()
             } else {

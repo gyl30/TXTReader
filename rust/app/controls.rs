@@ -92,9 +92,14 @@ impl App {
                 i.events
                     .retain(|event| !matches!(event,egui::Event::Text(s) if s=="/"))
             });
-        } else if pressed(Key::ArrowDown) || pressed(Key::J) {
+        } else if pressed(Key::J) || pressed(Key::K) {
+            let distance = self.history.preferences.line_height().round();
+            reader
+                .view
+                .scroll(if pressed(Key::K) { -distance } else { distance });
+        } else if pressed(Key::ArrowDown) {
             reader.view.scroll_lines(1.);
-        } else if pressed(Key::ArrowUp) || pressed(Key::K) {
+        } else if pressed(Key::ArrowUp) {
             reader.view.scroll_lines(-1.);
         } else if pressed(Key::PageDown) || pressed(Key::Space) {
             reader.view.scroll_pages(1.);

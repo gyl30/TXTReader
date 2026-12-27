@@ -156,6 +156,9 @@ function render(screen) {
     const list = $("#list");
     const replaced = screen.items_revision !== old?.items_revision;
     if (replaced) {
+        const hint = $("#empty-hint");
+        hint.textContent = screen.empty_hint;
+        hint.hidden = !screen.empty_hint;
         list.replaceChildren(...screen.items.map((text, index) => {
             const button = document.createElement("button");
             button.textContent = button.title = text;

@@ -99,6 +99,15 @@ impl Reader {
         }
         let footer = state.paged() || matches!(state.tab, Panel::Recent | Panel::Marks);
         let count = ((h - if footer { 80. } else { 40. }) / 32.) as usize;
+        if !state.empty_hint.is_empty() {
+            for (i, line) in state.empty_hint.lines().enumerate() {
+                self.canvas.label(
+                    Bounds(10., top + 38. + i as f32 * 24., self.sidebar - 20., 24.),
+                    line,
+                    state.theme.palette().text,
+                );
+            }
+        }
         self.list_extent = state.items.len().saturating_sub(count);
         self.list_offset = self.list_offset.min(self.list_extent);
         for (i, title) in state

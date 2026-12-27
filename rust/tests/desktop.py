@@ -150,6 +150,8 @@ def run_reader(binary, root, check_tray, visual):
                 entries = json.loads(path.read_text())["recent"]
                 return entries[0]["bookmarks"] if entries else []
 
+            # Opening an empty bookmark list must leave reading shortcuts available.
+            send("apostrophe")
             send("j", "j", "j", "j", "bracketleft", "bracketleft")
             send("m")
             initial = wait_for(bookmarks, "书签未写入")

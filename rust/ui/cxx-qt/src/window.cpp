@@ -40,6 +40,7 @@ class Window final : public QMainWindow
     QSplitter* split = new QSplitter;
     QWidget* sidebar = new QWidget;
     QListWidget* items = new QListWidget;
+    QLabel* emptyHint = new QLabel;
     QTextEdit* text = new QTextEdit;
     QSlider* progress = new QSlider(Qt::Horizontal);
     QLabel* status = new QLabel;
@@ -279,6 +280,19 @@ class Window final : public QMainWindow
     {
         if (!s.loaded || s.body.empty() || text->viewport()->height() < 1)
             return;
+        if (s.scroll_y == 0)
+        {
+            for (const auto& hit : s.hits)
+            {
+                if (hit.active)
+                {
+                    QTextCursor match(text->document());
+                    match.setPosition(hit.start);
+                    model.match_line(s.body_revision, text->cursorRect(match).top(), text->viewport()->height());
+                    break;
+                }
+            }
+        }
         auto cursor = QTextCursor(text->document());
         while (cursor.movePosition(QTextCursor::Down))
         {
@@ -350,6 +364,9 @@ class Window final : public QMainWindow
                 recent->setVisible(recent->count() > 0);
                 recentTitle->setVisible(recent->count() > 0);
             }
+            emptyHint->setText(string(s.empty_hint));
+            emptyHint->setVisible(!s.empty_hint.empty());
+            items->setVisible(s.empty_hint.empty());
             items->clear();
             for (const auto& item : s.items)
             {
@@ -417,8 +434,7 @@ class Window final : public QMainWindow
             } while (block.movePosition(QTextCursor::NextBlock));
             block.endEditBlock();
         }
-        if (s.scrolling || changed)
-            text->verticalScrollBar()->setValue(qRound(s.scroll_y));
+        text->verticalScrollBar()->setValue(qRound(s.scroll_y));
         reportVisible(s);
         const bool fast = s.scrolling || model.busy();
         timer.setInterval(fast ? 24 : 100);
@@ -612,6 +628,10 @@ class Window final : public QMainWindow
                                                                        : i == 1 ? Command::Marks
                                                                                 : Command::Matches); });
         layout->addWidget(tabs);
+        emptyHint->setWordWrap(true);
+        emptyHint->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+        emptyHint->setMargin(12);
+        layout->addWidget(emptyHint, 1);
         layout->addWidget(items);
         footer = new QToolBar;
         layout->addWidget(footer);

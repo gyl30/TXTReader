@@ -119,3 +119,38 @@ fn escape_cancels_clear_without_changing_history() {
     assert!(!app.confirm_clear);
     assert_eq!(app.history.recent.len(), 1);
 }
+
+#[test]
+fn keyboard_scroll_counts_pixels_through_chapter_and_paragraph_space() {
+    let text = (1..=3)
+        .map(|i| {
+            format!(
+                "第{i}章 夜航\n风从河面吹来。\n船尾的灯亮了。\n岸边有人招手。\n钟声传到对岸。\n"
+            )
+        })
+        .collect::<String>();
+    let mut app = reading(text.clone());
+    let ctx = egui::Context::default();
+    press(&mut app, &ctx, Key::Home, "");
+    for i in 1..=2 {
+        let start = text.find(&format!("第{i}章")).unwrap();
+        let second = start + text[start..].find("船尾").unwrap();
+        for _ in 0..2 {
+            press(&mut app, &ctx, Key::J, "j");
+        }
+        press(&mut app, &ctx, Key::M, "m");
+        assert_eq!(app.history.current().bookmarks.last(), Some(&start));
+        for _ in 0..2 {
+            press(&mut app, &ctx, Key::J, "j");
+        }
+        press(&mut app, &ctx, Key::M, "m");
+        assert_eq!(app.history.current().bookmarks.last(), Some(&second));
+        for _ in 0..4 {
+            press(&mut app, &ctx, Key::K, "k");
+        }
+        assert_eq!(app.reader.as_ref().unwrap().view.position(), start);
+        for _ in 0..2 {
+            press(&mut app, &ctx, Key::CloseBracket, "]");
+        }
+    }
+}

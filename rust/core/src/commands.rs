@@ -34,6 +34,10 @@ impl Command {
 }
 
 use Group::*;
+pub const EMPTY_BOOKMARKS: &str = "还没有书签\n在正文上点右键添加，或按 M";
+pub const NO_RESULTS: &str = "找到 0 个结果";
+pub const EMPTY_MATCHES: &str = "没有搜索结果\n按 / 搜索全文";
+
 pub const READING: [Command; 4] = [
     Command::new(Reading, "目录", "", Action::ToggleSidebar),
     Command::new(Reading, "上章", "[[", Action::Chapter(-1)),

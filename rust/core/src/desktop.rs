@@ -28,10 +28,7 @@ struct Reading {
 
 impl Reading {
     fn chapter(&self) -> usize {
-        self.book
-            .chapters
-            .partition_point(|c| c.offset <= self.position)
-            .saturating_sub(1)
+        self.book.chapter_at(self.position)
     }
 
     fn lines<'a>(&'a self, layout: &'a Layout) -> Lines<'a> {
@@ -51,19 +48,28 @@ impl Reading {
         self.lines(layout).forward(self.position, layout.rows)
     }
 
+    fn row_height(&self, layout: &Layout, prefs: &Preferences) -> f32 {
+        let mut step = prefs.line_height();
+        let chapter = &self.book.chapters[self.chapter()];
+        if chapter.offset == self.position && !matches!(chapter.title.as_str(), "[全文]" | "[前言]")
+        {
+            step += prefs.font_size * history::FONT_LINE_RATIO;
+        }
+        if self.book.text[self.top_line(layout)].ends_with('\n') {
+            step += history::paragraph_gap(prefs.font_size);
+        }
+        step
+    }
+
     fn scroll_rows(&mut self, layout: &Layout, prefs: &Preferences, end: usize) {
-        let line = prefs.line_height();
-        while self.pixels >= line && self.position < end {
-            let mut step = line;
-            let chapter = &self.book.chapters[self.chapter()];
-            if chapter.offset == self.position
-                && !matches!(chapter.title.as_str(), "[全文]" | "[前言]")
-            {
-                step += prefs.font_size * history::FONT_LINE_RATIO;
-            }
-            if self.book.text[self.top_line(layout)].ends_with('\n') {
-                step += history::paragraph_gap(prefs.font_size);
-            }
+        while self.pixels < 0. && self.position > 0 {
+            self.position = self.lines(layout).backward(self.position, 1);
+            self.anchor = Anchor::Text(self.position);
+            self.pixels += self.row_height(layout, prefs);
+        }
+        self.pixels = self.pixels.max(0.);
+        while self.pixels >= prefs.line_height() && self.position < end {
+            let step = self.row_height(layout, prefs);
             if self.pixels < step {
                 break;
             }
@@ -191,6 +197,7 @@ impl Page {
 #[derive(Default)]
 struct ViewCache {
     visible: crate::VisiblePage,
+    match_scroll: Option<f32>,
     items: OnceLock<Arc<Vec<String>>>,
     page: OnceLock<Page>,
     items_revision: u64,
@@ -381,6 +388,16 @@ impl Desktop {
         }
     }
 
+    /// Native text widgets can refine the row estimate after laying out the page.
+    /// Qt aligns the top of the matching line with the middle of the viewport.
+    pub fn report_match(&mut self, revision: u64, top: i32, height: i32) {
+        if revision == self.cache.body_revision && height > 0 {
+            let delta = top as f32 - height as f32 * 0.5;
+            self.cache.match_scroll =
+                (delta > 0. && delta < self.preferences().line_height()).then_some(delta);
+        }
+    }
+
     fn visible_end(&self) -> Option<usize> {
         let r = self.reading.as_ref()?;
         let page = self.cache.page.get()?;
@@ -410,11 +427,11 @@ impl Desktop {
             .as_ref()
             .map(|r| (r.position, r.search.active()));
         if matches!(action, Tick | Resize { .. })
-            && let Some(start) = self.reflow_target()
+            && let Some((start, pixels)) = self.reflow_target()
             && let Some(r) = &mut self.reading
         {
             r.position = start;
-            r.pixels = 0.;
+            r.pixels = pixels;
         }
         let mut new_book = false;
         let mut new_search = matches!(action, Search(_));
@@ -550,6 +567,7 @@ impl Desktop {
         {
             self.cache.page.take();
             self.cache.visible = crate::VisiblePage::default();
+            self.cache.match_scroll = None;
             self.cache.body_revision += 1;
         }
         self.dirty |= before != self.history.preferences;
@@ -601,6 +619,17 @@ impl Desktop {
             Page(n) => lines = n.saturating_mul(layout.rows as i32),
             HalfPage(n) => lines = n.saturating_mul(layout.rows.div_ceil(2) as i32),
             Lines(n) => lines = n,
+            ScrollLine { backwards } => {
+                let end = visible_end.unwrap_or_else(|| r.page_end(&layout));
+                if !backwards && end == text.len() {
+                    self.scroll = None;
+                    return;
+                }
+                let distance = prefs.line_height().round();
+                r.anchor = Anchor::Text(r.position);
+                r.pixels += if backwards { -distance } else { distance };
+                r.scroll_rows(&layout, prefs, end);
+            }
             Home => r.move_to_row(0),
             End | Jump(1.) => {
                 self.scroll = None;
@@ -750,12 +779,20 @@ impl Desktop {
         self.reflow_target().is_some()
     }
 
-    fn reflow_target(&self) -> Option<usize> {
+    fn reflow_target(&self) -> Option<(usize, f32)> {
         let r = self.reading.as_ref()?;
         let end = self.visible_end()?;
         match r.anchor {
-            Anchor::Match(at) if at > r.position && at + r.search.query.len() > end => Some(at),
-            Anchor::End if end < r.book.text.len() => Some(end),
+            Anchor::Match(at) => {
+                if r.pixels == 0.
+                    && self.scroll.is_none()
+                    && let Some(delta) = self.cache.match_scroll
+                {
+                    return Some((r.position, delta));
+                }
+                (at > r.position && at + r.search.query.len() > end).then_some((at, 0.))
+            }
+            Anchor::End if end < r.book.text.len() => Some((end, 0.)),
             _ => None,
         }
     }
@@ -791,7 +828,9 @@ impl Desktop {
                     (self.list_base..end)
                         .map(|i| match self.tab {
                             Tab::Chapters => r.book.chapters[i].title.clone(),
-                            Tab::Marks => excerpt(text, self.history.current().bookmarks[i]),
+                            Tab::Marks => {
+                                r.book.bookmark_label(self.history.current().bookmarks[i])
+                            }
                             Tab::Matches => excerpt(text, r.search.hits[i]),
                             Tab::Recent => unreachable!(),
                         })
@@ -820,6 +859,11 @@ impl Desktop {
             progress_label: String::new(),
             search_label: String::new(),
             items: self.list_items(end),
+            empty_hint: match self.tab {
+                Tab::Marks if end == 0 => crate::commands::EMPTY_BOOKMARKS,
+                Tab::Matches if end == 0 => crate::commands::EMPTY_MATCHES,
+                _ => "",
+            },
             items_revision: self.cache.items_revision,
             body_revision: self.cache.body_revision,
             book_revision: self.cache.book_revision,
@@ -911,10 +955,12 @@ impl Desktop {
                 chapter + 1,
                 r.book.chapters.len()
             );
-            if !screen.query.is_empty() {
+            if screen.has_matches {
                 screen.status.push_str("   搜索 ");
                 screen.search_label = r.search.position_label();
                 screen.status.push_str(&screen.search_label);
+            } else if self.tab == Tab::Matches && !screen.query.is_empty() {
+                screen.chapter_label = crate::commands::NO_RESULTS.into();
             }
             screen.status.push_str("  ");
             screen.status.push_str(&r.book.chapters[chapter].title);
@@ -949,8 +995,11 @@ impl Desktop {
             ("u", true) => HalfPage(-1),
             ("f", true) => Page(1),
             ("b", true) => Page(-1),
-            ("j" | "down", false) => Lines(1),
-            ("k" | "up", false) => Lines(-1),
+            ("j" | "k", false) => ScrollLine {
+                backwards: key == "k",
+            },
+            ("down", false) => Lines(1),
+            ("up", false) => Lines(-1),
             ("pagedown" | " ", false) => Page(1),
             ("pageup", false) => Page(-1),
             ("home", false) => Home,

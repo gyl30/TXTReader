@@ -93,6 +93,23 @@ impl From<Book> for Document {
 }
 
 impl Document {
+    pub fn chapter_at(&self, offset: usize) -> usize {
+        self.chapters
+            .partition_point(|c| c.offset <= offset)
+            .saturating_sub(1)
+    }
+
+    pub fn bookmark_label(&self, offset: usize) -> String {
+        let chapter = &self.chapters[self.chapter_at(offset)];
+        let excerpt = crate::search::excerpt(&self.text, offset);
+        let snippet = if excerpt == chapter.title {
+            "本章开头"
+        } else {
+            &excerpt
+        };
+        format!("{} · {snippet}", chapter.title)
+    }
+
     pub fn offset_at(&self, fraction: f32) -> usize {
         let units =
             (fraction.clamp(0., 1.) as f64 * self.units.last().unwrap().1 as f64).round() as usize;

@@ -163,7 +163,7 @@ impl App {
             let reader = self.reader.as_mut().unwrap();
             if reader.scrolling {
                 let prefs = &mut self.history.preferences;
-                for (name, delta) in [("减速", -1), ("加速", 1)] {
+                for (name, delta) in [("加速", 1), ("减速", -1)] {
                     if ui
                         .button(name)
                         .on_hover_text(format!("每 {} 毫秒滚动 1 像素", prefs.scroll_interval_ms()))
@@ -273,7 +273,7 @@ impl App {
         Panel::bottom("progress").show(ui, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(format!("进度: {progress:.2}%"));
-                if !reader.search.query.is_empty() {
+                if !reader.search.hits.is_empty() {
                     ui.separator();
                     ui.label(reader.search.position_label());
                 }
@@ -298,7 +298,15 @@ impl App {
                 .on_hover_text("使用指定编码重新打开");
                 ui.separator();
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(Label::new(&chapters[index].title).truncate());
+                    let empty_search = self.tab == Tab::Matches
+                        && !reader.search.query.is_empty()
+                        && reader.search.hits.is_empty();
+                    let title = if empty_search {
+                        commands::NO_RESULTS
+                    } else {
+                        &chapters[index].title
+                    };
+                    ui.add(Label::new(title).truncate());
                 });
             });
         });
@@ -355,9 +363,9 @@ impl App {
                 };
                 if count == 0 {
                     ui.weak(if tab == Tab::Marks {
-                        "按 M 添加书签"
+                        commands::EMPTY_BOOKMARKS
                     } else {
-                        "暂无搜索结果"
+                        commands::EMPTY_MATCHES
                     });
                 }
                 let mut scroll = ScrollArea::vertical().id_salt(tab);
@@ -377,7 +385,7 @@ impl App {
                                 let chapter = &reader.book.chapters[i];
                                 (chapter.offset, chapter.title.clone())
                             }
-                            Tab::Marks => (marks[i], excerpt(&reader.book.text, marks[i])),
+                            Tab::Marks => (marks[i], reader.book.bookmark_label(marks[i])),
                             Tab::Matches => {
                                 let offset = reader.search.hits[i];
                                 (offset, excerpt(&reader.book.text, offset))
@@ -391,7 +399,21 @@ impl App {
                                         .right_text("")
                                         .truncate(),
                                 )
-                                .on_hover_text(&label)
+                                .on_hover_ui(|ui| {
+                                    if tab == Tab::Matches {
+                                        ui.label(
+                                            &reader.book.chapters[reader.book.chapter_at(offset)]
+                                                .title,
+                                        );
+                                    }
+                                    ui.label(&label);
+                                    if tab == Tab::Marks {
+                                        ui.label(format!(
+                                            "进度: {:.2}%",
+                                            reader.book.percent(offset)
+                                        ));
+                                    }
+                                })
                             })
                             .inner;
                         if tab == Tab::Marks && ui.is_rect_visible(row.rect) {

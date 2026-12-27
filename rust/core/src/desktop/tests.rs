@@ -918,6 +918,42 @@ fn rendering_preserves_source_offsets_across_indents_and_heading_changes() {
 }
 
 #[test]
+fn measured_match_keeps_context_and_does_not_follow_manual_navigation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("查找.txt");
+    std::fs::write(&path, "甲\n乙\n丙\n月光\n河流\n岸边\n雾散\n").unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+    d.dispatch(Resize {
+        width: 380.,
+        height: 260.,
+    });
+    d.dispatch(Search("月光".into()));
+    let first = d.screen();
+    assert!(first.body.starts_with("丙\n月光"));
+    first.report_visible(first.body.len());
+    d.report_match(first.body_revision.wrapping_sub(1), 160, 260);
+    assert!(!d.needs_reflow());
+    d.report_match(first.body_revision, 160, 260);
+    assert!(d.needs_reflow());
+    d.dispatch(Tick);
+    let aligned = d.screen();
+    assert_eq!(aligned.scroll_y, 30.);
+    assert_eq!(aligned.active_hit, first.active_hit);
+    assert_eq!(aligned.progress, first.progress);
+    aligned.report_visible(aligned.body.len());
+    d.report_match(aligned.body_revision, 160, 260);
+    assert!(!d.needs_reflow());
+
+    d.dispatch(Lines(1));
+    let manual = d.screen();
+    assert!(manual.active_hit.is_some());
+    manual.report_visible(manual.body.len());
+    d.report_match(manual.body_revision, 160, 260);
+    assert!(!d.needs_reflow());
+}
+
+#[test]
 fn measured_clipping_reveals_the_active_match_and_book_end() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());
@@ -1019,5 +1055,115 @@ fn single_row_pages_step_over_empty_paragraphs_in_both_directions() {
     ] {
         d.dispatch(action);
         assert_eq!(d.screen().body.trim(), row);
+    }
+}
+
+#[test]
+fn bookmark_labels_identify_the_chapter_even_with_repeated_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    d.dispatch(ToggleMark);
+    d.dispatch(Lines(1));
+    d.dispatch(ToggleMark);
+    d.dispatch(Chapter(1));
+    d.dispatch(Lines(1));
+    d.dispatch(ToggleMark);
+    d.dispatch(Tab(crate::Tab::Marks));
+    let list = d.screen();
+    assert_eq!(list.items.len(), 3);
+    assert!(list.items[0].contains("本章开头"), "{:?}", list.items);
+    for (i, title) in [(1, "第1章 山海"), (2, "第2章 山海")] {
+        assert!(list.items[i].contains(title));
+        assert!(list.items[i].contains("山色空濛。"));
+    }
+    d.dispatch(Item(1));
+    assert_eq!(d.screen().chapter_label, "第1章 山海");
+    d.dispatch(DeleteMark);
+    assert_eq!(d.screen().items[1], list.items[2]);
+}
+
+#[test]
+fn bookmarks_keep_the_opening_text_under_synthetic_titles() {
+    for (text, title) in [
+        ("风从河面吹来。\n船尾的灯亮了。", "[全文]"),
+        ("风从河面吹来。\n第1章 夜航\n船尾的灯亮了。", "[前言]"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("夜航.txt");
+        std::fs::write(&path, text).unwrap();
+        let mut d = session(dir.path());
+        d.dispatch(Open(path));
+        d.dispatch(ToggleMark);
+        d.dispatch(Tab(crate::Tab::Marks));
+        let marks = d.screen();
+        assert_eq!(marks.items[0], format!("{title} · 风从河面吹来。"));
+    }
+}
+
+#[test]
+fn empty_lists_give_guidance_without_selectable_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    d.dispatch(Tab(crate::Tab::Marks));
+    let marks = d.screen();
+    assert!(marks.items.is_empty());
+    assert!(marks.empty_hint.contains("按 M"));
+    assert!(!marks.enabled(&DeleteMark));
+    d.dispatch(ToggleMark);
+    assert!(d.screen().empty_hint.is_empty());
+    d.dispatch(Search("找不到的词".into()));
+    let matches = d.screen();
+    assert!(matches.items.is_empty());
+    assert!(matches.empty_hint.contains("没有搜索结果"));
+    assert!(!matches.enabled(&NextMatch(false)));
+    assert!(matches.search_label.is_empty());
+    assert_eq!(matches.chapter_label, "找到 0 个结果");
+    d.dispatch(Search("溪流".into()));
+    assert!(d.screen().empty_hint.is_empty());
+    assert!(d.screen().enabled(&NextMatch(false)));
+}
+
+#[test]
+fn keyboard_scroll_counts_pixels_through_chapter_and_paragraph_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("夜航.txt");
+    let text = (1..=3)
+        .map(|i| {
+            format!(
+                "第{i}章 夜航\n风从河面吹来。\n船尾的灯亮了。\n岸边有人招手。\n钟声传到对岸。\n"
+            )
+        })
+        .collect::<String>();
+    std::fs::write(&path, &text).unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+    d.dispatch(Resize {
+        width: 800.,
+        height: 605.,
+    });
+    for i in 1..=2 {
+        let start = text.find(&format!("第{i}章")).unwrap();
+        let second = start + text[start..].find("船尾").unwrap();
+        let origin = d.screen();
+        for _ in 0..2 {
+            assert!(d.key("j", false, false));
+        }
+        d.key("m", false, false);
+        assert_eq!(d.recent()[0].bookmarks.last(), Some(&start));
+        assert_eq!(d.screen().scroll_y, 2. * origin.line_height().round());
+        for _ in 0..2 {
+            d.key("j", false, false);
+        }
+        d.key("m", false, false);
+        assert_eq!(d.recent()[0].bookmarks.last(), Some(&second));
+        for _ in 0..4 {
+            d.key("k", false, false);
+        }
+        assert_eq!(d.screen().body, origin.body);
+        assert_eq!(d.screen().scroll_y, 0.);
+        d.key("]", false, false);
+        d.key("]", false, false);
     }
 }

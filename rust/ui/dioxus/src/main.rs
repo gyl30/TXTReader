@@ -244,9 +244,13 @@ fn reader() -> Element {
             }
         } else if !ctrl && key == "'" {
             doc.write().key("'", false, false);
-            let _ = document::eval(
-                "requestAnimationFrame(()=>document.querySelector('#list button.active')?.focus())",
-            );
+            if doc.peek().screen().selected.is_some() {
+                let _ = document::eval(
+                    "requestAnimationFrame(()=>document.querySelector('#list button.active')?.focus())",
+                );
+            } else {
+                focus_paper();
+            }
         } else if key == "/" {
             show_find();
         } else if key == "escape" && !clear_pending && panel() != Panel::Reading {
@@ -390,6 +394,7 @@ fn reader() -> Element {
                                 button {aria_pressed:s.tab==tab,class:if s.tab==tab {"active"}else{""},onclick:move |_|send(Action::Tab(tab)),"{label}"}
                             }
                         }
+                        if !s.empty_hint.is_empty() { p {role:"status",white_space:"pre-line", "{s.empty_hint}"} }
                         SidebarEntries { doc, items:s.items.clone(), selected:s.selected }
                         if s.paged() || s.enabled(&Action::ClearRecent) || s.tab==Tab::Marks {
                             section {

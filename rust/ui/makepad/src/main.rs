@@ -89,6 +89,7 @@ live_design! {
                                 entries=<View>{
                                     flow:Down,spacing:8,
                                     recent_header=<View>{height:Fit,welcome_recent=<Label>{text:"最近阅读"}}
+                                    empty_hint=<Label>{width:Fill, height:Fit, draw_text:{wrap:Word}}
                                     list=<PortalList>{
                                         Row=<View>{height:Fit,padding:2,entry=<Button>{width:Fill, height:Fit,flow:RightWrap,label_walk:{width:Fill,height:Fit}}}
                                     }
@@ -257,7 +258,7 @@ impl App {
         self.ui
             .view(id!(reading_menu))
             .apply_over(cx, live! {draw_bg:{color:(sidebar)}});
-        for id in [id!(status), id!(result), id!(progress)] {
+        for id in [id!(status), id!(result), id!(progress), id!(empty_hint)] {
             self.ui
                 .label(id)
                 .apply_over(cx, live! {draw_text:{color:(muted)}});
@@ -397,6 +398,12 @@ impl App {
             .view(id!(side))
             .set_visible(cx, !state.loaded || state.sidebar);
         self.ui.view(id!(tabs)).set_visible(cx, state.loaded);
+        self.ui
+            .label(id!(empty_hint))
+            .set_text(cx, state.empty_hint);
+        self.ui
+            .label(id!(empty_hint))
+            .set_visible(cx, !state.empty_hint.is_empty());
         self.ui.view(id!(entries)).set_visible(cx, state.sidebar);
         self.ui.view(id!(tools)).set_visible(cx, !state.fullscreen);
         for id in [id!(welcome), id!(recent_header)] {
