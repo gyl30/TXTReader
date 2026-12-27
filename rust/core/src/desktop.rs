@@ -761,6 +761,11 @@ impl Desktop {
         let sidebar = prefs.sidebar;
         let text = &r.book.text;
         let marks = self.history.current().bookmarks.len();
+        let follow_selection = match self.tab {
+            crate::Tab::Chapters | crate::Tab::Marks => true,
+            crate::Tab::Matches => matches!(action, NextMatch(_)),
+            crate::Tab::Recent => false,
+        };
         let mut lines = 0;
         if let Some((unit, true)) = action.page_turn()
             && let Some(start) = self.previous_pages.pop_back()
@@ -769,7 +774,9 @@ impl Desktop {
                 r.position = start.row;
                 r.pixels = start.pixels;
                 r.anchor = Anchor::Text(start.saved_position);
-                self.reveal();
+                if follow_selection {
+                    self.reveal();
+                }
                 return;
             }
             self.previous_pages.clear();
@@ -920,7 +927,9 @@ impl Desktop {
                 }
             }
         }
-        self.reveal();
+        if follow_selection {
+            self.reveal();
+        }
     }
 
     /// Window chrome needed to measure the reading area before building a page.

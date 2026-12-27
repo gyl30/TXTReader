@@ -74,7 +74,7 @@ impl App {
                     JumpKey::PreviousChapter => reader.change_chapter(-1),
                     JumpKey::NextChapter => reader.change_chapter(1),
                 }
-                self.reveal = true;
+                self.reveal |= self.tab == Tab::Chapters;
             }
         }
         true

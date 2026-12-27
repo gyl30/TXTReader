@@ -189,8 +189,7 @@ impl App {
                 .on_hover_text("全文搜索  /")
                 .clicked()
             {
-                self.search_open = !self.search_open;
-                self.focus_search = self.search_open;
+                self.focus_search = true;
             }
         });
     }
@@ -212,8 +211,7 @@ impl App {
         for (label, step) in [("上章", -1), ("下章", 1)] {
             if ui.button(label).clicked() {
                 reader.change_chapter(step);
-                self.tab = Tab::Chapters;
-                self.reveal = true;
+                self.reveal |= self.tab == Tab::Chapters;
             }
         }
         let line = reader.view.top_line();

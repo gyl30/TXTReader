@@ -217,14 +217,8 @@ fn click_button(
     }
 }
 
-#[test]
-fn clearing_a_search_keeps_the_bar_open_for_a_new_query() {
-    let ctx = egui::Context::default();
-    let mut app = reading("第1章 风景\n山川\n".into());
-    press(&mut app, &ctx, Key::Slash, "/");
-    press(&mut app, &ctx, Key::A, "山川");
-    press(&mut app, &ctx, Key::Enter, "");
-    let frame = |app: &mut App, events| {
+fn reader_frame(ctx: &egui::Context) -> impl Fn(&mut App, Vec<Event>) -> egui::FullOutput + '_ {
+    |app, events| {
         ctx.run_ui(
             RawInput {
                 events,
@@ -232,7 +226,54 @@ fn clearing_a_search_keeps_the_bar_open_for_a_new_query() {
             },
             |ui| app.frame(ui),
         )
-    };
+    }
+}
+
+#[test]
+fn search_button_refocuses_the_existing_query_for_replacement() {
+    let ctx = egui::Context::default();
+    let mut app = reading("第1章 山海\n竹林\n".into());
+    app.history.preferences.sidebar = false;
+    press(&mut app, &ctx, Key::Slash, "/");
+    press(&mut app, &ctx, Key::A, "竹林");
+    press(&mut app, &ctx, Key::Enter, "");
+    let frame = reader_frame(&ctx);
+    click_button(&mut app, &frame, "搜索");
+    press(&mut app, &ctx, Key::M, "m");
+    assert_eq!(app.input, "m");
+    assert!(app.history.current().bookmarks.is_empty());
+}
+
+#[test]
+fn chapter_buttons_preserve_the_open_sidebar_tab() {
+    let ctx = egui::Context::default();
+    let text = format!(
+        "第1章 甲\n{}第2章 乙\n{}",
+        "竹林\n".repeat(30),
+        "山海\n".repeat(30)
+    );
+    let mut app = reading(text);
+    let frame = reader_frame(&ctx);
+    press(&mut app, &ctx, Key::Slash, "/");
+    press(&mut app, &ctx, Key::A, "竹林");
+    press(&mut app, &ctx, Key::Enter, "");
+    click_button(&mut app, &frame, "下章");
+    assert_eq!(app.reader.as_ref().unwrap().chapter(), 1);
+    assert_eq!(app.tab, Tab::Matches);
+    press(&mut app, &ctx, Key::Quote, "'");
+    click_button(&mut app, &frame, "上章");
+    assert_eq!(app.reader.as_ref().unwrap().chapter(), 0);
+    assert_eq!(app.tab, Tab::Marks);
+}
+
+#[test]
+fn clearing_a_search_keeps_the_bar_open_for_a_new_query() {
+    let ctx = egui::Context::default();
+    let mut app = reading("第1章 风景\n山川\n".into());
+    press(&mut app, &ctx, Key::Slash, "/");
+    press(&mut app, &ctx, Key::A, "山川");
+    press(&mut app, &ctx, Key::Enter, "");
+    let frame = reader_frame(&ctx);
     let output = frame(&mut app, vec![]);
     assert!(output.shapes.iter().any(|s| matches!(
         &s.shape, egui::Shape::Text(t) if t.galley.text() == "找到 1 个结果"
@@ -270,6 +311,8 @@ fn browsing_large_search_groups_preserves_the_hit_until_a_row_is_clicked() {
     frame(&mut app, vec![]);
     click(&mut app, "下一组");
     assert_eq!(app.reader.as_ref().unwrap().search.selected, 0);
+    press(&mut app, &ctx, Key::G, "g");
+    press(&mut app, &ctx, Key::G, "g");
     click(&mut app, "x last");
     assert_eq!(app.reader.as_ref().unwrap().search.selected, 100_000);
     click(&mut app, "上一组");

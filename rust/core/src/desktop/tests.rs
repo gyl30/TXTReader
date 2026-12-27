@@ -231,6 +231,33 @@ fn search_reaches_the_last_group_and_wraps_beyond_one_hundred_thousand_hits() {
 }
 
 #[test]
+fn browsing_results_survives_reading_until_the_next_match_is_requested() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let path = dir.path().join("导航.txt");
+    let text = (1..=3)
+        .map(|chapter| format!("第{chapter}章 山海\n{}", "竹林\n".repeat(240)))
+        .collect::<String>();
+    std::fs::write(&path, text).unwrap();
+    d.dispatch(Open(path));
+    d.dispatch(Search("竹林".into()));
+    d.dispatch(ListPage(1));
+    for action in [Page(1), Page(-1), Chapter(1), ToggleMark] {
+        d.dispatch(action);
+        let s = d.screen();
+        assert_eq!(s.tab, crate::Tab::Matches);
+        assert!(s.can_prev_group && s.can_next_group);
+        assert_eq!(s.search_label, "1 / 720");
+        assert_eq!(s.selected, None);
+    }
+    d.dispatch(NextMatch(false));
+    let s = d.screen();
+    assert!(!s.can_prev_group);
+    assert_eq!(s.search_label, "2 / 720");
+    assert_eq!(s.selected, Some(1));
+}
+
+#[test]
 fn list_pages_resolve_absolute_offsets_and_invalid_items_are_ignored() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());
