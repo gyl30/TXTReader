@@ -8,6 +8,27 @@ use super::{App, Tab};
 use crate::{book, history::Preferences, reader::excerpt};
 use txtreader_core::{commands, theme::Theme};
 
+// Bound show_rows coordinates so f32 rounding cannot hide the last matches.
+const SEARCH_GROUP_SIZE: usize = 100_000;
+
+fn search_groups(ui: &mut Ui, group: &mut usize, count: usize) -> bool {
+    let groups = count.div_ceil(SEARCH_GROUP_SIZE);
+    let before = *group;
+    ui.horizontal(|ui| {
+        if ui.add_enabled(*group > 0, Button::new("上一组")).clicked() {
+            *group -= 1;
+        }
+        ui.label(format!(" {} / {groups} ", *group + 1));
+        if ui
+            .add_enabled(*group + 1 < groups, Button::new("下一组"))
+            .clicked()
+        {
+            *group += 1;
+        }
+    });
+    *group != before
+}
+
 impl App {
     fn recent(&mut self, ui: &mut Ui) -> Option<PathBuf> {
         let mut selected = None;
@@ -369,17 +390,30 @@ impl App {
                     });
                 }
                 let mut scroll = ScrollArea::vertical().id_salt(tab);
+                let mut start = 0;
+                let mut rows = count;
+                if tab == Tab::Matches && count > SEARCH_GROUP_SIZE {
+                    if self.reveal {
+                        self.search_group = selected.unwrap_or_default() / SEARCH_GROUP_SIZE;
+                    }
+                    if search_groups(ui, &mut self.search_group, count) {
+                        scroll = scroll.vertical_scroll_offset(0.);
+                    }
+                    start = self.search_group * SEARCH_GROUP_SIZE;
+                    rows = (count - start).min(SEARCH_GROUP_SIZE);
+                }
                 let row_height = 30.;
                 let focus_mark = self.reveal && tab == Tab::Marks;
                 if self.reveal {
-                    let y = selected.unwrap_or_default() as f32
+                    let y = selected.unwrap_or_default().saturating_sub(start) as f32
                         * (row_height + ui.spacing().item_spacing.y);
                     scroll =
                         scroll.vertical_scroll_offset((y - ui.available_height() * 0.4).max(0.));
                     self.reveal = false;
                 }
-                scroll.show_rows(ui, row_height, count, |ui, rows| {
-                    for i in rows {
+                scroll.show_rows(ui, row_height, rows, |ui, visible| {
+                    for local in visible {
+                        let i = start + local;
                         let (offset, label) = match tab {
                             Tab::Chapters => {
                                 let chapter = &reader.book.chapters[i];
@@ -387,7 +421,7 @@ impl App {
                             }
                             Tab::Marks => (marks[i], reader.book.bookmark_label(marks[i])),
                             Tab::Matches => {
-                                let offset = reader.search.hits[i];
+                                let offset = reader.search.hits.get(i).unwrap();
                                 (offset, excerpt(&reader.book.text, offset))
                             }
                         };

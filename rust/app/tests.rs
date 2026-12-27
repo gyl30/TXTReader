@@ -154,3 +154,64 @@ fn keyboard_scroll_counts_pixels_through_chapter_and_paragraph_space() {
         }
     }
 }
+
+#[test]
+fn browsing_large_search_groups_preserves_the_hit_until_a_row_is_clicked() {
+    let text = format!("x first\n{}x last\n", "x\n".repeat(99_999));
+    let mut app = reading(text);
+    let reader = app.reader.as_mut().unwrap();
+    reader.search = crate::reader::Search::find(&reader.book.text, "x");
+    app.tab = Tab::Matches;
+    app.reveal = true;
+    let ctx = egui::Context::default();
+    let frame = |app: &mut App, events| {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(720., 430.),
+            )),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| app.sidebar(ui))
+    };
+    let click = |app: &mut App, label: &str| {
+        let output = frame(app, vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("未找到 {label}"));
+        for pressed in [true, false] {
+            frame(
+                app,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+    };
+    frame(&mut app, vec![]);
+    click(&mut app, "下一组");
+    assert_eq!(app.reader.as_ref().unwrap().search.selected, 0);
+    click(&mut app, "x last");
+    assert_eq!(app.reader.as_ref().unwrap().search.selected, 100_000);
+    click(&mut app, "上一组");
+    assert_eq!(app.reader.as_ref().unwrap().search.selected, 100_000);
+    click(&mut app, "下一组");
+    press(&mut app, &ctx, Key::N, "n");
+    assert_eq!(app.reader.as_ref().unwrap().search.selected, 0);
+    click(&mut app, "x first");
+    assert_eq!(app.reader.as_ref().unwrap().search.selected, 0);
+}

@@ -170,6 +170,31 @@ fn search_preserves_hidden_sidebar_and_clear_only_leaves_results() {
 }
 
 #[test]
+fn search_reaches_the_last_group_and_wraps_beyond_one_hundred_thousand_hits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let path = dir.path().join("长篇.txt");
+    let text = format!("{}月在江心\n月上船头\n", "月落\n".repeat(100_000));
+    std::fs::write(&path, text).unwrap();
+    d.dispatch(Open(path));
+    d.dispatch(Search("月".into()));
+    assert_eq!(d.screen().search_label, "1 / 100002");
+    d.dispatch(NextMatch(true));
+    let last = d.screen();
+    assert_eq!(last.search_label, "100002 / 100002");
+    assert_eq!(&**last.items, ["月在江心", "月上船头"]);
+    assert_eq!(last.selected, Some(1));
+    assert!(last.can_prev_group && !last.can_next_group);
+    assert!(last.body[last.active_hit.unwrap()..].starts_with("月上船头"));
+    d.dispatch(Item(0));
+    assert_eq!(d.screen().search_label, "100001 / 100002");
+    d.dispatch(NextMatch(false));
+    d.dispatch(NextMatch(false));
+    assert_eq!(d.screen().search_label, "1 / 100002");
+    assert_eq!(d.screen().selected, Some(0));
+}
+
+#[test]
 fn list_pages_resolve_absolute_offsets_and_invalid_items_are_ignored() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());

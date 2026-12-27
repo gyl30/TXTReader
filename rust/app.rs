@@ -46,6 +46,7 @@ pub struct App {
     input: String,
     focus_search: bool,
     search_open: bool,
+    search_group: usize,
     confirm_clear: bool,
     rule_edit: Option<String>,
     settings: bool,

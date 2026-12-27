@@ -101,11 +101,11 @@ impl Document {
 
     pub fn bookmark_label(&self, offset: usize) -> String {
         let chapter = &self.chapters[self.chapter_at(offset)];
-        let excerpt = crate::search::excerpt(&self.text, offset);
+        let excerpt = crate::search::excerpt_with_context(&self.text, offset, 0);
         let snippet = if excerpt == chapter.title {
             "本章开头"
         } else {
-            &excerpt
+            excerpt
         };
         format!("{} · {snippet}", chapter.title)
     }

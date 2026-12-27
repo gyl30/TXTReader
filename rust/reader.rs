@@ -37,7 +37,7 @@ impl Reader {
     }
 
     pub fn select_match(&mut self, index: usize) {
-        if let Some(&offset) = self.search.hits.get(index) {
+        if let Some(offset) = self.search.hits.get(index) {
             self.search.selected = index;
             self.view.center_on(offset);
         }

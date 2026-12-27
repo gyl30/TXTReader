@@ -92,7 +92,10 @@ fn decoded_text_chapters_and_search_offsets() {
             .collect();
         assert_eq!(actual, chapters, "seed={seed}");
         let mut search = Search::find(&book.text, query);
-        assert_eq!(search.hits, hits, "seed={seed}");
+        assert_eq!(search.hits.len(), hits.len(), "seed={seed}");
+        for (i, &offset) in hits.iter().enumerate() {
+            assert_eq!(search.hits.get(i), Some(offset), "seed={seed} i={i}");
+        }
         assert_eq!(search.active(), hits.first().copied(), "seed={seed}");
         if !hits.is_empty() {
             search.selected = rng.usize(0..hits.len());
@@ -111,6 +114,37 @@ fn decoded_text_chapters_and_search_offsets() {
                 search.visible(start..end).collect::<Vec<_>>(),
                 expected,
                 "seed={seed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn search_pages_preserve_hit_ordinals_across_dense_and_sparse_text() {
+    for (seed, mut rng) in super::cases() {
+        let query = rng.choice(["x", "aa", "🌉", "月月", "e\u{301}"]).unwrap();
+        let mut text = String::new();
+        for _ in 0..rng.usize(1..=8) {
+            text.push_str(&".".repeat(rng.usize(0..=1024)));
+            text.push_str(&query.repeat(rng.usize(1..=600)));
+        }
+        let hits: Vec<_> = text.match_indices(query).map(|(i, _)| i).collect();
+        let mut search = Search::find(&text, query);
+        assert_eq!(search.hits.len(), hits.len(), "seed={seed}");
+        assert_eq!(search.hits.get(hits.len()), None, "seed={seed}");
+        for _ in 0..8 {
+            let i = rng.usize(0..hits.len());
+            search.selected = i;
+            assert_eq!(search.active(), Some(hits[i]), "seed={seed}");
+            let start = text.floor_char_boundary(rng.usize(0..=text.len()));
+            let end = text.ceil_char_boundary((start + rng.usize(0..=700)).min(text.len()));
+            let visible = hits.iter().enumerate().filter_map(|(index, &pos)| {
+                let range = pos.max(start)..(pos + query.len()).min(end);
+                (!range.is_empty()).then_some((range, index == i))
+            });
+            assert!(
+                search.visible(start..end).eq(visible),
+                "seed={seed} page={start}..{end}"
             );
         }
     }

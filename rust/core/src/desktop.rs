@@ -98,7 +98,7 @@ impl Reading {
     }
 
     fn select_match(&mut self, i: usize, layout: &Layout) {
-        if let Some(&pos) = self.search.hits.get(i) {
+        if let Some(pos) = self.search.hits.get(i) {
             self.search.selected = i;
             self.place(Anchor::Match(pos), layout);
         } else if matches!(self.anchor, Anchor::Match(_)) {
@@ -831,7 +831,7 @@ impl Desktop {
                             Tab::Marks => {
                                 r.book.bookmark_label(self.history.current().bookmarks[i])
                             }
-                            Tab::Matches => excerpt(text, r.search.hits[i]),
+                            Tab::Matches => excerpt(text, r.search.hits.get(i).unwrap()),
                             Tab::Recent => unreachable!(),
                         })
                         .collect()
