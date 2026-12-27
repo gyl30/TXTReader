@@ -10,7 +10,7 @@ pub(super) fn decode(bytes: Vec<u8>, forced: Option<&'static Encoding>) -> (Stri
     }
     if bytes.starts_with(&[255, 254, 0, 0]) || bytes.starts_with(&[0, 0, 254, 255]) {
         let little = bytes[0] == 255;
-        let units = bytes[4..].as_chunks::<4>().0;
+        let units = bytes.as_chunks::<4>().0;
         let text = units
             .iter()
             .filter_map(|&unit| {
@@ -199,20 +199,17 @@ fn short_chinese(mut bytes: &[u8]) -> Option<&'static Encoding> {
 }
 
 fn convert(mut bytes: &[u8], enc: &'static Encoding) -> (String, &'static str) {
-    // UTF-8 和 Qt 一样保留损坏位置的替代字符。其余编码只跳过解码器报告的
-    // 无效序列，不能直接删除正文中合法的 U+FFFD。
-    if enc == UTF_8 {
-        return (
-            enc.decode_with_bom_removal(bytes).0.into_owned(),
-            enc.name(),
-        );
-    }
     let name = if enc == GB18030 {
         "GB18030"
     } else {
         enc.name()
     };
-    let mut decoder = enc.new_decoder_with_bom_removal();
+    // Qt 的 fromUtf8 先消费签名，其他编码由 iconv 原样转出开头的 U+FEFF。
+    let mut decoder = if enc == UTF_8 {
+        enc.new_decoder_with_bom_removal()
+    } else {
+        enc.new_decoder_without_bom_handling()
+    };
     let mut text = String::with_capacity(bytes.len());
     loop {
         let (status, read) = decoder.decode_to_string_without_replacement(bytes, &mut text, true);
@@ -220,6 +217,12 @@ fn convert(mut bytes: &[u8], enc: &'static Encoding) -> (String, &'static str) {
         match status {
             DecoderResult::InputEmpty => return (text, name),
             DecoderResult::OutputFull => text.reserve(8),
+            DecoderResult::Malformed(len, _) if enc == UTF_8 => {
+                text.extend(std::iter::repeat_n(
+                    char::REPLACEMENT_CHARACTER,
+                    usize::from(len),
+                ));
+            }
             DecoderResult::Malformed(..) => continue,
         }
     }

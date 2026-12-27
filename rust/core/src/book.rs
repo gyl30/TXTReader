@@ -71,6 +71,9 @@ impl Book {
             return Err(BookError::TooLarge);
         }
         let (mut text, encoding) = decode::decode(bytes, encoding);
+        if text.starts_with('\u{feff}') {
+            text.remove(0);
+        }
         if text.trim().is_empty() {
             return Err(BookError::Empty);
         }
@@ -231,6 +234,45 @@ mod tests {
             assert!(!errors);
             assert_eq!(open(&bytes).unwrap().text, text);
         }
+    }
+
+    #[test]
+    fn strips_one_leading_marker_after_the_utf8_signature() {
+        let repeated = "\u{feff}\u{feff}第一章 夜色\n甲\u{feff}乙";
+        let utf8 = open(repeated.as_bytes()).unwrap();
+        assert_eq!(utf8.text, "第一章 夜色\n甲\u{feff}乙");
+        assert!(matches!(
+            open("\u{feff}\u{feff}\r\n　".as_bytes()),
+            Err(BookError::Empty)
+        ));
+        let expected = "\u{feff}第一章 夜色\n甲\u{feff}乙";
+        for bytes in [
+            format!("\u{feff}{repeated}").into_bytes(),
+            repeated.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            repeated
+                .chars()
+                .flat_map(|c| u32::from(c).to_be_bytes())
+                .collect(),
+        ] {
+            assert_eq!(open(&bytes).unwrap().text, expected);
+        }
+        let (bytes, _, errors) = GB18030.encode("\u{feff}你好，世界。");
+        assert!(!errors);
+        assert_eq!(open(&bytes).unwrap().text, "你好，世界。");
+    }
+
+    #[test]
+    fn damaged_utf8_keeps_a_replacement_for_each_bad_byte() {
+        let bytes = [
+            "\u{feff}前言".as_bytes(),
+            b"\xe4\xb8\r\n",
+            "第1章 甲\n正文�".as_bytes(),
+            b"\xf0\x90\x91",
+        ]
+        .concat();
+        let book = open(&bytes).unwrap();
+        assert_eq!(book.text, "前言��\n第1章 甲\n正文����");
+        assert_eq!(book.chapters[1].offset, "前言��\n".len());
     }
 
     #[test]
