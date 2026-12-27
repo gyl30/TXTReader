@@ -132,10 +132,21 @@ impl Document {
     }
 }
 
+enum OpenIntent {
+    Open,
+    Redecode,
+}
+
 pub struct OpenRequest {
     path: PathBuf,
     rule: String,
-    pub encoding: Option<&'static Encoding>,
+    encoding: Option<&'static Encoding>,
+    intent: OpenIntent,
+}
+
+pub enum OpenFailure {
+    KeepReading(String),
+    Welcome(String),
 }
 
 pub struct OpenResult {
@@ -155,7 +166,14 @@ impl OpenRequest {
             path,
             rule,
             encoding,
+            intent: OpenIntent::Open,
         }
+    }
+
+    pub fn redecode(mut self, encoding: Option<&'static Encoding>) -> Self {
+        self.encoding = encoding;
+        self.intent = OpenIntent::Redecode;
+        self
     }
 
     pub fn run(mut self) -> OpenResult {
@@ -179,17 +197,28 @@ impl OpenRequest {
 }
 
 impl OpenResult {
-    pub fn apply(self, history: &mut History, reading: bool) -> Result<Document, String> {
+    pub fn apply(
+        result: Result<Self, &'static str>,
+        history: &mut History,
+        reading: bool,
+    ) -> Result<Document, OpenFailure> {
+        let opened = result.map_err(|err| OpenFailure::KeepReading(err.into()))?;
         let OpenRequest {
             path,
             rule,
             encoding,
-        } = self.request;
-        let (document, digest) = self.result.map_err(|err| {
-            if matches!(&err, BookError::Read(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            intent,
+        } = opened.request;
+        let (document, digest) = opened.result.map_err(|err| {
+            let message = format!("{} · {err}", crate::display_name(&path));
+            if matches!(err, BookError::Read(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
                 history.remove_missing(&path, reading);
+                OpenFailure::KeepReading(message)
+            } else if matches!(intent, OpenIntent::Redecode) {
+                OpenFailure::KeepReading(message)
+            } else {
+                OpenFailure::Welcome(message)
             }
-            format!("{} · {err}", crate::display_name(&path))
         })?;
         history.default_rule.clone_from(&rule);
         history.open_hashed(path, &document.text, rule, digest);

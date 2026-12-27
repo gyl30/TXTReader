@@ -2,7 +2,7 @@ use crate::{
     Action, Screen, ScrollUnit, Tab, background, book,
     commands::Notice,
     history::{self, History, Preferences, Store},
-    jobs::{Document, Latest, OpenRequest, OpenResult, Searches},
+    jobs::{Document, Latest, OpenFailure, OpenRequest, OpenResult, Searches},
     layout::{Anchor, Layout, Lines, block_starts, paragraph_ranges, paragraph_start},
     search::{Search, excerpt},
 };
@@ -291,19 +291,19 @@ impl Desktop {
 
     fn finish_open(&mut self, result: Result<OpenResult, &'static str>) {
         let previous = self.history.recent.len();
-        let result = result
-            .map_err(str::to_owned)
-            .and_then(|r| r.apply(&mut self.history, self.reading.is_some()));
-        let book = match result {
+        let book = match OpenResult::apply(result, &mut self.history, self.reading.is_some()) {
             Ok(book) => book,
-            Err(e) => {
+            Err(OpenFailure::KeepReading(e)) => {
                 self.dirty |= previous != self.history.recent.len();
                 self.notice = e;
                 return;
             }
+            Err(OpenFailure::Welcome(e)) => {
+                self.replace_reading(None);
+                self.notice = e;
+                return;
+            }
         };
-        self.clear_pending = false;
-        self.searches = Searches::default();
         let record = self.history.current();
         let mut reading = Reading {
             blocks: block_starts(&book.text, 64 * 1024),
@@ -316,13 +316,26 @@ impl Desktop {
         };
         let layout = Layout::new(self.size, &self.history.preferences);
         reading.place(reading.anchor, &layout);
-        self.feedback = Some(Notice::chapters(reading.book.chapters.len()));
-        self.reading = Some(reading);
-        self.cache.book_revision += 1;
-        self.tab = Tab::Chapters;
-        self.scroll = None;
+        self.replace_reading(Some(reading));
         self.notice.clear();
         self.dirty = true;
+    }
+
+    fn replace_reading(&mut self, reading: Option<Reading>) {
+        self.clear_pending = false;
+        self.prefix = None;
+        self.scroll = None;
+        self.searches = Searches::default();
+        self.tab = if reading.is_some() {
+            Tab::Chapters
+        } else {
+            Tab::Recent
+        };
+        self.feedback = reading
+            .as_ref()
+            .map(|r| Notice::chapters(r.book.chapters.len()));
+        self.reading = reading;
+        self.cache.book_revision += 1;
         self.reveal();
     }
 

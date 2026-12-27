@@ -677,7 +677,7 @@ fn clear_current_then_continue_and_reopen_without_resurrecting_recents() {
 }
 
 #[test]
-fn only_missing_recent_entries_are_removed_even_when_still_open() {
+fn empty_recent_book_returns_to_welcome_without_removing_its_record() {
     let dir = tempfile::tempdir().unwrap();
     let path = novel(dir.path());
     let mut d = session(dir.path());
@@ -687,6 +687,54 @@ fn only_missing_recent_entries_are_removed_even_when_still_open() {
     std::fs::write(&path, "").unwrap();
     d.dispatch(Item(0));
     assert_eq!(d.screen().items.len(), 1);
+    assert!(!d.screen().loaded);
+    d.dispatch(Open(novel(dir.path())));
+    assert!(d.screen().marked);
+}
+
+#[test]
+fn empty_book_dismisses_old_reader_and_preserves_progress_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let welcome = d.screen();
+    let first = novel(dir.path());
+    let empty = dir.path().join("空.txt");
+    std::fs::write(&empty, "").unwrap();
+    d.dispatch(Open(first.clone()));
+    d.dispatch(Search("溪流".into()));
+    d.dispatch(NextMatch(false));
+    d.dispatch(ToggleMark);
+    d.dispatch(Auto);
+    let reading = d.screen();
+    assert!(reading.scrolling && reading.marked && reading.has_matches);
+    assert!(reading.progress > 0.);
+    d.dispatch(Open(empty));
+    let failed = d.screen();
+    assert!(!failed.loaded && !failed.scrolling);
+    assert_eq!(failed.title, welcome.title);
+    assert_eq!(failed.body, welcome.body);
+    assert!(failed.query.is_empty() && failed.highlights.is_empty());
+    assert_eq!(failed.tab, crate::Tab::Recent);
+    assert_eq!(failed.items.len(), 1);
+    assert!(failed.status.contains("空.txt"));
+    assert_ne!(failed.book_revision, reading.book_revision);
+    assert_ne!(failed.body_revision, reading.body_revision);
+    assert_ne!(failed.items_revision, reading.items_revision);
+    drop(d);
+    let mut d = session(dir.path());
+    d.dispatch(Open(first));
+    assert_eq!(d.screen().bookmarks, reading.bookmarks);
+    assert_eq!(d.screen().progress, reading.progress);
+}
+
+#[test]
+fn only_missing_recent_entries_are_removed_even_when_still_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = novel(dir.path());
+    let mut d = session(dir.path());
+    d.dispatch(Open(path.clone()));
+    d.dispatch(ToggleMark);
+    d.dispatch(Tab(crate::Tab::Recent));
     std::fs::remove_file(&path).unwrap();
     d.dispatch(Item(0));
     assert!(d.screen().items.is_empty());

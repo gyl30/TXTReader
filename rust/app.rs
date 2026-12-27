@@ -31,7 +31,7 @@ enum Tab {
 use crate::book::Book;
 use txtreader_core::{
     commands::Notice,
-    jobs::{Latest, OpenRequest, OpenResult, Searches},
+    jobs::{Latest, OpenFailure, OpenRequest, OpenResult, Searches},
 };
 
 #[derive(Default)]
@@ -109,8 +109,7 @@ impl App {
     }
 
     fn load(&mut self, ctx: &egui::Context, path: PathBuf, encoding: Option<&'static Encoding>) {
-        let mut request = OpenRequest::new(&self.history, path);
-        request.encoding = encoding;
+        let request = OpenRequest::new(&self.history, path).redecode(encoding);
         self.start_open(ctx, request);
     }
 
@@ -135,12 +134,20 @@ impl App {
             return;
         };
         let previous = self.history.recent.len();
-        let book = match result
-            .map_err(str::to_owned)
-            .and_then(|r| r.apply(&mut self.history, self.reader.is_some()))
-        {
-            Ok(book) => book,
-            Err(err) => {
+        let result = OpenResult::apply(result, &mut self.history, self.reader.is_some());
+        let (title, error) = match result {
+            Ok(book) => {
+                let record = self.history.current();
+                self.reader = Some(Reader::new(book, record.position));
+                let title = format!("{} · TXTReader", record.display_name());
+                self.changed();
+                (title, None)
+            }
+            Err(OpenFailure::Welcome(err)) => {
+                self.reader = None;
+                ("TXTReader".into(), Some(err))
+            }
+            Err(OpenFailure::KeepReading(err)) => {
                 self.notice = Some(err);
                 if self.history.recent.len() != previous {
                     self.changed();
@@ -148,15 +155,15 @@ impl App {
                 return;
             }
         };
-        ctx.send_viewport_cmd(ViewportCommand::Title(format!(
-            "{} · TXTReader",
-            self.history.current().display_name()
-        )));
-        self.reader = Some(Reader::new(book, self.history.current().position));
+        ctx.send_viewport_cmd(ViewportCommand::Title(title));
+        ctx.memory_mut(|m| m.stop_text_input());
         self.confirm_clear = false;
         self.rule_edit = None;
+        self.prefix = None;
         self.chapters_loaded();
-        self.changed();
+        if error.is_some() {
+            self.notice = error;
+        }
     }
 
     fn chapters_loaded(&mut self) {
@@ -164,6 +171,7 @@ impl App {
         self.input.clear();
         self.search_open = false;
         self.focus_search = false;
+        self.search_group = 0;
         self.tab = Tab::Chapters;
         self.reveal = true;
         if self.store.is_some() {

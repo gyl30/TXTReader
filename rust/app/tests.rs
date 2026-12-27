@@ -41,6 +41,34 @@ fn reading(text: String) -> App {
 }
 
 #[test]
+fn opening_unreadable_book_leaves_reader_but_failed_redecode_preserves_it() {
+    let ctx = egui::Context::default();
+    let mut app = reading("山色空濛".into());
+    let finish = |app: &mut App| {
+        let start = Instant::now();
+        while app.opening.busy() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::yield_now();
+            app.finish_open(&ctx);
+        }
+    };
+    app.input = "山色".into();
+    app.search_open = true;
+    app.search();
+    let directory = std::env::current_dir().unwrap();
+    app.load(&ctx, directory.clone(), None);
+    finish(&mut app);
+    assert_eq!(app.reader.as_ref().unwrap().search.hits.len(), 1);
+    assert!(app.search_open);
+    app.open(&ctx, directory);
+    finish(&mut app);
+    assert!(app.reader.is_none());
+    assert!(app.input.is_empty() && !app.search_open);
+    assert!(app.notice.is_some());
+    assert_eq!(app.history.recent.len(), 1);
+}
+
+#[test]
 fn clearing_search_preserves_bookmarks_and_empty_submit_hides_find_bar() {
     let mut app = reading("正文 m".into());
     let ctx = egui::Context::default();
