@@ -48,6 +48,7 @@ class Window final : public QMainWindow
     QLabel* progressStatus = new QLabel;
     QSettings preferences{"TXTReader", "txtreader-cxx-qt"};
     QSystemTrayIcon* tray = nullptr;
+    QTimer trayWatch;
     QTimer timer;
     QTimer resize;
     QString current_query;
@@ -120,13 +121,20 @@ class Window final : public QMainWindow
         send(Command::FontSize, pixels - size);
     }
 
+    void hideToTray()
+    {
+        hide();
+        trayWatch.start(1000);
+    }
+
     void toggleVisible()
     {
         if (isVisible())
         {
-            hide();
+            hideToTray();
             return;
         }
+        trayWatch.stop();
         show();
         raise();
         activateWindow();
@@ -136,6 +144,13 @@ class Window final : public QMainWindow
     {
         if (!QSystemTrayIcon::isSystemTrayAvailable())
             return;
+        connect(&trayWatch, &QTimer::timeout, this, [this]
+        {
+            if (isVisible())
+                trayWatch.stop();
+            else if (!QSystemTrayIcon::isSystemTrayAvailable())
+                toggleVisible();
+        });
         tray = new QSystemTrayIcon(windowIcon(), this);
         auto* menu = new QMenu(this);
         menu->addAction("显示/隐藏", this, &Window::toggleVisible);
@@ -163,7 +178,7 @@ class Window final : public QMainWindow
         model.flush();
         if (tray && tray->isVisible() && QSystemTrayIcon::isSystemTrayAvailable())
         {
-            hide();
+            hideToTray();
             event->ignore();
             return;
         }
@@ -484,7 +499,7 @@ class Window final : public QMainWindow
                 return delta != 0;
             }
         }
-        if (event->type() == QEvent::KeyPress && isActiveWindow())
+        if (event->type() == QEvent::KeyPress && obj == windowHandle())
         {
             const auto* key = static_cast<QKeyEvent*>(event);
             if (key->matches(QKeySequence::Open))
@@ -506,13 +521,13 @@ class Window final : public QMainWindow
                 hideFind();
                 return true;
             }
-            if (key->key() == Qt::Key_Delete && items->hasFocus() && items->isVisible() && remove->isEnabled())
+            if (key->key() == Qt::Key_Delete && focusWidget() == items && items->isVisible() && remove->isEnabled())
             {
                 if (!key->isAutoRepeat() && items->currentRow() == model.snapshot(itemsRevision).selected)
                     send(Command::DeleteMark);
                 return true;
             }
-            if (search->hasFocus() && !toggle)
+            if (focusWidget() == search && !toggle)
                 return false;
             if (key->key() == Qt::Key_Slash && searchAction->isEnabled())
             {
