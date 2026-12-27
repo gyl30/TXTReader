@@ -26,6 +26,12 @@ pub struct Chapter {
 }
 
 impl Chapter {
+    /// Bound text copied into each menu, bookmark and status label, even for a whole-book match.
+    pub fn label(&self) -> &str {
+        const MAX_LABEL_BYTES: usize = 4096;
+        &self.title[..self.title.floor_char_boundary(MAX_LABEL_BYTES)]
+    }
+
     /// The chapter index points to the source line, before any indentation.
     pub fn is_heading_at(&self, text: &str, start: usize) -> bool {
         self.has_heading

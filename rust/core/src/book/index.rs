@@ -57,7 +57,7 @@ pub fn chapters(text: &str, rule: &str) -> Result<Vec<Chapter>, BookError> {
             .trim_end();
         chapters.push(Chapter {
             offset: h.offset,
-            title: h.title.chars().take(160).collect(),
+            title: h.title.to_owned(),
             has_heading: !first.is_empty() && first.encode_utf16().nth(60).is_none(),
         });
     }

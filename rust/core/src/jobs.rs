@@ -107,7 +107,7 @@ impl Document {
         } else {
             excerpt
         };
-        format!("{} · {snippet}", chapter.title)
+        format!("{} · {snippet}", chapter.label())
     }
 
     pub fn offset_at(&self, fraction: f32) -> usize {

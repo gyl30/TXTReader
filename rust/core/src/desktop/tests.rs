@@ -1191,6 +1191,39 @@ fn single_row_pages_step_over_empty_paragraphs_in_both_directions() {
 }
 
 #[test]
+fn long_chapter_titles_keep_their_suffix_in_lists_and_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let title = format!("第1章 {}尾声", "山🌊".repeat(90));
+    let path = dir.path().join("长章名.txt");
+    std::fs::write(&path, format!("{title}\n正文")).unwrap();
+    d.dispatch(Open(path));
+    let s = d.screen();
+    assert_eq!(s.items[0], title);
+    assert!(s.status.contains(&title));
+    assert!(s.heading_ranges().next().is_none());
+    d.dispatch(ToggleMark);
+    d.dispatch(Tab(crate::Tab::Marks));
+    assert!(d.screen().items[0].starts_with(&title));
+}
+
+#[test]
+fn whole_book_rules_do_not_copy_the_entire_book_into_each_label() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let path = dir.path().join("长匹配.txt");
+    let text = "溪流🌊\n".repeat(2000);
+    std::fs::write(&path, &text).unwrap();
+    d.dispatch(Rule("(?s).+".into()));
+    d.dispatch(Open(path));
+    let s = d.screen();
+    assert_eq!(s.items.len(), 1);
+    assert!(text.starts_with(&s.items[0]));
+    assert!(s.items[0].len() <= 4096);
+    assert!(s.status.len() < 4200);
+}
+
+#[test]
 fn bookmark_labels_identify_the_chapter_even_with_repeated_text() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());

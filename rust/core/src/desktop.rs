@@ -1033,7 +1033,7 @@ impl Desktop {
                     let text = &r.book.text;
                     (self.list_base..end)
                         .map(|i| match self.tab {
-                            Tab::Chapters => r.book.chapters[i].title.clone(),
+                            Tab::Chapters => r.book.chapters[i].label().to_owned(),
                             Tab::Marks => {
                                 r.book.bookmark_label(self.history.current().bookmarks[i])
                             }
@@ -1143,9 +1143,7 @@ impl Desktop {
             screen.active_hit = page.active_hit;
             screen.body.clone_from(&page.body);
             let percent = r.book.percent(r.position);
-            screen
-                .chapter_label
-                .clone_from(&r.book.chapters[chapter].title);
+            screen.chapter_label = r.book.chapters[chapter].label().to_owned();
             screen.progress_label = format!("进度: {percent:.2}%");
             screen.progress =
                 if page.at_end && self.visible_end().is_none_or(|end| end == text.len()) {
@@ -1166,7 +1164,7 @@ impl Desktop {
                 screen.status.push_str(&screen.search_label);
             }
             screen.status.push_str("  ");
-            screen.status.push_str(&r.book.chapters[chapter].title);
+            screen.status.push_str(&screen.chapter_label);
         }
         if self.opening.busy() {
             screen.status = "正在读取…".into();

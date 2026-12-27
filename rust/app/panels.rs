@@ -348,7 +348,7 @@ impl App {
                     let title = self
                         .feedback
                         .as_ref()
-                        .map_or(&chapters[index].title, |f| &f.text);
+                        .map_or_else(|| chapters[index].label(), |f| f.text.as_str());
                     ui.add(Label::new(title).truncate());
                 });
             });
@@ -439,7 +439,7 @@ impl App {
                         let (offset, label) = match tab {
                             Tab::Chapters => {
                                 let chapter = &reader.book.chapters[i];
-                                (chapter.offset, chapter.title.clone())
+                                (chapter.offset, chapter.label().to_owned())
                             }
                             Tab::Marks => (marks[i], reader.book.bookmark_label(marks[i])),
                             Tab::Matches => {
@@ -458,8 +458,8 @@ impl App {
                                 .on_hover_ui(|ui| {
                                     if tab == Tab::Matches {
                                         ui.label(
-                                            &reader.book.chapters[reader.book.chapter_at(offset)]
-                                                .title,
+                                            reader.book.chapters[reader.book.chapter_at(offset)]
+                                                .label(),
                                         );
                                     }
                                     ui.label(&label);
