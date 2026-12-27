@@ -94,7 +94,7 @@ fn repeats_previous(
 fn custom_headings<'a>(text: &'a str, rule: &str) -> Result<Vec<Heading<'a>>, BookError> {
     let mut headings = Vec::new();
     let mut matches = 0;
-    let mut append = |offset, matched: &'a str| {
+    super::rule::for_each_match(text, rule, |offset, matched| {
         let title = matched.trim();
         if !title.is_empty() {
             matches += 1;
@@ -110,28 +110,7 @@ fn custom_headings<'a>(text: &'a str, rule: &str) -> Result<Vec<Heading<'a>>, Bo
             }
         }
         Ok(())
-    };
-
-    match regex::RegexBuilder::new(rule).multi_line(true).build() {
-        Ok(re) => {
-            for m in re.find_iter(text) {
-                append(m.start(), m.as_str())?;
-            }
-        }
-        Err(regex::Error::Syntax(_)) => {
-            let re = fancy_regex::RegexBuilder::new(rule)
-                .multi_line(true)
-                .backtrack_limit(1_000_000)
-                .delegate_size_limit(10 * 1024 * 1024)
-                .build()
-                .map_err(|e| BookError::Rule(e.to_string()))?;
-            for m in re.find_iter(text) {
-                let m = m.map_err(|e| BookError::Rule(e.to_string()))?;
-                append(m.start(), m.as_str())?;
-            }
-        }
-        Err(e) => return Err(BookError::Rule(e.to_string())),
-    }
+    })?;
     Ok(headings)
 }
 

@@ -1,5 +1,6 @@
 mod decode;
 mod index;
+mod rule;
 pub use index::chapters;
 
 use std::{fs::File, io::Read, path::Path};
@@ -279,6 +280,74 @@ mod tests {
             ["卷一", "卷二"]
         );
         assert_eq!(titles(text, r"(?=卷)"), ["[全文]"]);
+        assert_eq!(titles(text, r"^(?'kind'卷)(?<name>.)$"), ["卷一", "卷二"]);
+    }
+
+    #[test]
+    fn chapter_rules_follow_qt_character_classes_and_unicode_opt_in() {
+        let text = "卷1\n卷２\n卷三\n卷A";
+        assert_eq!(titles(text, r"^卷\d$"), ["卷1"]);
+        assert_eq!(
+            titles(text, r"^(?=卷)卷[\D]$"),
+            ["[前言]", "卷２", "卷三", "卷A"]
+        );
+        assert_eq!(titles(text, r"^卷\w$"), ["卷1", "卷A"]);
+        assert_eq!(titles(text, r"^卷\W$"), ["[前言]", "卷２", "卷三"]);
+        assert_eq!(titles(text, r"(*UCP)^卷\d$"), ["卷1", "卷２"]);
+        assert_eq!(titles("卷A章", r"\bA\b"), ["[前言]", "A"]);
+        assert_eq!(titles("卷A章", r"\bA(?=章)"), ["[前言]", "A"]);
+        assert_eq!(titles("卷A章", r"\BA\B"), ["[全文]"]);
+    }
+
+    #[test]
+    fn chapter_rules_distinguish_horizontal_vertical_and_ascii_spaces() {
+        let text = "卷1 章\n卷2　章\n卷3\t章\n卷4\n章\n卷5f章";
+        assert_eq!(titles(text, r"^卷.\h章$"), ["卷1 章", "卷2　章", "卷3\t章"]);
+        assert_eq!(titles(text, r"^卷.\H章$"), ["[前言]", "卷4\n章", "卷5f章"]);
+        assert_eq!(titles(text, r"^卷.\s章$"), ["卷1 章", "卷3\t章", "卷4\n章"]);
+        assert_eq!(titles(text, r"^卷.\S章$"), ["[前言]", "卷2　章", "卷5f章"]);
+        let text = "卷一\n标题\n卷二\u{2028}标题\n卷三\u{b}标题";
+        for rule in [r"^卷.\v标题$", r"^卷.\R标题$"] {
+            assert_eq!(
+                titles(text, rule),
+                ["卷一\n标题", "卷二\u{2028}标题", "卷三\u{b}标题"]
+            );
+        }
+        assert_eq!(titles(text, r"^卷.\V标题$"), ["[全文]"]);
+        assert_eq!(titles("卷一\n\n", r"卷.\Z"), ["[全文]"]);
+        assert_eq!(titles("卷一\n", r"卷.\Z"), ["卷一"]);
+    }
+
+    #[test]
+    fn chapter_graphemes_do_not_split_combining_or_joined_characters() {
+        let text = "卷e\u{301}\n卷👩‍🚀\n卷🇨🇳\n卷甲乙\n卷각";
+        assert_eq!(
+            titles(text, r"^卷\X$"),
+            ["卷e\u{301}", "卷👩‍🚀", "卷🇨🇳", "卷각"]
+        );
+        assert_eq!(titles("卷一", r"\X"), ["卷", "一"]);
+        assert_eq!(titles("e\u{301}", r"\X\p{M}"), ["[全文]"]);
+    }
+
+    #[test]
+    fn quoted_chapter_markers_and_escaped_backslashes_stay_literal() {
+        let text = "第[1]+章\n第1章\n卷\\h";
+        assert_eq!(titles(text, r"^\Q第[1]+\E章$"), ["第[1]+章"]);
+        assert_eq!(titles(text, r"^\Q第[1]+章"), ["第[1]+章"]);
+        assert_eq!(titles(text, r"^卷\\h$"), ["[前言]", r"卷\h"]);
+        assert_eq!(titles(text, r"^\Q卷\h\E$"), ["[前言]", r"卷\h"]);
+        assert!(matches!(chapters(text, r"[\h"), Err(BookError::Rule(_))));
+        assert!(matches!(chapters(text, r"^卷\"), Err(BookError::Rule(_))));
+    }
+
+    #[test]
+    fn empty_alternatives_do_not_hide_nonempty_headings_at_the_same_offset() {
+        let text = "卷一\n卷二";
+        for rule in [r"^|卷.", r"^(?=卷)|卷."] {
+            assert_eq!(titles(text, rule), ["卷一", "卷二"]);
+        }
+        let text = "正文甲乙丙丁。\n".repeat(90_000) + "卷首\n";
+        assert_eq!(titles(&text, r"^|卷."), ["[前言]", "卷首"]);
     }
 
     #[test]
