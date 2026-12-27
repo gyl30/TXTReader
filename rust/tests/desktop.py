@@ -172,6 +172,66 @@ def fullscreen_search():
     close_window(wid)
 
 
+def drop_check(wid, root, history):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, Gtk
+
+    source = Gtk.Window()
+    source.set_default_size(100, 70)
+    source.move(1150, 810)
+    source.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [], Gdk.DragAction.COPY)
+    source.drag_source_add_uri_targets()
+    source.show_all()
+
+    def pump(seconds):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            while Gtk.events_pending():
+                Gtk.main_iteration_do(False)
+            time.sleep(0.01)
+
+    def drag(path):
+        path.write_text("第1章 测试\n拖放测试书籍。\n" * 4, encoding="utf-8")
+
+        def provide(_, context, data, info, when):
+            data.set_uris([path.as_uri()])
+
+        before = current()
+        handle = source.connect("drag-data-get", provide)
+        source.present()
+        pump(0.2)
+        for args in (["mousemove", "1195", "850", "mousedown", "1"],
+                     ["mousemove", "1170", "826"], ["mousemove", "620", "420"],
+                     ["mousemove", "610", "400"]):
+            subprocess.run(["xdotool", *args], check=True)
+            pump(0.2)
+        assert current() == before, "尚未释放鼠标就打开了书籍"
+        subprocess.run(["xdotool", "mouseup", "1"], check=True)
+        pump(0.2)
+        # Floem delivers the pending drop on the next pointer move.
+        for x, y in (("600", "390"), ("560", "210"), ("440", "190")):
+            subprocess.run(["xdotool", "mousemove", x, y], check=True)
+            pump(0.25)
+        source.disconnect(handle)
+
+    def current():
+        entries = json.loads(history.read_text())["recent"]
+        return entries[0]["path"] if entries else ""
+
+    initial = root / "欢迎页.txt"
+    drag(initial)
+    wait_for(lambda: current() == str(initial), "欢迎页未打开拖入的书籍")
+    drag(root / "不支持.txt.md")
+    assert current() == str(initial), "错误后缀覆盖了原书"
+    book = root / "拖放 50% #新书.TXT"
+    drag(book)
+    wait_for(lambda: current() == str(book), "拖入本地 TXT 后未打开对应路径")
+    source.destroy()
+    close_window(wid)
+
+
 def run_reader(binary, root, check_tray, scenario):
     sample = root / "阅读测试.txt"
     gap = "　\t\n\n" * 1024
@@ -182,11 +242,16 @@ def run_reader(binary, root, check_tray, scenario):
         text = ("第1章 夜航\n风从河面吹来。\n船尾的灯亮了。\n岸边有人招手。\n"
                 "钟声传到对岸。\n渡口只剩一条小船。\n日落后，最后一班船缓缓驶出港口。\n"
                 "moon 河上的月光。\n" + "雾散了，远山清晰可见。\n" * 20)
+    if check_tray:
+        text = "".join(
+            f"第{n}章 远山\n" + "风从河面吹来。\n" * 50 + "moon 河上的月光。\n"
+            + "雾散了，远山清晰可见。\n" * 50 for n in (1, 2)
+        )
     sample.write_text(text, encoding="utf-8")
     path = root / "txtreader-rust/history.json"
     path.parent.mkdir()
     preferences = {"sidebar": True}
-    if scenario in ("visual", "fullscreen"):
+    if scenario in ("visual", "fullscreen") or check_tray:
         preferences["theme"] = "xp"
     path.write_text(json.dumps({"preferences": preferences, "recent": []}))
 
@@ -194,7 +259,7 @@ def run_reader(binary, root, check_tray, scenario):
         entries = json.loads(path.read_text())["recent"]
         return entries[0]["bookmarks"] if entries else []
 
-    proc = subprocess.Popen([binary] if scenario == "welcome" else [binary, sample])
+    proc = subprocess.Popen([binary] if scenario in ("welcome", "drop") else [binary, sample])
     try:
         wid = wait_for(window, "没有找到阅读窗口")
         subprocess.run(["xdotool", "windowfocus", wid], check=True)
@@ -206,20 +271,30 @@ def run_reader(binary, root, check_tray, scenario):
             close_window(wid)
         elif scenario == "fullscreen":
             fullscreen_search()
+        elif scenario == "drop":
+            drop_check(wid, root, path)
         elif scenario == "visual":
             visual_check(wid, binary)
         elif check_tray:
+            wait_for(lambda: json.loads(path.read_text())["recent"], "托盘测试用书未加载")
+            wait_for(lambda: pixels(capture(), (34, 34, 34)) > 1000, "正文未绘制")
+            find_moon()
+            send("Escape")
+            send("n")
             send("m")
-            wait_for(bookmarks, "关闭前未保存书签")
+            initial = wait_for(bookmarks, "关闭前未保存书签")
+            assert initial[0] > text.encode().index("第2章".encode()), ("关闭前未跳到第二个匹配", initial)
             check_tray(proc, wid, bookmarks)
         else:
             # Opening an empty bookmark list must leave reading shortcuts available.
+            send("g", "m")
             send("apostrophe")
             send("j", "j", "j", "j", "bracketleft", "bracketleft")
             send("m")
             initial = wait_for(bookmarks, "书签未写入")
             first_body = text.encode().index("山色".encode())
             assert len(initial) == 1 and initial[0] >= first_body, initial
+            send("shift+m")
             send("apostrophe", "ctrl+p")
             send("Delete")
             time.sleep(2.2)
@@ -266,7 +341,18 @@ def exercise_tray(proc, wid, bookmarks, activate, release_host, quit_reader):
     subprocess.run(["xdotool", "mousemove", "--window", shown, "400", "400",
                     "windowfocus", shown], check=True)
     time.sleep(1.2)
-    send("apostrophe", "Delete")
+    wait_for(lambda: pixels(capture(), (34, 34, 34)) > 1000, "托盘恢复后正文未绘制")
+    saved = bookmarks()[0]
+    send("n")
+    send("m")
+    wait_for(lambda: len(bookmarks()) == 2 and 0 < bookmarks()[0] < saved,
+             "恢复后未从第二个匹配回到第一个匹配")
+    send("m")
+    wait_for(lambda: bookmarks() == [saved], "恢复后无法撤销新书签")
+    send("n")
+    time.sleep(0.6)
+    send("apostrophe")
+    send("Delete")
     wait_for(lambda: not bookmarks(), "恢复后无法删除原书签")
     if release_host:
         close_window(shown)
@@ -365,7 +451,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tray", action="store_true")
     mode.add_argument("--tray-loss", action="store_true")
-    for scenario in ("visual", "welcome", "fullscreen"):
+    for scenario in ("visual", "welcome", "fullscreen", "drop"):
         mode.add_argument("--" + scenario, dest="scenario", action="store_const", const=scenario)
     args = parser.parse_args()
     if not os.environ.get("TXTREADER_TEST_DESKTOP"):
