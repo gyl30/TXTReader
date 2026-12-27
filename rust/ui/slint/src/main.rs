@@ -134,7 +134,7 @@ slint::slint! {
         in property <string> rule;
         in-out property <string> query;
         property <bool> editing-rule;
-        property <bool> chrome: !fullscreen || edit.has-focus || editing-rule;
+        property <bool> chrome: !fullscreen;
 
         public function cursor-at(offset:int)->Cursor {
             body.set-selection-offsets(offset,offset);
@@ -174,16 +174,21 @@ slint::slint! {
             border-color:Skin.frame;
         }
         forward-focus: keys;
+        changed fullscreen => {
+            root.hide-query();
+            keys.focus();
+        }
 
         function apply-query(){
             if editing-rule {
                 root.pattern(edit.text);
                 editing-rule=false;
-                searching=root.query!="";
+                searching=!fullscreen && root.query!="";
                 edit.text=root.query;
             } else {
                 root.query=edit.text;
                 root.search(edit.text);
+                searching=!fullscreen && edit.text!="";
             }
             keys.focus();
         }
@@ -208,13 +213,14 @@ slint::slint! {
         }
         public function reset-query() {
             editing-rule=false;
-            searching=root.query!="";
+            searching=!fullscreen && root.query!="";
             edit.text=root.query;
             keys.focus();
         }
         Timer {running:root.ticking;interval:root.scrolling ? 24ms : 100ms;triggered=>{root.command(Command.tick);}}
         keys:=FocusScope {
             key-pressed(e)=>{
+                if e.repeat && (e.text==Key.F5 || e.text==Key.F11 || (e.modifiers.control && e.text=="p")) {return accept;}
                 if root.loaded && e.modifiers.control && (e.text=="c" || e.text==Key.Insert) {
                     if root.anchor!=root.head {
                         clipboard.text=root.copy-text(root.anchor,root.head);
@@ -238,7 +244,7 @@ slint::slint! {
                 accept
             }
             marks-focus:=FocusScope {
-                enabled:root.chrome && root.sidebar && root.current-tab==Command.marks;
+                enabled:root.sidebar && root.current-tab==Command.marks;
                 key-pressed(e)=>{
                     if e.text==Key.Delete && !e.modifiers.control && !e.modifiers.shift && root.selected>=0 {
                         root.command(Command.delete-mark);
@@ -251,13 +257,13 @@ slint::slint! {
                 padding:root.chrome?8px:0px;
                 spacing:6px;
                 Rectangle{
-                    visible: root.chrome;
-                    height:root.chrome ? toolbar.preferred-height : 0px;
+                    visible: root.chrome || root.searching || root.editing-rule;
+                    height:self.visible ? toolbar.preferred-height : 0px;
                     background:Skin.toolbar;
                     toolbar:=VerticalLayout{
                         padding:4px;
                         spacing:5px;
-                        HorizontalLayout{
+                        if root.chrome:HorizontalLayout{
                             spacing:4px;
                             Image{source:root.app-icon;width:28px;height:28px;image-fit:contain;}
                             Button{text:"打开";primary:true;clicked=>{root.command(Command.open);keys.focus();}}
@@ -292,11 +298,11 @@ slint::slint! {
                                 Button{text:root.editing-rule?"取消":"关闭查找";clicked=>{root.close-query();}}
                             }
                         }
-                        if root.settings:HorizontalLayout{
+                        if root.chrome && root.settings:HorizontalLayout{
                             spacing:4px;
                             for name[i] in root.tools:Button{text:name;clicked=>{root.tool(i);keys.focus();}}
                         }
-                        if root.settings:HorizontalLayout{
+                        if root.chrome && root.settings:HorizontalLayout{
                             spacing:4px;
                             family-edit:=LineEdit{text:root.family;placeholder-text:"默认字体";accepted=>{root.choose-family(self.text);keys.focus();}}
                             Button{text:"应用字体";clicked=>{root.choose-family(family-edit.text);keys.focus();}}
@@ -354,7 +360,7 @@ slint::slint! {
                             Button{enabled:root.prev-group;text:"上一组";clicked=>{root.command(Command.prev-group);keys.focus();}}
                             Button{enabled:root.next-group;text:"下一组";clicked=>{root.command(Command.next-group);keys.focus();}}
                         }
-                        if root.current-tab==Command.marks:Button{enabled:!root.fullscreen && root.selected>=0;text:"删除书签";clicked=>{root.command(Command.delete-mark);keys.focus();}}
+                        if root.current-tab==Command.marks:Button{enabled:root.selected>=0;text:"删除书签";clicked=>{root.command(Command.delete-mark);keys.focus();}}
                         if root.show-clear:Button{text:root.clear-label;clicked=>{root.command(Command.clear-recent);keys.focus();}}
                         if !root.loaded:Rectangle{vertical-stretch:1;}
                     }

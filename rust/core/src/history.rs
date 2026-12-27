@@ -33,7 +33,38 @@ pub struct Preferences {
 // Persist pixels per second for existing profiles. Qt changes the interval per pixel.
 const MIN_INTERVAL_MS: i32 = 3;
 const DEFAULT_SPEED: f32 = 1000. / 60.;
-const DEFAULT_FONT_SIZE: f32 = 38. * 96. / 72.;
+const PX_PER_POINT: f32 = 96. / 72.;
+const DEFAULT_FONT_SIZE: f32 = 38. * PX_PER_POINT;
+
+/// Shared bounds and button steps for the reading controls and saved settings.
+#[derive(Clone, Copy)]
+pub struct TextMetric {
+    pub min: f32,
+    pub max: f32,
+    pub step: f32,
+}
+
+impl TextMetric {
+    pub fn adjust(self, value: f32, steps: i32) -> f32 {
+        (value + steps as f32 * self.step).clamp(self.min, self.max)
+    }
+}
+
+pub const FONT_SIZE: TextMetric = TextMetric {
+    min: 8. * PX_PER_POINT,
+    max: 96.,
+    step: 2. * PX_PER_POINT,
+};
+pub const LINE_SPACING: TextMetric = TextMetric {
+    min: 0.5,
+    max: 3.,
+    step: 0.1,
+};
+pub const LETTER_SPACING: TextMetric = TextMetric {
+    min: 0.,
+    max: 12.,
+    step: 0.5,
+};
 pub const FONT_LINE_RATIO: f32 = 1.46;
 
 pub fn paragraph_gap(font_size: f32) -> f32 {
@@ -274,9 +305,11 @@ impl History {
         };
         let mut history: Self = serde_json::from_slice(&data)?;
         let prefs = &mut history.preferences;
-        prefs.font_size = prefs.font_size.clamp(12.0, 96.0);
-        prefs.line_spacing = prefs.line_spacing.clamp(1.0, 3.0);
-        prefs.letter_spacing = prefs.letter_spacing.clamp(0., 12.);
+        prefs.font_size = prefs.font_size.clamp(FONT_SIZE.min, FONT_SIZE.max);
+        prefs.line_spacing = prefs.line_spacing.clamp(LINE_SPACING.min, LINE_SPACING.max);
+        prefs.letter_spacing = prefs
+            .letter_spacing
+            .clamp(LETTER_SPACING.min, LETTER_SPACING.max);
         prefs.width = prefs.width.clamp(320.0, 4096.0);
         if let Some(index) = prefs.legacy_background.take() {
             prefs.set_background(index);

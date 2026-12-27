@@ -22,6 +22,7 @@ pub struct Page {
     callbacks: uiAreaHandler,
     screen: RefCell<Screen>,
     size: Cell<(f64, f64)>,
+    held_toggle: Cell<Option<(u32, i8)>>,
     tx: Sender<Message>,
     rows: RefCell<Vec<(Range<f64>, Range<usize>)>>,
     layout: RefCell<Option<PageLayout>>,
@@ -39,6 +40,7 @@ impl Page {
             },
             screen: RefCell::new(screen),
             size: Cell::default(),
+            held_toggle: Cell::default(),
             tx,
             rows: RefCell::default(),
             layout: RefCell::default(),
@@ -84,6 +86,10 @@ extern "C" fn mouse(h: *mut uiAreaHandler, _: *mut uiArea, e: *mut uiAreaMouseEv
 extern "C" fn key(h: *mut uiAreaHandler, _: *mut uiArea, e: *mut uiAreaKeyEvent) -> i32 {
     // SAFETY: libui invokes the callback with a valid Page table and key event.
     let (page, e) = unsafe { (&*h.cast::<Page>(), &*e) };
+    let key = (e.ExtKey, e.Key);
+    if e.Up != 0 && page.held_toggle.get() == Some(key) {
+        page.held_toggle.set(None);
+    }
     if e.Up != 0 || e.Modifier != 0 {
         return 0;
     }
@@ -103,8 +109,17 @@ extern "C" fn key(h: *mut uiAreaHandler, _: *mut uiArea, e: *mut uiAreaKeyEvent)
     };
     let ctrl = e.Modifiers & uiModifierCtrl != 0;
     let shift = e.Modifiers & uiModifierShift != 0;
-    if ctrl && name == "o" {
-        let _ = page.tx.send(Message::Open);
+    if txtreader_core::commands::toggle_shortcut(name, ctrl)
+        && page.held_toggle.replace(Some(key)) == Some(key)
+    {
+        return 1;
+    }
+    if ctrl && matches!(name, "o" | "r") {
+        let _ = page.tx.send(if name == "o" {
+            Message::Open
+        } else {
+            Message::Rule
+        });
         return 1;
     }
     let _ = page.tx.send(Message::Key(name.to_owned(), ctrl, shift));

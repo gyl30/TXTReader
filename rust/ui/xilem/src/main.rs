@@ -31,6 +31,11 @@ struct State {
 }
 
 impl State {
+    fn submit_search(&mut self) {
+        self.searching = commands::keep_search_open(self.desktop.fullscreen(), &self.query);
+        self.desktop.dispatch(Action::Search(self.query.clone()));
+    }
+
     fn close_search(&mut self) {
         self.searching = false;
         self.query.clear();
@@ -166,12 +171,10 @@ fn search_bar(s: &State, screen: &Screen, c: Controls) -> impl WidgetView<State>
         c.input(
             text_input(s.query.clone(), |s: &mut State, v| s.query = v)
                 .placeholder("搜索正文")
-                .on_enter(|s: &mut State, v| s.desktop.dispatch(Action::Search(v))),
+                .on_enter(|s: &mut State, _| s.submit_search()),
         )
         .flex(1.),
-        c.button("查找", false, true, |s| {
-            s.desktop.dispatch(Action::Search(s.query.clone()))
-        }),
+        c.button("查找", false, true, State::submit_search),
         c.group(screen, &commands::MATCHES),
         c.button("关闭", false, true, State::close_search),
     ))
@@ -192,7 +195,7 @@ fn options(s: &State, screen: &Screen, c: Controls) -> impl WidgetView<State> + 
                     .on_enter(|s: &mut State, v| s.desktop.dispatch(Action::Rule(v))),
             )
             .flex(1.),
-            c.button("应用规则", false, screen.loaded, |s| {
+            c.button("应用规则", false, true, |s| {
                 s.desktop.dispatch(Action::Rule(s.rule.clone()))
             }),
         )),
@@ -229,11 +232,9 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
     } else {
         0.
     };
-    let bars = if state.desktop.fullscreen() {
-        20.
-    } else {
-        90. + if state.settings { 123. } else { 0. } + if state.searching { 42. } else { 0. }
-    };
+    let bars = if state.desktop.fullscreen() { 20. } else { 90. }
+        + if state.settings { 123. } else { 0. }
+        + if state.searching { 42. } else { 0. };
     state.desktop.dispatch(Action::Resize {
         width: state.size.0 - side - 30. - 2. * margin,
         height: state.size.1 - bars,
@@ -350,8 +351,8 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
     let line_buttons = state.size.0 >= if screen.scrolling { 820. } else { 690. };
     let main = flex_col((
         (!screen.fullscreen).then(|| controls(state, &screen, c)),
-        (state.searching && !screen.fullscreen).then(|| search_bar(state, &screen, c)),
-        (state.settings && !screen.fullscreen).then(|| options(state, &screen, c)),
+        state.searching.then(|| search_bar(state, &screen, c)),
+        state.settings.then(|| options(state, &screen, c)),
         menu,
         content.flex(1.),
         (!screen.fullscreen && !screen.loaded && !screen.status.is_empty())

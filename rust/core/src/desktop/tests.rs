@@ -29,7 +29,7 @@ impl Session {
 
     fn settle(&mut self) {
         let start = Instant::now();
-        while self.0.busy() {
+        while self.0.pending_work() {
             assert!(start.elapsed().as_secs() < 10);
             std::thread::yield_now();
             self.0.dispatch(Tick);
@@ -615,14 +615,10 @@ fn hidden_bookmark_delete_is_never_persisted() {
     d.dispatch(Tab(crate::Tab::Marks));
     assert!(!d.key("delete", false, false));
     assert!(d.screen().marked);
-    for hide in [Fullscreen, ToggleSidebar] {
-        d.dispatch(hide.clone());
-        assert!(!d.screen().enabled(&DeleteMark));
-        d.key("delete", false, false);
-        d.dispatch(DeleteMark);
-        d.dispatch(hide);
-        assert!(d.screen().marked);
-    }
+    d.dispatch(ToggleSidebar);
+    assert!(!d.screen().enabled(&DeleteMark));
+    d.dispatch(DeleteMark);
+    assert!(d.screen().marked);
     drop(d);
     let mut d = session(dir.path());
     d.dispatch(Open(path));
@@ -1103,6 +1099,8 @@ fn bookmark_labels_identify_the_chapter_even_with_repeated_text() {
         assert!(list.items[i].contains("山色空濛。"));
     }
     d.dispatch(Item(1));
+    d.feedback.as_mut().unwrap().until = Instant::now();
+    d.dispatch(Tick);
     assert_eq!(d.screen().chapter_label, "第1章 山海");
     d.dispatch(DeleteMark);
     assert_eq!(d.screen().items[1], list.items[2]);
@@ -1321,4 +1319,131 @@ fn mixed_page_shortcuts_never_restore_a_stale_scroll_offset() {
     assert!(d.key("j", false, false));
     ctrl(&mut d, "b");
     assert_eq!(d.screen().scroll_y, 30. + d.screen().line_height().round());
+}
+
+#[test]
+fn fullscreen_bookmarks_can_be_managed_without_leaving_reading_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    d.dispatch(ToggleMark);
+    d.dispatch(ToggleSidebar);
+    d.dispatch(Fullscreen);
+    assert!(d.key("'", false, false));
+    let list = d.screen();
+    assert!(list.fullscreen && list.sidebar);
+    assert_eq!(list.tab, crate::Tab::Marks);
+    assert!(list.enabled(&DeleteMark));
+    assert!(!d.key("delete", false, false));
+    assert!(d.screen().marked);
+    d.dispatch(DeleteMark);
+    assert!(!d.screen().marked);
+    assert!(d.screen().fullscreen);
+}
+
+#[test]
+fn welcome_rule_survives_restart_and_invalid_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Rule("^溪流".into()));
+    assert_eq!(d.screen().rule, "^溪流");
+    d.dispatch(Rule("[".into()));
+    assert!(d.screen().status.contains("规则无效"));
+    drop(d);
+    let mut d = session(dir.path());
+    assert_eq!(d.screen().rule, "^溪流");
+    d.dispatch(Open(novel(dir.path())));
+    assert_eq!(d.screen().items[0], "[前言]");
+    assert_eq!(d.screen().items[1], "溪流");
+}
+
+#[test]
+fn only_a_changed_valid_rule_resets_search_and_auto_scroll() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    d.dispatch(Chapter(1));
+    d.dispatch(ToggleMark);
+    d.dispatch(Search("溪流".into()));
+    d.dispatch(Auto);
+    let before = d.screen();
+    for rule in ["", "("] {
+        d.dispatch(Rule(rule.into()));
+        let page = d.screen();
+        assert!(page.scrolling && page.has_matches);
+        assert_eq!(page.tab, crate::Tab::Matches);
+        assert_eq!(page.body_revision, before.body_revision);
+    }
+    d.dispatch(Rule("^溪流".into()));
+    let page = d.screen();
+    assert_eq!(page.tab, crate::Tab::Chapters);
+    assert!(!page.scrolling && !page.has_matches);
+    assert!(page.query.is_empty() && page.highlights.is_empty());
+    assert_eq!(page.progress, before.progress);
+    assert!(before.body.starts_with(&page.body));
+    assert_eq!(d.recent()[0].bookmarks.len(), 1);
+}
+
+#[test]
+fn changing_rule_discards_pending_search_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("夜航.txt");
+    std::fs::write(&path, format!("开篇\n{}", "灯火阑珊。\n".repeat(20000))).unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+    d.0.dispatch(Search("灯火".into()));
+    d.dispatch(Rule("^开篇".into()));
+    assert!(!d.screen().has_matches);
+    assert!(d.screen().query.is_empty());
+    assert_eq!(d.tab(), crate::Tab::Chapters);
+}
+
+#[test]
+fn reader_notices_reflect_successful_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    assert_eq!(d.screen().chapter_label, "找到 6 个章节");
+    assert!(d.busy());
+    d.feedback.as_mut().unwrap().until = Instant::now();
+    d.dispatch(Tick);
+    assert!(!d.busy());
+    assert_eq!(d.screen().chapter_label, "第1章 山海");
+    d.dispatch(ToggleMark);
+    assert_eq!(d.screen().chapter_label, "已添加书签");
+    d.dispatch(ToggleMark);
+    assert_eq!(d.screen().chapter_label, "已删除书签");
+    d.dispatch(Search("溪流".into()));
+    assert_eq!(d.screen().chapter_label, "找到 6 个结果");
+    d.dispatch(Theme);
+    assert_eq!(d.screen().chapter_label, "主题：暗色");
+    d.dispatch(Background);
+    assert_eq!(d.screen().chapter_label, "背景：墨蓝");
+}
+
+#[test]
+fn typography_steps_and_minima_match_qt_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Font(-1));
+    d.dispatch(Spacing(-1));
+    d.dispatch(LetterSpacing(-1));
+    let s = d.screen();
+    assert!((s.font_size - 48.).abs() < 0.001);
+    assert!((s.line_spacing - 1.4).abs() < 0.001);
+    assert_eq!(s.letter_spacing, 1.);
+    d.dispatch(Font(-40));
+    d.dispatch(Spacing(-40));
+    d.dispatch(LetterSpacing(-40));
+    drop(d);
+    let mut reopened = session(dir.path());
+    let s = reopened.screen();
+    assert!((s.font_size - 8. * 96. / 72.).abs() < 0.001);
+    assert_eq!(s.line_spacing, 0.5);
+    assert_eq!(s.letter_spacing, 0.);
+    reopened.dispatch(Font(1));
+    reopened.dispatch(Spacing(1));
+    let s = reopened.screen();
+    assert!((s.font_size - 10. * 96. / 72.).abs() < 0.001);
+    assert!((s.line_spacing - 0.6).abs() < 0.001);
 }

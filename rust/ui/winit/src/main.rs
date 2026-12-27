@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use txtreader_core::{Action, Desktop};
+use txtreader_core::{Action, Desktop, commands};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -86,7 +86,7 @@ impl Reader {
                     self.editor = None;
                 }
                 if let Action::Search(text) = &cmd {
-                    self.searching = !text.is_empty();
+                    self.searching = commands::keep_search_open(self.desktop.fullscreen(), text);
                 }
                 if matches!(cmd, Action::Search(_) | Action::NextMatch(_)) {
                     self.editor = None;
@@ -98,7 +98,13 @@ impl Reader {
                     self.desktop.dispatch(match editor.field {
                         Field::Rule => Action::Rule(editor.input),
                         Field::Font => Action::FontFamily(editor.input.trim().to_owned()),
-                        Field::Find => Action::Search(editor.input),
+                        Field::Find => {
+                            self.searching = commands::keep_search_open(
+                                self.desktop.fullscreen(),
+                                &editor.input,
+                            );
+                            Action::Search(editor.input)
+                        }
                     });
                 }
             }
@@ -142,6 +148,9 @@ impl Reader {
             Key::Character(c) => c.to_lowercase(),
             _ => return,
         };
+        if event.repeat && commands::toggle_shortcut(&name, ctrl) {
+            return;
+        }
         if self.menu.take().is_some() && name == "escape" {
             return;
         }

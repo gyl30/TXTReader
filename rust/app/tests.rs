@@ -104,7 +104,9 @@ fn search_input_does_not_bookmark_and_return_selects_only_first_match() {
     press(&mut app, &ctx, Key::Delete, "");
     assert_eq!(app.history.current().bookmarks, [top]);
     press(&mut app, &ctx, Key::Quote, "'");
-    assert!(!app.fullscreen);
+    assert!(app.fullscreen);
+    press(&mut app, &ctx, Key::Escape, "");
+    press(&mut app, &ctx, Key::Quote, "'");
     press(&mut app, &ctx, Key::Delete, "");
     assert!(app.history.recent[0].bookmarks.is_empty());
 }
@@ -155,6 +157,67 @@ fn keyboard_scroll_counts_pixels_through_chapter_and_paragraph_space() {
     }
 }
 
+fn click_button(
+    app: &mut App,
+    frame: &impl Fn(&mut App, Vec<Event>) -> egui::FullOutput,
+    label: &str,
+) {
+    let output = frame(app, vec![]);
+    let pos = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("未找到 {label}"));
+    for pressed in [true, false] {
+        frame(
+            app,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+    }
+}
+
+#[test]
+fn clearing_a_search_keeps_the_bar_open_for_a_new_query() {
+    let ctx = egui::Context::default();
+    let mut app = reading("第1章 风景\n山川\n".into());
+    press(&mut app, &ctx, Key::Slash, "/");
+    press(&mut app, &ctx, Key::A, "山川");
+    press(&mut app, &ctx, Key::Enter, "");
+    let frame = |app: &mut App, events| {
+        ctx.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| app.frame(ui),
+        )
+    };
+    let output = frame(&mut app, vec![]);
+    assert!(output.shapes.iter().any(|s| matches!(
+        &s.shape, egui::Shape::Text(t) if t.galley.text() == "找到 1 个结果"
+    )));
+    click_button(&mut app, &frame, "清除");
+    assert!(app.search_open);
+    assert!(app.input.is_empty());
+    assert!(app.reader.as_ref().unwrap().search.hits.is_empty());
+    press(&mut app, &ctx, Key::M, "m");
+    assert_eq!(app.input, "m");
+    assert!(app.history.current().bookmarks.is_empty());
+}
+
 #[test]
 fn browsing_large_search_groups_preserves_the_hit_until_a_row_is_clicked() {
     let text = format!("x first\n{}x last\n", "x\n".repeat(99_999));
@@ -175,33 +238,7 @@ fn browsing_large_search_groups_preserves_the_hit_until_a_row_is_clicked() {
         };
         ctx.run_ui(raw, |ui| app.sidebar(ui))
     };
-    let click = |app: &mut App, label: &str| {
-        let output = frame(app, vec![]);
-        let pos = output
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == label => {
-                    Some(t.visual_bounding_rect().center())
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("未找到 {label}"));
-        for pressed in [true, false] {
-            frame(
-                app,
-                vec![
-                    Event::PointerMoved(pos),
-                    Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: Default::default(),
-                    },
-                ],
-            );
-        }
-    };
+    let click = |app: &mut App, label: &str| click_button(app, &frame, label);
     frame(&mut app, vec![]);
     click(&mut app, "下一组");
     assert_eq!(app.reader.as_ref().unwrap().search.selected, 0);
@@ -214,4 +251,107 @@ fn browsing_large_search_groups_preserves_the_hit_until_a_row_is_clicked() {
     assert_eq!(app.reader.as_ref().unwrap().search.selected, 0);
     click(&mut app, "x first");
     assert_eq!(app.reader.as_ref().unwrap().search.selected, 0);
+}
+
+fn key_down(app: &mut App, ctx: &egui::Context, key: Key, modifiers: egui::Modifiers) {
+    let raw = RawInput {
+        modifiers,
+        events: vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(raw, |ui| app.frame(ui));
+}
+
+#[test]
+fn welcome_supports_fullscreen_and_default_rule_shortcuts() {
+    let ctx = egui::Context::default();
+    let mut app = App::default();
+    app.history.default_rule = "^卷".into();
+    key_down(&mut app, &ctx, Key::P, egui::Modifiers::COMMAND);
+    assert!(app.fullscreen);
+    key_down(&mut app, &ctx, Key::P, egui::Modifiers::COMMAND);
+    assert!(app.fullscreen);
+    press(&mut app, &ctx, Key::Escape, "");
+    assert!(!app.fullscreen);
+    key_down(&mut app, &ctx, Key::R, egui::Modifiers::COMMAND);
+    assert_eq!(app.rule_edit.as_deref(), Some("^卷"));
+    press(&mut app, &ctx, Key::A, "a");
+    press(&mut app, &ctx, Key::Enter, "");
+    assert_eq!(app.history.default_rule, "^卷a");
+    assert!(app.history.recent.is_empty());
+}
+
+#[test]
+fn holding_scroll_shortcut_does_not_toggle_it_off() {
+    let ctx = egui::Context::default();
+    let mut app = reading("河水\n".repeat(80));
+    for _ in 0..2 {
+        key_down(&mut app, &ctx, Key::F5, egui::Modifiers::NONE);
+        assert!(app.reader.as_ref().unwrap().scrolling);
+    }
+}
+
+#[test]
+fn fullscreen_bookmark_list_requires_fresh_focus_to_delete() {
+    let ctx = egui::Context::default();
+    let mut app = reading("江面。\n".repeat(25));
+    press(&mut app, &ctx, Key::Home, "");
+    press(&mut app, &ctx, Key::M, "m");
+    press(&mut app, &ctx, Key::Quote, "'");
+    press(&mut app, &ctx, Key::F11, "");
+    press(&mut app, &ctx, Key::Delete, "");
+    assert_eq!(app.history.current().bookmarks, [0]);
+    press(&mut app, &ctx, Key::Quote, "'");
+    press(&mut app, &ctx, Key::Delete, "");
+    assert!(app.fullscreen);
+    assert!(app.history.current().bookmarks.is_empty());
+}
+
+#[test]
+fn changing_rules_disarms_old_search_and_scroll_only_on_success() {
+    let ctx = egui::Context::default();
+    let mut app = reading("甲卷\n山川\n乙卷\n".to_owned() + &"日月\n".repeat(40));
+    app.input = "山川".into();
+    app.search();
+    press(&mut app, &ctx, Key::F5, "");
+    key_down(&mut app, &ctx, Key::R, egui::Modifiers::COMMAND);
+    press(&mut app, &ctx, Key::OpenBracket, "[");
+    press(&mut app, &ctx, Key::Enter, "");
+    assert!(app.rule_edit.is_some());
+    let reader = app.reader.as_ref().unwrap();
+    assert!(reader.scrolling);
+    assert_eq!(reader.search.hits.len(), 1);
+    assert_eq!(app.history.default_rule, "");
+
+    press(&mut app, &ctx, Key::Backspace, "");
+    press(&mut app, &ctx, Key::A, "^.卷");
+    press(&mut app, &ctx, Key::Enter, "");
+    let reader = app.reader.as_ref().unwrap();
+    assert!(app.rule_edit.is_none());
+    assert_eq!(reader.book.chapters.len(), 2);
+    assert!(!reader.scrolling);
+    assert!(reader.search.hits.is_empty());
+    assert_eq!(app.history.default_rule, "^.卷");
+    assert_eq!(app.history.current().rule, "^.卷");
+}
+
+#[test]
+fn opening_typography_preserves_saved_values_between_steps() {
+    let mut app = App::default();
+    app.history.preferences.font_size = 41.5;
+    app.history.preferences.letter_spacing = 0.75;
+    app.history.preferences.line_spacing = 1.25;
+    app.settings = true;
+    let ctx = egui::Context::default();
+    let _ = ctx.run_ui(Default::default(), |ui| app.frame(ui));
+    let prefs = &app.history.preferences;
+    assert_eq!(prefs.font_size, 41.5);
+    assert_eq!(prefs.letter_spacing, 0.75);
+    assert_eq!(prefs.line_spacing, 1.25);
 }

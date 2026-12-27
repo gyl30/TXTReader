@@ -67,6 +67,9 @@ impl Model {
             .screen
             .with_untracked(|prev| prev.fullscreen != s.fullscreen)
         {
+            self.page.request_focus();
+            self.searching.set(false);
+            self.rule.set(false);
             self.set_fullscreen(s.fullscreen);
         }
         if self
@@ -133,8 +136,10 @@ impl Model {
         } else {
             Action::Search(s)
         });
-        self.searching
-            .set(self.screen.with_untracked(|s| !s.query.is_empty()));
+        self.searching.set(
+            self.screen
+                .with_untracked(|s| commands::keep_search_open(s.fullscreen, &s.query)),
+        );
         self.rule.set(false);
         self.input
             .set(self.screen.with_untracked(|s| s.query.clone()));
@@ -148,8 +153,12 @@ impl Model {
     }
     fn hide_search(self) {
         self.selected_input.set(None);
-        self.searching
-            .set(self.rule.get_untracked() && self.screen.with_untracked(|s| !s.query.is_empty()));
+        self.searching.set(
+            self.rule.get_untracked()
+                && self
+                    .screen
+                    .with_untracked(|s| commands::keep_search_open(s.fullscreen, &s.query)),
+        );
         self.rule.set(false);
         self.input
             .set(self.screen.with_untracked(|s| s.query.clone()));
@@ -172,16 +181,14 @@ impl Model {
             Key::Named(n) => format!("{n:?}").to_lowercase(),
             _ => return EventPropagation::Continue,
         };
+        if key.key.repeat && txtreader_core::commands::toggle_shortcut(&text, ctrl) {
+            return EventPropagation::Stop;
+        }
         if self.typing.get_untracked() {
             return EventPropagation::Continue;
         }
         match (ctrl, text.as_str()) {
-            (_, "escape")
-                if self.searching.get_untracked()
-                    && !self.screen.with_untracked(|s| s.clear_pending) =>
-            {
-                self.hide_search()
-            }
+            (_, "escape") if self.searching.get_untracked() => return EventPropagation::Stop,
             (true, "a") => self
                 .selection
                 .set(0..self.screen.with_untracked(|s| s.body.len())),
@@ -247,7 +254,7 @@ impl Model {
         .style(|s| s.gap(6).flex_wrap(floem::taffy::style::FlexWrap::Wrap))
     }
     fn chrome(self) -> bool {
-        !self.screen.with(|s| s.fullscreen) || self.typing.get()
+        !self.screen.with(|s| s.fullscreen)
     }
 
     fn sidebar(self) -> impl View {
@@ -277,10 +284,7 @@ impl Model {
                         |m| m.is_empty(),
                         move |_| {
                             if s.with_untracked(|a| {
-                                a.sidebar
-                                    && !a.fullscreen
-                                    && a.selected == Some(i)
-                                    && a.enabled(&Action::DeleteMark)
+                                a.sidebar && a.selected == Some(i) && a.enabled(&Action::DeleteMark)
                             }) {
                                 self.dispatch(Action::DeleteMark);
                             }
@@ -648,11 +652,6 @@ fn reader(core: Desktop) -> impl IntoView {
             |_| true,
             move |_| model.submit(),
         )
-        .on_key_down(
-            Key::Named(NamedKey::Escape),
-            |_| true,
-            move |_| model.hide_search(),
-        )
         .style(|st| st.width_full());
     let search = stack((
         search,
@@ -756,7 +755,7 @@ fn reader(core: Desktop) -> impl IntoView {
         skin::toolbar(st, s.with(|a| a.theme))
             .gap(6)
             .items_center()
-            .apply_if(!model.searching.get() || !model.chrome(), |st| st.hide())
+            .apply_if(!model.searching.get(), |st| st.hide())
     });
     let page = page
         .style(move |st| {
@@ -896,4 +895,13 @@ fn reader(core: Desktop) -> impl IntoView {
         EventPropagation::Continue
     })
     .on_event(EventListener::KeyDown, move |e| model.key(e))
+    .on_key_up(
+        Key::Named(NamedKey::Escape),
+        |_| true,
+        move |_| {
+            if model.searching.get_untracked() {
+                model.hide_search();
+            }
+        },
+    )
 }

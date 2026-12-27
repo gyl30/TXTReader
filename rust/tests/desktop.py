@@ -44,9 +44,22 @@ def send(*keys):
     time.sleep(0.35)
 
 
-def visual_check(wid, binary):
+def capture():
     from PIL import ImageGrab
+    return ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
 
+
+def pixels(image, color):
+    return sum(n for n, rgb in image.getcolors(image.width * image.height) if rgb == color)
+
+
+def find_moon():
+    send("slash")
+    subprocess.run(["xdotool", "type", "--delay", "90", "moon"], check=True)
+    send("Return")
+
+
+def visual_check(wid, binary):
     def resize(width, height):
         subprocess.run([
             "xdotool", "windowmove", wid, "0", "0", "windowsize", wid,
@@ -54,18 +67,16 @@ def visual_check(wid, binary):
         ], check=True)
         time.sleep(0.5)
 
-    def capture():
-        return ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
-
-    def pixels(image, color):
-        return sum(n for n, rgb in image.getcolors(image.width * image.height) if rgb == color)
-
     # libui places the chapter selector above the page. Other readers use a sidebar.
     left = 20 if binary.name == "txtreader-libui" else 280
     resize(1080, 720)
-    image = capture()
-    title = image.crop((left, 110, 760, 255))
-    assert pixels(title, (28, 75, 160)) > 500, "米白纸张未显示蓝色章标题"
+
+    def title_visible():
+        frame = capture()
+        if pixels(frame.crop((left, 110, 760, 255)), (28, 75, 160)) > 500:
+            return frame
+
+    image = wait_for(title_visible, "米白纸张未显示蓝色章标题")
     body = image.crop((left, 270, 1000, 550))
     assert pixels(body, (34, 34, 34)) > 1000, "正文颜色错误"
     # At 1x scale Qt places the centers of successive short paragraphs 149 px apart.
@@ -103,9 +114,7 @@ def visual_check(wid, binary):
     assert abs(reset - start) <= 1, f"回到书首后首行位置变化 {start} → {reset}"
 
     resize(720, 430)
-    send("slash")
-    subprocess.run(["xdotool", "type", "--delay", "90", "moon"], check=True)
-    send("Return")
+    find_moon()
 
     def highlighted():
         frame = capture()
@@ -119,13 +128,39 @@ def visual_check(wid, binary):
     close_window(wid)
 
 
-def run_reader(binary, root, check_tray, visual):
+def fullscreen_search():
+    from PIL import ImageChops
+
+    def top_of_page():
+        return capture().crop((0, 0, 1220, 270))
+
+    send("ctrl+p")
+    wid = wait_for(window, "全屏后未找到窗口")
+    subprocess.run(["xdotool", "windowfocus", wid], check=True)
+    time.sleep(0.5)
+    page = top_of_page()
+
+    def changed_pixels():
+        difference = ImageChops.difference(page, top_of_page()).convert("L")
+        return sum(difference.histogram()[10:])
+
+    for key in ("Return", "Escape"):
+        send("slash")
+        wait_for(lambda: changed_pixels() > 10000, "全屏未显示查找栏")
+        send(key)
+        wait_for(lambda: changed_pixels() < 1000, f"按 {key} 后未恢复全屏正文")
+    find_moon()
+    wait_for(lambda: pixels(capture(), (49, 106, 197)) > 1000, "全屏时未显示搜索高亮")
+    close_window(wid)
+
+
+def run_reader(binary, root, check_tray, scenario):
     sample = root / "阅读测试.txt"
     gap = "　\t\n\n" * 1024
     text = "".join(
         f"第{n}章 远山\n" + gap + "山色空濛 🌉 moonlight\n" * 80 for n in (1, 2)
     )
-    if visual:
+    if scenario in ("visual", "fullscreen"):
         text = ("第1章 夜航\n风从河面吹来。\n船尾的灯亮了。\n岸边有人招手。\n"
                 "钟声传到对岸。\n渡口只剩一条小船。\n日落后，最后一班船缓缓驶出港口。\n"
                 "moon 河上的月光。\n" + "雾散了，远山清晰可见。\n" * 20)
@@ -133,15 +168,22 @@ def run_reader(binary, root, check_tray, visual):
     path = root / "txtreader-rust/history.json"
     path.parent.mkdir()
     preferences = {"sidebar": True}
-    if visual:
+    if scenario in ("visual", "fullscreen"):
         preferences["theme"] = "xp"
     path.write_text(json.dumps({"preferences": preferences, "recent": []}))
-    proc = subprocess.Popen([binary, sample])
+    proc = subprocess.Popen([binary] if scenario == "welcome" else [binary, sample])
     try:
         wid = wait_for(window, "没有找到阅读窗口")
         subprocess.run(["xdotool", "windowfocus", wid], check=True)
         time.sleep(1.2)
-        if visual:
+        if scenario == "welcome":
+            send("ctrl+r")
+            subprocess.run(["xdotool", "type", "--delay", "75", "abc"], check=True)
+            send("Return")
+            close_window(wid)
+        elif scenario == "fullscreen":
+            fullscreen_search()
+        elif scenario == "visual":
             visual_check(wid, binary)
         elif check_tray:
             check_tray(proc, wid)
@@ -158,16 +200,26 @@ def run_reader(binary, root, check_tray, visual):
             first_body = text.encode().index("山色".encode())
             assert len(initial) == 1 and initial[0] >= first_body, initial
             send("apostrophe", "ctrl+p")
-            send("Delete", "ctrl+p")
+            send("Delete")
             time.sleep(2.2)
-            assert bookmarks() == initial, "全屏时发生书签误删"
+            assert bookmarks() == initial, "全屏切换后旧焦点误删了书签"
+            wid = wait_for(window, "全屏后未找到窗口")
+            subprocess.run(["xdotool", "windowfocus", wid], check=True)
+            send("apostrophe", "Delete")
+            wait_for(lambda: not bookmarks(), "全屏时无法删除主动聚焦的书签")
+            send("ctrl+p")
             wid = wait_for(window, "退出全屏后未恢复窗口")
             subprocess.run(["xdotool", "windowfocus", wid], check=True)
-            send("apostrophe")
-            send("Delete")
+            send("m")
+            wait_for(bookmarks, "退出全屏后无法添加书签")
+            send("apostrophe", "Delete")
             wait_for(lambda: not bookmarks(), "选中可见书签时无法删除")
             close_window(wid)
         assert proc.wait(timeout=6) == 0
+        if scenario == "welcome":
+            saved = json.loads(path.read_text())
+            assert saved.get("default_rule") == "abc", "欢迎页未保存章节规则"
+            assert not saved["recent"], "设置规则时生成了阅读记录"
         print(binary.name, "通过")
     finally:
         if proc.poll() is None:
@@ -234,7 +286,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tray", action="store_true")
     mode.add_argument("--tray-loss", action="store_true")
-    mode.add_argument("--visual", action="store_true")
+    for scenario in ("visual", "welcome", "fullscreen"):
+        mode.add_argument("--" + scenario, dest="scenario", action="store_const", const=scenario)
     args = parser.parse_args()
     if not os.environ.get("TXTREADER_TEST_DESKTOP"):
         env = dict(os.environ, TXTREADER_TEST_DESKTOP="1")
@@ -252,4 +305,4 @@ if __name__ == "__main__":
             GTK_IM_MODULE="gtk-im-context-simple", XMODIFIERS="@im=none",
         )
         check_tray = tray_check(args.tray_loss) if args.tray or args.tray_loss else None
-        run_reader(args.binary.resolve(), root, check_tray, args.visual)
+        run_reader(args.binary.resolve(), root, check_tray, args.scenario)

@@ -344,7 +344,7 @@ class Window final : public QMainWindow
         next->setEnabled(s.can_next_group);
         const bool showMarks = s.marks && !remove->isVisible();
         remove->setVisible(s.marks);
-        remove->setEnabled(s.marks && !s.fullscreen && s.selected >= 0);
+        remove->setEnabled(s.marks && s.selected >= 0);
         footer->setVisible(paged || s.marks);
         sidebar->setVisible(s.sidebar);
         statusBar()->setVisible(!s.fullscreen && (s.loaded || !s.status.empty()));
@@ -376,7 +376,7 @@ class Window final : public QMainWindow
             }
         }
         items->setCurrentRow(s.selected);
-        if (showMarks && !s.fullscreen && s.selected >= 0 && sidebar->isVisible())
+        if (showMarks && s.selected >= 0 && sidebar->isVisible())
             items->setFocus();
         if (bookRevision != s.book_revision)
         {
@@ -493,6 +493,8 @@ class Window final : public QMainWindow
                 return true;
             }
             const bool ctrl = key->modifiers() & Qt::ControlModifier;
+            if (key->isAutoRepeat() && (key->key() == Qt::Key_F5 || key->key() == Qt::Key_F11 || (ctrl && key->key() == Qt::Key_P)))
+                return true;
             if (ctrl && key->key() == Qt::Key_R)
             {
                 rule();
@@ -571,6 +573,8 @@ class Window final : public QMainWindow
         findBar->addWidget(search);
         const auto find = [this]
         {
+            if (isFullScreen() || search->text().isEmpty())
+                findBar->hide();
             text->setFocus();
             send(Command::Search, 0, search->text());
         };

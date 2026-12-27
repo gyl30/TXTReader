@@ -85,11 +85,18 @@ pub fn handle(s: &mut State, input: Input) {
             if k == "escape" && s.menu.take().is_some() {
                 return;
             }
-            if !s.desktop.key(&k, ctrl, shift) && k == "escape" {
+            if k == "escape" && (s.searching || s.settings) {
                 if s.searching {
                     s.searching = false;
                 } else {
                     s.settings = false;
+                }
+            } else {
+                let was_full = s.desktop.fullscreen();
+                s.desktop.key(&k, ctrl, shift);
+                if was_full != s.desktop.fullscreen() {
+                    s.settings = false;
+                    s.searching = false;
                 }
             }
         }
@@ -98,9 +105,6 @@ pub fn handle(s: &mut State, input: Input) {
         Input::Choose => s.choose(),
         Input::Open(path) => s.open(path),
         Input::EditRule | Input::Search => {
-            if s.events.0.fullscreen.load(Ordering::Relaxed) {
-                s.desktop.dispatch(Action::Fullscreen);
-            }
             let rule = matches!(input, Input::EditRule);
             if rule {
                 s.settings = true;
@@ -239,6 +243,9 @@ impl<D> Window<D> {
                 .to_string(),
             _ => return false,
         };
+        if event.repeat && txtreader_core::commands::toggle_shortcut(&key, ctrl) {
+            return true;
+        }
         let input = match (ctrl, key.as_str()) {
             (true, "o") => Input::Choose,
             (true, "r") => Input::EditRule,

@@ -1,4 +1,5 @@
-use super::{App, Tab};
+use super::{App, Notice, Tab};
+use crate::reader::Search;
 
 use eframe::egui::{self, Key, Modifiers, ViewportCommand};
 
@@ -7,23 +8,41 @@ impl App {
         self.fullscreen = !self.fullscreen;
         self.search_open = false;
         self.focus_search = false;
+        ctx.memory_mut(|m| m.stop_text_input());
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
     }
 
+    pub(super) fn edit_rule(&mut self) {
+        let rule = if self.reader.is_some() {
+            &self.history.current().rule
+        } else {
+            &self.history.default_rule
+        };
+        self.rule_edit = Some(rule.clone());
+    }
+
     pub(super) fn search(&mut self) {
-        if let Some(reader) = &mut self.reader {
-            let Some(search) = self.searches.find(&reader.book, &self.input) else {
-                return;
-            };
-            reader.search = search;
-            reader.select_match(0);
-            self.tab = match (self.input.is_empty(), self.tab) {
-                (false, _) => Tab::Matches,
-                (true, Tab::Matches) => Tab::Chapters,
-                (true, _) => return,
-            };
-            self.reveal = true;
+        if let Some(reader) = &self.reader
+            && let Some(search) = self.searches.find(&reader.book, &self.input)
+        {
+            self.show_results(search);
         }
+    }
+
+    pub(super) fn show_results(&mut self, search: Search) {
+        let Some(reader) = &mut self.reader else {
+            return;
+        };
+        let empty = search.query.is_empty();
+        self.feedback = (!empty).then(|| Notice::results(search.hits.len()));
+        reader.search = search;
+        reader.select_match(0);
+        self.tab = match (empty, self.tab) {
+            (false, _) => Tab::Matches,
+            (true, Tab::Matches) => Tab::Chapters,
+            (true, _) => return,
+        };
+        self.reveal = true;
     }
 
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -64,18 +83,28 @@ impl App {
             self.choose(ctx);
             return;
         }
-        if self.reader.is_none() {
-            return;
-        }
-        if command(Key::P) || pressed(Key::F11) {
+        let toggle = |key, mods| {
+            ctx.input(|i| {
+                i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {key: k, modifiers, repeat: false, pressed: true, ..}
+                            if *k == key && modifiers.matches_exact(mods)
+                    )
+                })
+            })
+        };
+        if toggle(Key::P, Modifiers::COMMAND) || toggle(Key::F11, Modifiers::NONE) {
             self.fullscreen(ctx);
             return;
         }
         if command(Key::R) {
-            self.rule_edit = Some(self.history.current().rule.clone());
+            self.edit_rule();
             return;
         }
-        let reader = self.reader.as_mut().unwrap();
+        let Some(reader) = &mut self.reader else {
+            return;
+        };
         for (key, dir) in [(Key::D, 0.5), (Key::U, -0.5), (Key::F, 1.), (Key::B, -1.)] {
             if command(key) {
                 reader.view.scroll_pages(dir);
@@ -109,13 +138,13 @@ impl App {
             reader.view.jump(0);
         } else if pressed(Key::End) || (mods.shift && pressed(Key::G)) {
             reader.view.jump(reader.book.text.len());
-        } else if pressed(Key::F5) {
+        } else if toggle(Key::F5, Modifiers::NONE) {
             reader.scrolling = !reader.scrolling;
         } else if pressed(Key::N) {
             reader.next_match(mods.shift);
             self.reveal = true;
         } else if pressed(Key::Quote) {
-            self.show_bookmarks(ctx);
+            self.show_bookmarks();
         } else if pressed(Key::M) {
             let line = reader.view.top_line();
             self.toggle_mark(line);

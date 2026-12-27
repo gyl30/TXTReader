@@ -98,8 +98,6 @@ pub(super) fn update(bar: HMENU, s: &Screen) -> Result<()> {
             if title == "排版" {
                 AppendMenuW(menu, MF_STRING, FONT_FAMILY, w!("选择字体…"))?;
                 AppendMenuW(menu, MF_STRING, RESET_FONT, w!("恢复默认字体"))?;
-            }
-            if title == "排版" && s.loaded {
                 AppendMenuW(menu, MF_STRING, RULE, w!("章节规则   Ctrl+R"))?;
             }
         }

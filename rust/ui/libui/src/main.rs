@@ -26,6 +26,7 @@ enum Message {
     CopyView,
     Format,
     Open,
+    Rule,
     ToggleFind,
     CloseSearch,
     Context(Option<std::ops::Range<usize>>, u64),
@@ -220,8 +221,9 @@ impl Ui {
         column.append(Label::new("选择一本 txt 小说开始阅读。"), Compact);
         let mut open = row();
         let _choose = button(&mut open, "打开文件", tx, || Message::Open);
+        let _rule = button(&mut open, "章节规则", tx, || Message::Rule);
         #[cfg(target_os = "linux")]
-        gtk_style::welcome(&window, &title, &_choose);
+        gtk_style::welcome(&window, &title, &_choose, &_rule);
         column.append(open, Compact);
         centered.append(column, Compact);
         centered.append(Label::new(""), Stretchy);
@@ -630,6 +632,11 @@ fn main() {
                 Message::Dismiss => {}
                 Message::Key(key, _, _) if key == "escape" && target.is_some() => {}
                 Message::Act(action) => {
+                    if let Action::Search(query) = &action
+                        && !commands::keep_search_open(screen.fullscreen, query)
+                    {
+                        view.hide_search();
+                    }
                     #[cfg(target_os = "linux")]
                     if matches!(
                         action,
@@ -638,6 +645,7 @@ fn main() {
                             | Action::ClearRecent
                             | Action::Rule(_)
                             | Action::ToggleMark
+                            | Action::DeleteMark
                             | Action::FontFamily(_)
                     ) {
                         gtk_style::read_focus(&view.area);
@@ -666,7 +674,7 @@ fn main() {
                     view.hide_search()
                 }
                 Message::Key(key, false, _) if key == "/" => view.find(&screen),
-                Message::Key(key, true, _) if key == "r" => {
+                Message::Rule => {
                     view.formatting = true;
                     view.tools.show();
                     view.rule.set_value(&screen.rule.replace('\0', " "));
@@ -708,7 +716,7 @@ fn main() {
             }
             view.render(&next, Some(&screen));
             #[cfg(target_os = "linux")]
-            if focus_marks && next.sidebar && !next.fullscreen && next.tab == Tab::Marks {
+            if focus_marks && next.enabled(&Action::DeleteMark) {
                 gtk_style::focus_list(&view.list);
             } else if next.fullscreen != screen.fullscreen || next.sidebar != screen.sidebar {
                 gtk_style::read_focus(&view.area);

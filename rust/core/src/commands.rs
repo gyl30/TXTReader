@@ -1,5 +1,53 @@
 //! Shared labels and availability for actions rendered by different widget toolkits.
-use crate::{Action, Screen, Tab};
+use crate::{Action, Screen, Tab, background::PAPERS, theme::Theme};
+use std::time::{Duration, Instant};
+
+/// Temporary feedback shown in place of the current chapter title.
+#[derive(Clone, Debug)]
+pub struct Notice {
+    pub text: String,
+    pub until: Instant,
+}
+
+impl Notice {
+    fn new(text: String, duration: Duration) -> Self {
+        Self {
+            text,
+            until: Instant::now() + duration,
+        }
+    }
+
+    pub fn chapters(count: usize) -> Self {
+        Self::new(format!("找到 {count} 个章节"), Duration::from_secs(3))
+    }
+
+    pub fn results(count: usize) -> Self {
+        Self::new(format!("找到 {count} 个结果"), Duration::from_secs(3))
+    }
+
+    pub fn bookmark(added: bool) -> Self {
+        let text = if added {
+            "已添加书签"
+        } else {
+            "已删除书签"
+        };
+        Self::new(text.into(), Duration::from_millis(1500))
+    }
+
+    pub fn theme(theme: Theme) -> Self {
+        Self::new(
+            format!("主题：{}", theme.name()),
+            Duration::from_millis(1500),
+        )
+    }
+
+    pub fn background(index: usize) -> Self {
+        Self::new(
+            format!("背景：{}", PAPERS[index].0),
+            Duration::from_millis(1500),
+        )
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
@@ -106,12 +154,7 @@ impl Screen {
     }
     pub fn enabled(&self, action: &Action) -> bool {
         match action {
-            Action::DeleteMark => {
-                self.sidebar
-                    && !self.fullscreen
-                    && self.tab == Tab::Marks
-                    && self.selected.is_some()
-            }
+            Action::DeleteMark => self.sidebar && self.tab == Tab::Marks && self.selected.is_some(),
             Action::ClearRecent => self.tab == Tab::Recent && self.clear_count > 0,
             Action::ListPage(n) if *n < 0 => self.can_prev_group,
             Action::ListPage(_) => self.can_next_group,
@@ -122,4 +165,13 @@ impl Screen {
             _ => true,
         }
     }
+}
+
+pub fn keep_search_open(fullscreen: bool, query: &str) -> bool {
+    !fullscreen && !query.is_empty()
+}
+
+/// Holding down a toggle must not immediately undo it. Navigation still repeats.
+pub fn toggle_shortcut(key: &str, ctrl: bool) -> bool {
+    matches!((key, ctrl), ("f5" | "f11", false) | ("p", true))
 }

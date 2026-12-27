@@ -498,11 +498,7 @@ impl Window {
         let full = s.fullscreen;
         let sidebar = s.sidebar;
         let bar = if full { 0 } else { 45 };
-        let extra = if !full && self.editor.is_some() {
-            40
-        } else {
-            0
-        };
+        let extra = if self.editor.is_some() { 40 } else { 0 };
         let left = if sidebar {
             (s.sidebar_width as i32).min(rect.right / 2)
         } else {
@@ -564,7 +560,7 @@ impl Window {
         );
         let find = self.editor == Some(Editor::Find);
         let query_width = rect.right - 166 - if find { 150 } else { 0 };
-        place(self.query, 8, 51, query_width, 28, extra > 0);
+        place(self.query, 8, bar + 6, query_width, 28, extra > 0);
         let mut top = 8;
         let mut second = query_width + 13;
         for b in &self.buttons {
@@ -575,9 +571,13 @@ impl Window {
             let action = self.action(b.id);
             let hit = matches!(action, Some(NextMatch(_)));
             let editor = matches!(b.id, APPLY | DISMISS) || hit;
-            let visible = !full && (!editor || extra > 0 && (!hit || find));
+            let visible = if editor {
+                extra > 0 && (!hit || find)
+            } else {
+                !full
+            };
             let (x, y) = if editor {
-                (&mut second, 50)
+                (&mut second, bar + 5)
             } else {
                 (&mut top, 10)
             };
@@ -606,6 +606,13 @@ impl Window {
         if changed_book {
             self.dismiss();
             set_text(self.query, "");
+        }
+        if self
+            .previous
+            .as_ref()
+            .is_some_and(|prev| prev.fullscreen != s.fullscreen)
+        {
+            self.dismiss();
         }
         self.fullscreen(s.fullscreen)?;
         if resize
@@ -785,12 +792,6 @@ impl Window {
     fn focus(&mut self, editor: Editor) {
         let screen = self.reader.screen();
         let rule = editor == Editor::Rule;
-        if rule && !screen.loaded {
-            return;
-        }
-        if screen.fullscreen {
-            self.reader.dispatch(Fullscreen);
-        }
         self.editor = Some(editor);
         set_text(self.query, if rule { &screen.rule } else { &screen.query });
         if let Some(b) = self.buttons.iter().find(|b| b.id == APPLY) {
@@ -839,6 +840,10 @@ impl Window {
                     self.reader.dispatch(Rule(value));
                     self.dismiss();
                 } else {
+                    if !txtreader_core::commands::keep_search_open(self.reader.fullscreen(), &value)
+                    {
+                        self.editor = None;
+                    }
                     self.reader.dispatch(Search(value));
                     unsafe {
                         let _ = SetFocus(Some(self.body));
@@ -877,10 +882,7 @@ impl Window {
             }
         } else if vk == 27
             && self.editor.is_some()
-            && !self
-                .previous
-                .as_ref()
-                .is_some_and(|s| s.clear_pending || s.fullscreen)
+            && !self.previous.as_ref().is_some_and(|s| s.clear_pending)
         {
             self.dismiss();
         } else if vk == VK_DELETE.0 as usize && focus == self.list && !ctrl && !shift {
@@ -948,6 +950,14 @@ impl Window {
                 if msg.hwnd == self.list
                     && msg.wParam.0 == VK_DELETE.0 as usize
                     && (msg.lParam.0 & (1 << 30)) != 0 =>
+            {
+                return Ok(true);
+            }
+            WM_KEYDOWN
+                if (msg.lParam.0 & (1 << 30)) != 0
+                    && (matches!(msg.wParam.0, 0x74 | 0x7a)
+                        || (msg.wParam.0 == 0x50
+                            && unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 })) =>
             {
                 return Ok(true);
             }

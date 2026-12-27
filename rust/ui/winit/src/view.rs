@@ -12,7 +12,7 @@ impl Reader {
     ) {
         let enabled = match &control {
             Control::Run(action) => state.enabled(action),
-            Control::Rule | Control::Find => state.loaded,
+            Control::Find => state.loaded,
             Control::Copy => self.canvas.selection.start != self.canvas.selection.end,
             _ => true,
         };

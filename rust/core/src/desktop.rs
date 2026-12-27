@@ -1,5 +1,6 @@
 use crate::{
     Action, Screen, ScrollUnit, Tab, background, book,
+    commands::Notice,
     history::{self, History, Preferences, Store},
     jobs::{Document, Latest, OpenRequest, OpenResult, Searches},
     layout::{Anchor, Layout, Lines, block_starts, paragraph_ranges, paragraph_start},
@@ -233,6 +234,7 @@ pub struct Desktop {
     fullscreen: bool,
     scroll: Option<Instant>,
     notice: String,
+    feedback: Option<Notice>,
     started: Instant,
     prefix: Option<(char, Instant)>,
     dirty: bool,
@@ -266,6 +268,7 @@ impl Desktop {
             history,
             store,
             notice,
+            feedback: None,
             reading: None,
             opening: Latest::default(),
             searches: Searches::default(),
@@ -313,12 +316,60 @@ impl Desktop {
         };
         let layout = Layout::new(self.size, &self.history.preferences);
         reading.place(reading.anchor, &layout);
+        self.feedback = Some(Notice::chapters(reading.book.chapters.len()));
         self.reading = Some(reading);
         self.cache.book_revision += 1;
         self.tab = Tab::Chapters;
         self.scroll = None;
         self.notice.clear();
         self.dirty = true;
+        self.reveal();
+    }
+
+    fn apply_rule(&mut self, rule: String) -> bool {
+        if rule == self.history.default_rule {
+            return false;
+        }
+        let text = self.reading.as_ref().map_or("", |r| r.book.text.as_str());
+        let chapters = match book::chapters(text, &rule) {
+            Ok(chapters) => chapters,
+            Err(e) => {
+                self.notice = e.to_string();
+                return false;
+            }
+        };
+        if let Some(r) = &mut self.reading {
+            self.searches = Searches::default();
+            r.search = Search::default();
+            if matches!(r.anchor, Anchor::Match(_)) {
+                r.anchor = Anchor::Text(r.position);
+            }
+            self.scroll = None;
+            r.pixels = 0.;
+            self.feedback = Some(Notice::chapters(chapters.len()));
+            r.book.chapters = chapters;
+            self.history.current_mut().rule.clone_from(&rule);
+            self.cache.book_revision += 1;
+            self.tab = Tab::Chapters;
+            self.reveal();
+        }
+        self.history.default_rule = rule;
+        self.notice.clear();
+        self.dirty = true;
+        true
+    }
+
+    fn finish_search(&mut self, search: Search, layout: &Layout) {
+        let Some(r) = &mut self.reading else { return };
+        let clear = search.query.is_empty();
+        self.feedback = (!clear).then(|| Notice::results(search.hits.len()));
+        r.search = search;
+        r.select_match(0, layout);
+        self.tab = match (clear, self.tab) {
+            (false, _) => Tab::Matches,
+            (true, Tab::Matches) => Tab::Chapters,
+            (true, _) => return,
+        };
         self.reveal();
     }
 
@@ -428,6 +479,8 @@ impl Desktop {
 
     pub fn dispatch(&mut self, action: Action) {
         use Action::*;
+        self.feedback
+            .take_if(|notice| Instant::now() >= notice.until);
         let before = self.history.preferences.clone();
         let size = self.size;
         let had_scroll_tail = self.needs_scroll_tail();
@@ -468,10 +521,7 @@ impl Desktop {
             {
                 match result {
                     Ok(search) => {
-                        r.search = search;
-                        r.select_match(0, &layout);
-                        self.tab = crate::Tab::Matches;
-                        self.reveal();
+                        self.finish_search(search, &layout);
                         new_search = true;
                     }
                     Err(error) => self.notice = error.into(),
@@ -480,7 +530,7 @@ impl Desktop {
         }
         let list_changed = new_book
             || new_search
-            || matches!(action, Rule(_))
+            || reindex
             || (self.tab == crate::Tab::Marks
                 && matches!(action, ToggleMark | ToggleMarkAt { .. } | DeleteMark));
         if !matches!(action, ClearRecent | Tick | Resize { .. } | SidebarWidth(_)) {
@@ -500,8 +550,19 @@ impl Desktop {
             );
         match action {
             Open(path) => self.open(path),
+            Rule(rule) => {
+                if !self.apply_rule(rule) {
+                    return;
+                }
+            }
+            Search(query) => {
+                if let Some(r) = &self.reading
+                    && let Some(search) = self.searches.find(&r.book, &query)
+                {
+                    self.finish_search(search, &layout);
+                }
+            }
             Tab(tab) if self.reading.is_some() => {
-                self.fullscreen = false;
                 self.tab = tab;
                 prefs.sidebar = true;
                 self.reveal();
@@ -519,17 +580,21 @@ impl Desktop {
                 prefs.sidebar_width = width.clamp(120., 600.)
             }
             FontFamily(name) => prefs.font_family = name,
-            Font(n) => prefs.font_size = (prefs.font_size + n as f32 * 8. / 3.).clamp(12., 96.),
-            Spacing(n) => prefs.line_spacing = (prefs.line_spacing + n as f32 * 0.1).clamp(1., 3.),
+            Font(n) => prefs.font_size = history::FONT_SIZE.adjust(prefs.font_size, n),
+            Spacing(n) => prefs.line_spacing = history::LINE_SPACING.adjust(prefs.line_spacing, n),
             LetterSpacing(n) => {
-                prefs.letter_spacing = (prefs.letter_spacing + n as f32 * 0.5).clamp(0., 12.)
+                prefs.letter_spacing = history::LETTER_SPACING.adjust(prefs.letter_spacing, n)
             }
             Width(n) => prefs.width = (prefs.width + n as f32 * 40.).clamp(320., 4096.),
             Speed(n) if self.scroll.is_some() => prefs.adjust_speed(n),
             Background if !prefs.dynamic => {
-                prefs.set_background((prefs.background() + 1) % background::PAPERS.len())
+                prefs.set_background((prefs.background() + 1) % background::PAPERS.len());
+                self.feedback = Some(Notice::background(prefs.background()));
             }
-            Theme => prefs.theme = prefs.theme.next(),
+            Theme => {
+                prefs.theme = prefs.theme.next();
+                self.feedback = Some(Notice::theme(prefs.theme));
+            }
             Dynamic => {
                 prefs.dynamic = !prefs.dynamic;
                 self.started = Instant::now();
@@ -618,6 +683,7 @@ impl Desktop {
         let layout = Layout::new(self.size, prefs);
         let sidebar = prefs.sidebar;
         let text = &r.book.text;
+        let marks = self.history.current().bookmarks.len();
         let mut lines = 0;
         if let Some((unit, true)) = action.page_turn()
             && let Some(start) = self.previous_pages.pop_back()
@@ -681,18 +747,6 @@ impl Desktop {
                 let target = r.book.offset_at(f);
                 r.place(Anchor::Text(target), &layout);
             }
-            Search(query) => {
-                let Some(search) = self.searches.find(&r.book, &query) else {
-                    return;
-                };
-                r.search = search;
-                r.select_match(0, &layout);
-                self.tab = match (query.is_empty(), self.tab) {
-                    (false, _) => crate::Tab::Matches,
-                    (true, crate::Tab::Matches) => crate::Tab::Chapters,
-                    (true, _) => return,
-                };
-            }
             NextMatch(back) => {
                 let len = r.search.hits.len();
                 if len > 0 {
@@ -726,7 +780,7 @@ impl Desktop {
                     .toggle_bookmark(page.source(line.start)..page.source(line.end));
                 self.dirty = true;
             }
-            DeleteMark if self.tab == crate::Tab::Marks && sidebar && !self.fullscreen => {
+            DeleteMark if self.tab == crate::Tab::Marks && sidebar => {
                 let record = self.history.current_mut();
                 let Some(i) = record
                     .bookmark_in_view(r.top_line(&layout), r.anchor.saved_position(r.position))
@@ -739,18 +793,6 @@ impl Desktop {
                 record.bookmarks.remove(i);
                 self.dirty = true;
             }
-            Rule(rule) => match book::chapters(text, &rule) {
-                Ok(chapters) => {
-                    r.book.chapters = chapters;
-                    r.pixels = 0.;
-                    self.history.current_mut().rule = rule.clone();
-                    self.history.default_rule = rule;
-                    self.tab = crate::Tab::Chapters;
-                    self.dirty = true;
-                    self.notice.clear();
-                }
-                Err(e) => self.notice = e.to_string(),
-            },
             Auto => {
                 self.scroll = if self.scroll.is_some()
                     || visible_end.unwrap_or_else(|| r.page_end(&layout)) == text.len()
@@ -777,6 +819,10 @@ impl Desktop {
                 }
             }
             _ => return,
+        }
+        let count = self.history.current().bookmarks.len();
+        if count != marks {
+            self.feedback = Some(Notice::bookmark(count > marks));
         }
         if lines != 0 {
             let len = r.book.text.len();
@@ -839,8 +885,12 @@ impl Desktop {
         }
     }
 
-    pub fn busy(&self) -> bool {
+    fn pending_work(&self) -> bool {
         self.opening.busy() || self.searches.busy() || self.needs_reflow()
+    }
+
+    pub fn busy(&self) -> bool {
+        self.pending_work() || self.feedback.is_some()
     }
 
     pub fn fullscreen(&self) -> bool {
@@ -942,7 +992,7 @@ impl Desktop {
             dynamic: prefs.dynamic,
             query: String::new(),
             has_matches: false,
-            rule: String::new(),
+            rule: self.history.default_rule.clone(),
             progress: 0.,
             loaded: self.reading.is_some(),
             highlights: vec![],
@@ -952,7 +1002,6 @@ impl Desktop {
             let text = &r.book.text;
             let chapter = r.chapter();
             screen.title = format!("{} · TXTReader", record.display_name());
-            screen.rule = record.rule.clone();
             screen.query = r.search.query.clone();
             screen.has_matches = !r.search.hits.is_empty();
             screen.marked = self.current_bookmark().is_some();
@@ -1001,8 +1050,6 @@ impl Desktop {
                 screen.status.push_str("   搜索 ");
                 screen.search_label = r.search.position_label();
                 screen.status.push_str(&screen.search_label);
-            } else if self.tab == Tab::Matches && !screen.query.is_empty() {
-                screen.chapter_label = crate::commands::NO_RESULTS.into();
             }
             screen.status.push_str("  ");
             screen.status.push_str(&r.book.chapters[chapter].title);
@@ -1016,6 +1063,10 @@ impl Desktop {
         }
         if self.opening.busy() || self.searches.busy() || !self.notice.is_empty() {
             screen.chapter_label.clone_from(&screen.status);
+        } else if let Some(feedback) = &self.feedback {
+            screen.chapter_label.clone_from(&feedback.text);
+            screen.status.push_str("   ");
+            screen.status.push_str(&feedback.text);
         }
         if self.store.is_none() {
             screen.chapter_label.push_str("   阅读记录只读");

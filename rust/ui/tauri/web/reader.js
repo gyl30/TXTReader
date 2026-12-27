@@ -57,7 +57,7 @@ function render(screen) {
         article.hidden = !screen.loaded;
         $("#progress").hidden = !screen.loaded;
         for (const button of document.querySelectorAll('[data-op="Page"]')) button.hidden = !screen.loaded;
-        for (const button of document.querySelectorAll('[data-op="Chapter"], [data-op="Mark"], #rule, #auto')) {
+        for (const button of document.querySelectorAll('[data-op="Chapter"], [data-op="Mark"], #auto')) {
             button.disabled = !screen.loaded;
         }
     }
@@ -148,7 +148,7 @@ function render(screen) {
     clear.hidden = screen.tab !== "Recent" || !screen.clear_count;
     if (clear.textContent !== screen.clear_label) clear.textContent = screen.clear_label;
     remove.hidden = screen.tab !== "Marks";
-    remove.disabled = screen.fullscreen || screen.selected === null;
+    remove.disabled = screen.selected === null;
     $("#actions").hidden = !paged && clear.hidden && remove.hidden;
     $("#back").hidden = $("#forward").hidden = !paged;
     $("#back").disabled = !screen.can_prev_group;
@@ -197,7 +197,12 @@ for (const [name, op] of [["字号","Font"],["行距","Spacing"],["字距","Lett
 document.querySelectorAll("[data-op]").forEach(button => {
     button.onclick = () => update(button.dataset.op, button.dataset.n ? Number(button.dataset.n) : undefined);
 });
-$("#searchbar").onsubmit = event => { event.preventDefault(); article.focus(); update("Search", query.value); };
+$("#searchbar").onsubmit = event => {
+    event.preventDefault();
+    if (state?.fullscreen || !query.value) showPanel();
+    else article.focus();
+    update("Search", query.value);
+};
 $("#prev").onclick = () => update("NextMatch", true);
 $("#next").onclick = () => update("NextMatch", false);
 
@@ -219,7 +224,7 @@ $("#dismiss").onclick = () => {
 };
 $("#font").onchange = () => update("FontFamily", $("#font").value.trim());
 $("#rule").onclick = () => {
-    if (!state?.loaded) return;
+    if (!state) return;
     $("#regex").value = state.rule;
     dialog.returnValue = "";
     dialog.showModal();
@@ -233,8 +238,12 @@ document.onkeydown = event => {
         showPanel(); event.preventDefault(); return;
     }
     if (event.target.matches("input:not([type=range])")) return;
+    if (event.repeat && (ctrl ? key === "p" : key === "f5" || key === "f11")) {
+        event.preventDefault();
+        return;
+    }
     if (key === "delete" && !event.repeat && !ctrl && !event.altKey && !event.shiftKey &&
-        event.target.matches("#list button.active") && state?.tab === "Marks" && state.sidebar && !state.fullscreen) {
+        event.target.matches("#list button.active") && state?.tab === "Marks" && state.sidebar) {
         event.preventDefault();
         update("Delete");
         return;
@@ -246,7 +255,7 @@ document.onkeydown = event => {
     else if (!ctrl && key === "'") {
         update("Key", [key, false, event.shiftKey]);
         pending.then(() => {
-            if (state?.tab === "Marks" && !state.fullscreen) $("#list button.active")?.focus();
+            if (state?.tab === "Marks" && state.sidebar) $("#list button.active")?.focus();
         });
     } else if (key === "/") {
         showPanel("search");

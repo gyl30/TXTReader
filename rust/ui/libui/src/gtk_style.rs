@@ -136,13 +136,12 @@ unsafe extern "C" {
     fn g_list_free(list: Handle);
 }
 
-pub fn welcome(window: &libui::controls::Window, title: &Label, open: &Button) {
+pub fn welcome(window: &libui::controls::Window, title: &Label, open: &Button, rule: &Button) {
     // SAFETY: GTK copies the names of these live widgets on the UI thread.
     unsafe {
-        bind_key::<0x6f>(
-            libui_ffi::uiControlHandle(window.ptr().cast()) as Handle,
-            open,
-        );
+        let window = libui_ffi::uiControlHandle(window.ptr().cast()) as Handle;
+        bind_key::<0x6f, false>(window, open);
+        bind_key::<0x72, false>(window, rule);
         gtk_widget_set_name(
             libui_ffi::uiControlHandle(title.ptr().cast()) as Handle,
             c"reader-heading".as_ptr(),
@@ -228,7 +227,7 @@ pub fn read_focus(area: &Area) {
 // GTK connects each shortcut to the corresponding control and disconnects
 // automatically when either widget is destroyed. The key signal arrives
 // before GtkSearchEntry's default Escape handler would clear the text.
-unsafe extern "C" fn shortcut<const KEY: u32>(
+unsafe extern "C" fn shortcut<const KEY: u32, const TOOLBAR: bool>(
     widget: Handle,
     event: Handle,
     button: Handle,
@@ -241,9 +240,14 @@ unsafe extern "C" fn shortcut<const KEY: u32>(
         if gdk_event_get_keyval(event, &mut key) != 0
             && (key == KEY || (KEY == 0xff0d && key == 0xff8d))
             && gdk_event_get_state(event, &mut modifiers) != 0
-            && modifiers & (1 | 4 | 8) == if matches!(KEY, 0x70 | 0x6f) { 4 } else { 0 }
+            && modifiers & (1 | 4 | 8)
+                == if matches!(KEY, 0x70 | 0x6f | 0x72) {
+                    4
+                } else {
+                    0
+                }
             && gtk_widget_is_visible(widget) != 0
-            && gtk_widget_is_visible(button) != 0
+            && (TOOLBAR || gtk_widget_is_visible(button) != 0)
             && gtk_widget_is_sensitive(button) != 0
         {
             gtk_button_clicked(button);
@@ -253,14 +257,14 @@ unsafe extern "C" fn shortcut<const KEY: u32>(
     0
 }
 
-fn bind_key<const KEY: u32>(widget: Handle, button: &Button) {
+fn bind_key<const KEY: u32, const TOOLBAR: bool>(widget: Handle, button: &Button) {
     // SAFETY: shortcut uses GTK's key-press-event signature. Both objects
     // are live native widgets belonging to this window.
     unsafe {
         g_signal_connect_object(
             widget,
             c"key-press-event".as_ptr(),
-            shortcut::<KEY>,
+            shortcut::<KEY, TOOLBAR>,
             libui_ffi::uiControlHandle(button.ptr().cast()) as Handle,
             0,
         );
@@ -270,15 +274,15 @@ fn bind_key<const KEY: u32>(widget: Handle, button: &Button) {
 pub fn rule_actions(input: &Entry, apply: &Button, cancel: &Button) {
     // SAFETY: libui's Unix backend exposes a GtkEntry here.
     let entry = unsafe { libui_ffi::uiControlHandle(input.ptr().cast()) as Handle };
-    bind_key::<0xff0d>(entry, apply);
-    bind_key::<0xff1b>(entry, cancel);
+    bind_key::<0xff0d, false>(entry, apply);
+    bind_key::<0xff1b, true>(entry, cancel);
 }
 
 pub fn search_actions(input: &SearchEntry, search: &Button, toggle: &Button) {
     // SAFETY: libui's Unix backend exposes a GtkSearchEntry here.
     let entry = unsafe { libui_ffi::uiControlHandle(input.ptr().cast()) as Handle };
-    bind_key::<0xff0d>(entry, search);
-    bind_key::<0xff1b>(entry, toggle);
+    bind_key::<0xff0d, false>(entry, search);
+    bind_key::<0xff1b, true>(entry, toggle);
 }
 
 pub fn focus_list(list: &Combobox) {
@@ -291,8 +295,8 @@ pub fn focus_list(list: &Combobox) {
 pub fn list_shortcuts(list: &Combobox, delete: &Button, fullscreen: &Button, find: &Button) {
     // SAFETY: libui's Unix backend exposes a GtkComboBoxText here.
     let widget = unsafe { libui_ffi::uiControlHandle(list.ptr().cast()) as Handle };
-    bind_key::<0xffff>(widget, delete);
-    bind_key::<0x70>(widget, fullscreen);
-    bind_key::<0xffc8>(widget, fullscreen);
-    bind_key::<0x2f>(widget, find);
+    bind_key::<0xffff, false>(widget, delete);
+    bind_key::<0x70, true>(widget, fullscreen);
+    bind_key::<0xffc8, true>(widget, fullscreen);
+    bind_key::<0x2f, true>(widget, find);
 }

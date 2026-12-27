@@ -206,7 +206,11 @@ impl Reader {
                     self.core.dispatch(match field {
                         Field::Rule => Action::Rule(text),
                         Field::Font => Action::FontFamily(text.trim().to_owned()),
-                        Field::Search => Action::Search(text),
+                        Field::Search => {
+                            self.searching =
+                                commands::keep_search_open(self.core.fullscreen(), &text);
+                            Action::Search(text)
+                        }
                     });
                 }
             }
@@ -216,7 +220,7 @@ impl Reader {
                 }
             }
             Command::Send(Action::Search(text)) => {
-                self.searching = !text.is_empty();
+                self.searching = commands::keep_search_open(self.core.fullscreen(), &text);
                 self.core.dispatch(Action::Search(text));
             }
             Command::Send(action) => self.core.dispatch(action),
@@ -232,6 +236,10 @@ impl Reader {
             key => key,
         };
         let ctrl = stroke.modifiers.control || stroke.modifiers.platform;
+        if event.is_held && txtreader_core::commands::toggle_shortcut(key, ctrl) {
+            cx.stop_propagation();
+            return;
+        }
         if self.menu.take().is_some() {
             cx.notify();
             if key == "escape" {
@@ -742,6 +750,7 @@ impl Render for Reader {
             self.searching = false;
             self.panel = Panel::Reading;
             self.fullscreen = state.fullscreen;
+            self.focus.focus(window, cx);
             window.toggle_fullscreen();
         }
         let chrome = !state.fullscreen;
@@ -760,10 +769,11 @@ impl Render for Reader {
                     40.
                 } else {
                     0.
-                } + if searching { 40. } else { 0. }
+                }
             } else {
                 32.
-            };
+            }
+            - if searching { 40. } else { 0. };
         let s = if self.area != Some((width, height)) {
             self.area = Some((width, height));
             self.core.dispatch(Action::Resize { width, height });

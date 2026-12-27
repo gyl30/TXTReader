@@ -29,7 +29,10 @@ enum Tab {
 
 #[cfg(test)]
 use crate::book::Book;
-use txtreader_core::jobs::{Latest, OpenRequest, OpenResult, Searches};
+use txtreader_core::{
+    commands::Notice,
+    jobs::{Latest, OpenRequest, OpenResult, Searches},
+};
 
 #[derive(Default)]
 pub struct App {
@@ -53,6 +56,7 @@ pub struct App {
     fullscreen: bool,
     prefix: Option<(Key, f64)>,
     notice: Option<String>,
+    feedback: Option<Notice>,
     store: Option<Store>,
     dirty_since: Option<Instant>,
 }
@@ -119,16 +123,11 @@ impl App {
         if self.opening.busy() || self.searches.busy() {
             ctx.request_repaint_after(Duration::from_millis(20));
         }
-        if let Some(reader) = &mut self.reader
+        if let Some(reader) = &self.reader
             && let Some(result) = self.searches.poll(&reader.book)
         {
             match result {
-                Ok(search) => {
-                    reader.search = search;
-                    reader.select_match(0);
-                    self.tab = Tab::Matches;
-                    self.reveal = true;
-                }
+                Ok(search) => self.show_results(search),
                 Err(err) => self.notice = Some(err.into()),
             }
         }
@@ -149,22 +148,31 @@ impl App {
                 return;
             }
         };
-        self.searches = Searches::default();
         ctx.send_viewport_cmd(ViewportCommand::Title(format!(
             "{} · TXTReader",
             self.history.current().display_name()
         )));
         self.reader = Some(Reader::new(book, self.history.current().position));
+        self.confirm_clear = false;
+        self.rule_edit = None;
+        self.chapters_loaded();
+        self.changed();
+    }
+
+    fn chapters_loaded(&mut self) {
+        self.searches = Searches::default();
         self.input.clear();
         self.search_open = false;
-        self.confirm_clear = false;
+        self.focus_search = false;
         self.tab = Tab::Chapters;
-        self.rule_edit = None;
         self.reveal = true;
         if self.store.is_some() {
             self.notice = None;
         }
-        self.changed();
+        self.feedback = self
+            .reader
+            .as_ref()
+            .map(|r| Notice::chapters(r.book.chapters.len()));
     }
 
     fn changed(&mut self) {
@@ -182,18 +190,18 @@ impl App {
         }
     }
 
-    fn show_bookmarks(&mut self, ctx: &egui::Context) {
-        self.reveal_after_layout = self.fullscreen || !self.history.preferences.sidebar;
-        if self.fullscreen {
-            self.fullscreen(ctx);
-        }
+    fn show_bookmarks(&mut self) {
+        self.reveal_after_layout = !self.history.preferences.sidebar;
         self.history.preferences.sidebar = true;
         self.tab = Tab::Marks;
         self.reveal = true;
     }
 
     fn toggle_mark(&mut self, line: std::ops::Range<usize>) {
-        self.history.current_mut().toggle_bookmark(line);
+        let record = self.history.current_mut();
+        let count = record.bookmarks.len();
+        record.toggle_bookmark(line);
+        self.feedback = Some(Notice::bookmark(record.bookmarks.len() > count));
         self.changed();
     }
 
@@ -226,7 +234,7 @@ impl App {
         }
         match action {
             Some(MenuAction::ToggleBookmark(line)) => self.toggle_mark(line),
-            Some(MenuAction::ShowBookmarks) => self.show_bookmarks(ui.ctx()),
+            Some(MenuAction::ShowBookmarks) => self.show_bookmarks(),
             None => {}
         }
     }
@@ -281,8 +289,12 @@ impl App {
         if before.font_family != self.history.preferences.font_family {
             appearance::install_fonts(&ctx, &self.history.preferences.font_family);
         }
-        if before.theme != self.history.preferences.theme {
-            self.icon = Some(appearance::theme(&ctx, self.history.preferences.theme));
+        let prefs = &self.history.preferences;
+        if before.theme != prefs.theme {
+            self.icon = Some(appearance::theme(&ctx, prefs.theme));
+            self.feedback = Some(Notice::theme(prefs.theme));
+        } else if before.background() != prefs.background() {
+            self.feedback = Some(Notice::background(prefs.background()));
         }
         if std::mem::take(&mut self.reveal_after_layout) {
             self.reveal = true;

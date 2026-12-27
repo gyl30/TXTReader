@@ -317,12 +317,17 @@ impl App {
             return;
         };
         let state = reader.screen();
-        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-        if self
+        let fullscreen_changed = self
             .snapshot
             .as_ref()
-            .is_some_and(|s| s.fullscreen != state.fullscreen)
-        {
+            .is_some_and(|s| s.fullscreen != state.fullscreen);
+        if fullscreen_changed {
+            self.searching = false;
+            self.options = false;
+            self.ui.view(id!(sheet)).set_key_focus(cx);
+        }
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+        if fullscreen_changed {
             use makepad_platform::os::linux::x11::xlib_app::get_xlib_app_global;
             // Makepad 1.0 ignores FullscreenWindow on X11. This app owns one window.
             let mut windows = get_xlib_app_global().window_map.keys().copied();
@@ -391,9 +396,7 @@ impl App {
         for id in [id!(slower), id!(faster)] {
             self.ui.button(id).set_visible(cx, state.scrolling);
         }
-        self.ui
-            .view(id!(find_bar))
-            .set_visible(cx, self.searching && !state.fullscreen);
+        self.ui.view(id!(find_bar)).set_visible(cx, self.searching);
         self.ui
             .view(id!(side))
             .set_visible(cx, !state.loaded || state.sidebar);
@@ -414,9 +417,7 @@ impl App {
             cx,
             !state.fullscreen && (state.loaded || !state.status.is_empty()),
         );
-        self.ui
-            .view(id!(options))
-            .set_visible(cx, self.options && !state.fullscreen);
+        self.ui.view(id!(options)).set_visible(cx, self.options);
         self.ui
             .label(id!(status))
             .set_text(cx, &state.chapter_label);
@@ -469,9 +470,6 @@ impl App {
     }
 
     fn show_search(&mut self, cx: &mut Cx) {
-        if self.snapshot.as_ref().is_some_and(|s| s.fullscreen) {
-            self.run(cx, Command::Fullscreen);
-        }
         self.searching = true;
         self.focus_input = Some(live_id!(query));
         self.refresh(cx);
@@ -511,7 +509,12 @@ impl App {
         if self.ui.button(id!(find)).clicked(a)
             || self.ui.text_input(id!(query)).returned(a).is_some()
         {
-            self.run(cx, Search(self.ui.text_input(id!(query)).text()));
+            let query = self.ui.text_input(id!(query)).text();
+            self.searching = self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| shared::keep_search_open(s.fullscreen, &query));
+            self.run(cx, Search(query));
             self.ui.view(id!(sheet)).set_key_focus(cx);
             return;
         }
@@ -557,12 +560,7 @@ impl App {
         let ctrl = key.modifiers.control || key.modifiers.logo;
         if key.key_code == Escape {
             self.ui.view(id!(sheet)).set_key_focus(cx);
-            if self.searching
-                && self
-                    .snapshot
-                    .as_ref()
-                    .is_some_and(|s| !s.fullscreen && !s.clear_pending)
-            {
+            if self.searching && self.snapshot.as_ref().is_some_and(|s| !s.clear_pending) {
                 self.searching = false;
                 self.focus_input = None;
                 self.refresh(cx);
@@ -581,9 +579,6 @@ impl App {
                 return;
             }
             KeyR if ctrl => {
-                if self.snapshot.as_ref().is_some_and(|s| s.fullscreen) {
-                    self.run(cx, Command::Fullscreen);
-                }
                 self.options = true;
                 self.focus_input = Some(live_id!(rule));
                 self.refresh(cx);
@@ -628,6 +623,9 @@ impl App {
             _ => return,
         };
         if let Some(reader) = &mut self.reader {
+            if key.is_repeat && txtreader_core::commands::toggle_shortcut(name, ctrl) {
+                return;
+            }
             reader.key(name, ctrl, key.modifiers.shift);
         }
         self.refresh(cx);

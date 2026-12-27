@@ -4,9 +4,9 @@ use eframe::egui::{
     self, Button, Frame, Key, Label, Panel, RichText, ScrollArea, Slider, TextEdit, Ui, Window,
 };
 
-use super::{App, Tab};
+use super::{App, Notice, Tab};
 use crate::{book, history::Preferences, reader::excerpt};
-use txtreader_core::{commands, theme::Theme};
+use txtreader_core::{commands, history, theme::Theme};
 
 // Bound show_rows coordinates so f32 rounding cannot hide the last matches.
 const SEARCH_GROUP_SIZE: usize = 100_000;
@@ -137,6 +137,65 @@ impl App {
                 }
             });
         });
+        self.navigation_tools(ui);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.menu_button("更多", |ui| {
+                if ui.button("章节规则    Ctrl+R").clicked() {
+                    self.edit_rule();
+                    ui.close();
+                }
+                if ui.button("全屏    Ctrl+P").clicked() {
+                    self.fullscreen(ui.ctx());
+                    ui.close();
+                }
+            });
+            if let Some(reader) = &mut self.reader {
+                if reader.scrolling {
+                    let prefs = &mut self.history.preferences;
+                    for (name, delta) in [("加速", 1), ("减速", -1)] {
+                        if ui
+                            .button(name)
+                            .on_hover_text(format!(
+                                "每 {} 毫秒滚动 1 像素",
+                                prefs.scroll_interval_ms()
+                            ))
+                            .clicked()
+                        {
+                            prefs.adjust_speed(delta);
+                        }
+                    }
+                }
+                if ui
+                    .selectable_label(
+                        reader.scrolling,
+                        if reader.scrolling { "暂停" } else { "滚动" },
+                    )
+                    .on_hover_text("自动滚动  F5")
+                    .clicked()
+                {
+                    reader.scrolling = !reader.scrolling;
+                }
+            } else {
+                ui.add_enabled(false, Button::new("滚动"));
+            }
+            if ui.button("排版").clicked() {
+                self.settings = true;
+            }
+            if ui
+                .add_enabled(
+                    self.reader.is_some(),
+                    Button::selectable(self.search_open, "搜索"),
+                )
+                .on_hover_text("全文搜索  /")
+                .clicked()
+            {
+                self.search_open = !self.search_open;
+                self.focus_search = self.search_open;
+            }
+        });
+    }
+
+    fn navigation_tools(&mut self, ui: &mut Ui) {
         if self.reader.is_none() {
             for label in ["目录", "上章", "下章", "书签"] {
                 ui.add_enabled(false, Button::new(label));
@@ -170,57 +229,11 @@ impl App {
         {
             self.toggle_mark(line);
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.menu_button("更多", |ui| {
-                if ui.button("章节规则    Ctrl+R").clicked() {
-                    self.rule_edit = Some(self.history.current().rule.clone());
-                    ui.close();
-                }
-                if ui.button("全屏    Ctrl+P").clicked() {
-                    self.fullscreen(ui.ctx());
-                    ui.close();
-                }
-            });
-            let reader = self.reader.as_mut().unwrap();
-            if reader.scrolling {
-                let prefs = &mut self.history.preferences;
-                for (name, delta) in [("加速", 1), ("减速", -1)] {
-                    if ui
-                        .button(name)
-                        .on_hover_text(format!("每 {} 毫秒滚动 1 像素", prefs.scroll_interval_ms()))
-                        .clicked()
-                    {
-                        prefs.adjust_speed(delta);
-                    }
-                }
-            }
-            if ui
-                .selectable_label(
-                    reader.scrolling,
-                    if reader.scrolling { "暂停" } else { "滚动" },
-                )
-                .on_hover_text("自动滚动  F5")
-                .clicked()
-            {
-                reader.scrolling = !reader.scrolling;
-            }
-            if ui.button("排版").clicked() {
-                self.settings = true;
-            }
-            if ui
-                .selectable_label(self.search_open, "搜索")
-                .on_hover_text("全文搜索  /")
-                .clicked()
-            {
-                self.search_open = !self.search_open;
-                self.focus_search = self.search_open;
-            }
-        });
     }
 
     fn find_bar(&mut self, ui: &mut Ui) {
         let mut field = TextEdit::singleline(&mut self.input)
-            .desired_width((ui.available_width() - 298.).max(90.))
+            .desired_width((ui.available_width() - 340.).max(90.))
             .hint_text("搜索…")
             .show(ui);
         let response = field.response;
@@ -232,10 +245,15 @@ impl App {
                 .set_char_range(Some(egui::text::CCursorRange::select_all(&field.galley)));
             field.state.store(ui.ctx(), response.id);
         }
+        if !self.input.is_empty() && ui.button("清除").clicked() {
+            self.input.clear();
+            self.search();
+            response.request_focus();
+        }
         let submitted = ui.button("查找").clicked()
             || (response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
         if submitted {
-            self.search_open = !self.fullscreen && !self.input.is_empty();
+            self.search_open = commands::keep_search_open(self.fullscreen, &self.input);
         }
         if submitted || (response.changed() && self.input.is_empty()) {
             self.search();
@@ -287,6 +305,16 @@ impl App {
 
     pub(super) fn status(&mut self, ui: &mut Ui) {
         let reader = self.reader.as_ref().unwrap();
+        if let Some(feedback) = &self.feedback {
+            let remaining = feedback
+                .until
+                .saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                self.feedback = None;
+            } else {
+                ui.ctx().request_repaint_after(remaining);
+            }
+        }
         let index = reader.chapter();
         let chapters = &reader.book.chapters;
         let progress = reader.book.percent(reader.view.top_line().start);
@@ -319,14 +347,10 @@ impl App {
                 .on_hover_text("使用指定编码重新打开");
                 ui.separator();
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let empty_search = self.tab == Tab::Matches
-                        && !reader.search.query.is_empty()
-                        && reader.search.hits.is_empty();
-                    let title = if empty_search {
-                        commands::NO_RESULTS
-                    } else {
-                        &chapters[index].title
-                    };
+                    let title = self
+                        .feedback
+                        .as_ref()
+                        .map_or(&chapters[index].title, |f| &f.text);
                     ui.add(Label::new(title).truncate());
                 });
             });
@@ -456,7 +480,6 @@ impl App {
                             }
                             if row.has_focus()
                                 && selected == Some(i)
-                                && !self.fullscreen
                                 && !self.confirm_clear
                                 && self.rule_edit.is_none()
                                 && !self.settings
@@ -486,8 +509,28 @@ impl App {
         self.history.preferences.sidebar_width = panel.response.rect.width();
         if let Some(i) = remove {
             self.history.current_mut().bookmarks.remove(i);
+            self.feedback = Some(Notice::bookmark(false));
             self.changed();
         }
+    }
+
+    fn apply_rule(&mut self, rule: &str) -> Result<(), book::BookError> {
+        if self.history.default_rule == rule {
+            return Ok(());
+        }
+        let text = self.reader.as_ref().map_or("", |r| r.book.text.as_str());
+        let chapters = book::chapters(text, rule)?;
+        if let Some(reader) = &mut self.reader {
+            reader.book.chapters = chapters;
+            reader.view.jump(reader.view.position());
+            reader.search = Default::default();
+            reader.scrolling = false;
+            self.history.current_mut().rule = rule.to_owned();
+            self.chapters_loaded();
+        }
+        self.history.default_rule = rule.to_owned();
+        self.changed();
+        Ok(())
     }
 
     pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
@@ -531,28 +574,28 @@ impl App {
                 .collapsible(false)
                 .show(ctx, |ui| {
                     ui.label("匹配章节标题，留空使用默认规则");
-                    ui.add(
+                    let field = ui.add(
                         TextEdit::singleline(&mut rule)
                             .desired_width(360.)
                             .hint_text("^第[0-9]+章"),
                     );
+                    if !ui.memory(|m| m.areas().visible_last_frame(&ui.layer_id())) {
+                        field.request_focus();
+                    }
                     ui.horizontal(|ui| {
                         if ui.button("恢复默认").clicked() {
                             rule.clear();
+                            field.request_focus();
                         }
-                        if ui.button("应用").clicked() {
-                            let reader = self.reader.as_mut().unwrap();
-                            match book::chapters(&reader.book.text, &rule) {
-                                Ok(chapters) => {
-                                    reader.book.chapters = chapters;
-                                    self.history.default_rule.clone_from(&rule);
-                                    self.history.current_mut().rule = rule.clone();
-                                    self.tab = Tab::Chapters;
-                                    self.reveal = true;
-                                    applied = true;
-                                    self.changed();
+                        if ui.button("应用").clicked()
+                            || field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+                        {
+                            match self.apply_rule(&rule) {
+                                Ok(()) => applied = true,
+                                Err(e) => {
+                                    self.notice = Some(e.to_string());
+                                    field.request_focus();
                                 }
-                                Err(e) => self.notice = Some(e.to_string()),
                             }
                         }
                     });
@@ -602,20 +645,41 @@ fn preferences(ui: &mut Ui, prefs: &mut Preferences) {
                 ui.selectable_value(&mut prefs.font_family, name.clone(), name);
             }
         });
-    ui.add(
-        Slider::new(&mut prefs.font_size, 12.0..=96.)
-            .integer()
-            .text("字号"),
-    );
-    ui.add(Slider::new(&mut prefs.line_spacing, 1.0..=3.).text("行距"));
-    ui.add(
-        Slider::new(&mut prefs.letter_spacing, 0.0..=12.)
-            .step_by(0.5)
-            .text("字距"),
+    metric_control(ui, "字号", &mut prefs.font_size, history::FONT_SIZE);
+    metric_control(ui, "行距", &mut prefs.line_spacing, history::LINE_SPACING);
+    metric_control(
+        ui,
+        "字距",
+        &mut prefs.letter_spacing,
+        history::LETTER_SPACING,
     );
     ui.add(
         Slider::new(&mut prefs.width, 320.0..=4096.)
             .integer()
             .text("正文宽度"),
     );
+}
+
+fn metric_control(ui: &mut Ui, label: &str, value: &mut f32, metric: history::TextMetric) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        if ui
+            .add_enabled(*value > metric.min, Button::new("−"))
+            .clicked()
+        {
+            *value = metric.adjust(*value, -1);
+        }
+        ui.add(
+            Slider::new(value, metric.min..=metric.max)
+                .clamping(egui::SliderClamping::Edits)
+                .step_by(f64::from(metric.step))
+                .max_decimals(2),
+        );
+        if ui
+            .add_enabled(*value < metric.max, Button::new("+"))
+            .clicked()
+        {
+            *value = metric.adjust(*value, 1);
+        }
+    });
 }

@@ -154,9 +154,13 @@ impl Reader {
                 Some(Message::ClearFocus)
             }
             Event::Window(window::Event::Unfocused) => Some(Message::ClearFocus),
-            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
-                if status == event::Status::Ignored
-                    || key == keyboard::Key::Named(keyboard::key::Named::Escape) =>
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                repeat,
+                ..
+            }) if status == event::Status::Ignored
+                || key == keyboard::Key::Named(keyboard::key::Named::Escape) =>
             {
                 let key = match key {
                     keyboard::Key::Character(c) => c.to_lowercase(),
@@ -166,6 +170,9 @@ impl Reader {
                     keyboard::Key::Named(n) => format!("{n:?}").to_lowercase(),
                     _ => return None,
                 };
+                if repeat && txtreader_core::commands::toggle_shortcut(&key, modifiers.command()) {
+                    return None;
+                }
                 Some(Message::Key(key, modifiers.command(), modifiers.shift()))
             }
             _ => None,
@@ -324,11 +331,12 @@ impl Reader {
                     Action::Search(self.input.clone())
                 });
                 self.editing = false;
-                self.searching = if self.rule_mode {
-                    !self.screen.query.is_empty()
+                let query = if self.rule_mode {
+                    &self.screen.query
                 } else {
-                    !self.input.is_empty()
+                    &self.input
                 };
+                self.searching = commands::keep_search_open(self.screen.fullscreen, query);
                 self.rule_mode = false;
                 focus = operation::focus("reader");
             }
@@ -367,7 +375,7 @@ impl Reader {
             },
         }
         let next = self.desktop.screen();
-        if next.book_revision != self.screen.book_revision {
+        if next.book_revision != self.screen.book_revision || next.fullscreen != old {
             self.editing = false;
             self.searching = false;
             self.rule_mode = false;
@@ -385,7 +393,7 @@ impl Reader {
         }
         if focus_marks && next.enabled(&Action::DeleteMark) {
             self.mark_focus = next.selected.map(|i| (next.items_revision, i));
-        } else if !next.enabled(&Action::DeleteMark) {
+        } else if old != next.fullscreen || !next.enabled(&Action::DeleteMark) {
             self.mark_focus = None;
         }
         let measure = resized
@@ -426,7 +434,7 @@ impl Reader {
     fn view(&self) -> Element<'_, Message> {
         let s = &self.screen;
         let skin = Skin(s.theme);
-        let chrome = !s.fullscreen || self.editing;
+        let chrome = !s.fullscreen;
         let mut layout = column![].spacing(8);
         let control = |label: &'static str, a| {
             let enabled = s.enabled(&a);
@@ -434,7 +442,7 @@ impl Reader {
                 .style(skin.button(false))
                 .on_press_maybe(enabled.then_some(Message::Send(a)))
         };
-        if chrome {
+        if chrome || self.editing {
             let mut top = row![
                 button("打开")
                     .style(skin.button(true))
@@ -469,7 +477,10 @@ impl Reader {
                     Action::Auto,
                 ))
                 .push(control("全屏", Action::Fullscreen));
-            let mut bars = column![top].spacing(5);
+            let mut bars = column![].spacing(5);
+            if chrome {
+                bars = bars.push(top);
+            }
             if self.searching {
                 let mut search = row![
                     text_input(
@@ -506,7 +517,7 @@ impl Reader {
                     ),
                 );
             }
-            if self.settings {
+            if chrome && self.settings {
                 let mut settings = row![].spacing(5);
                 for c in commands::APPEARANCE {
                     match c.action {

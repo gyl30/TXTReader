@@ -25,7 +25,8 @@ enum EventMsg {
     #[cfg(all(feature = "tray", target_os = "linux"))]
     Tray(txtreader_core::tray::Event),
     Send(Action),
-    Key(String, bool, bool),
+    Key(Key, String, bool, bool),
+    KeyUp(Key),
     Choose,
     Context(Range<usize>, i32, i32),
     Rule,
@@ -110,7 +111,7 @@ fn key_event(input: &Input, tx: Tx) -> bool {
                 _ => return false,
             },
         };
-        EventMsg::Key(name, ctrl, shift)
+        EventMsg::Key(key, name, ctrl, shift)
     };
     tx.send(msg);
     true
@@ -339,7 +340,12 @@ impl Ui {
         win.resizable(&root);
         win.size_range(660, 430, 0, 0);
         let input = search.clone();
-        win.handle(move |_, e| e == Event::KeyDown && key_event(&input, tx));
+        win.handle(move |_, e| {
+            if e == Event::KeyUp {
+                tx.send(KeyUp(app::event_key()));
+            }
+            e == Event::KeyDown && key_event(&input, tx)
+        });
         win.resize_callback(move |_, _, _, _, _| tx.send(Resize));
         win.show();
         Self {
@@ -510,7 +516,7 @@ impl Ui {
                 self.background.activate();
             }
         }
-        if previous.is_none_or(|p| p.title != state.title) {
+        if previous.is_none_or(|p| p.title != state.title || p.fullscreen != state.fullscreen) {
             self.win.set_label(&format!("{} · FLTK", state.title));
         }
         if previous.is_none_or(|p| p.status != state.status) {
@@ -608,6 +614,7 @@ fn main() {
         }
         tray
     };
+    let mut held_toggle = None;
     loop {
         if !ui.win.shown() {
             #[cfg(all(feature = "tray", target_os = "linux"))]
@@ -627,7 +634,7 @@ fn main() {
         let mut dirty = false;
         let mut focus_marks = false;
         while let Some(event) = rx.recv() {
-            focus_marks |= matches!(&event, EventMsg::Key(key, false, _) if key == "'")
+            focus_marks |= matches!(&event, EventMsg::Key(_, key, false, _) if key == "'")
                 || matches!(event, EventMsg::Send(Action::Tab(Tab::Marks)));
             match event {
                 #[cfg(all(feature = "tray", target_os = "linux"))]
@@ -651,16 +658,15 @@ fn main() {
                     }
                 }
                 EventMsg::Send(action) => model.dispatch(action),
-                EventMsg::Key(key, _, _)
+                EventMsg::Key(_, key, _, _)
                     if key == "escape" && ui.finding && !state.clear_pending =>
                 {
                     tx.send(EventMsg::HideSearch)
                 }
-                EventMsg::Key(key, false, false)
+                EventMsg::Key(_, key, false, false)
                     if key == "delete"
                         && ui.list.has_focus()
                         && state.sidebar
-                        && !state.fullscreen
                         && state.enabled(&Action::DeleteMark)
                         && ui
                             .list
@@ -671,7 +677,18 @@ fn main() {
                 {
                     model.dispatch(Action::DeleteMark);
                 }
-                EventMsg::Key(key, ctrl, shift) => {
+                EventMsg::KeyUp(code) => {
+                    if held_toggle == Some(code) {
+                        held_toggle = None;
+                    }
+                    continue;
+                }
+                EventMsg::Key(code, key, ctrl, shift) => {
+                    if commands::toggle_shortcut(&key, ctrl)
+                        && held_toggle.replace(code) == Some(code)
+                    {
+                        continue;
+                    }
                     model.key(&key, ctrl, shift);
                 }
                 EventMsg::Context(line, x, y) => {
@@ -705,7 +722,9 @@ fn main() {
                     }
                 }
                 EventMsg::Find => {
-                    model.dispatch(Action::Search(ui.search.value()));
+                    let query = ui.search.value();
+                    ui.finding = commands::keep_search_open(state.fullscreen, &query);
+                    model.dispatch(Action::Search(query));
                     app::set_focus(&ui.body.frame);
                 }
                 EventMsg::Format => ui.formatting = !ui.formatting,
@@ -762,9 +781,10 @@ fn main() {
                 tray.set_theme(next.theme);
             }
             ui.update(&next, Some(&state));
-            if focus_marks && next.sidebar && !next.fullscreen && next.tab == Tab::Marks {
+            if focus_marks && next.sidebar && next.tab == Tab::Marks {
                 app::set_focus(&ui.list);
-            } else if ui.list.has_focus() && (!next.sidebar || next.fullscreen) {
+            } else if ui.list.has_focus() && (!next.sidebar || next.fullscreen != state.fullscreen)
+            {
                 app::set_focus(&ui.body.frame);
             }
             if size != (ui.viewport.w(), ui.viewport.h()) {

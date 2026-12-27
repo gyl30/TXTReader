@@ -98,6 +98,9 @@ fn SidebarEntries(
                             && selected==Some(i) && doc.peek().sidebar_visible() && doc.peek().tab()==Tab::Marks {
                             e.prevent_default(); e.stop_propagation();
                             doc.write().dispatch(Action::DeleteMark);
+                            if doc.peek().screen().selected.is_none() {
+                                focus_paper();
+                            }
                         }
                     },
                     onclick:move |_|doc.write().dispatch(Action::Item(i)),"{item}" }
@@ -223,7 +226,11 @@ fn reader() -> Element {
     let loaded = s.loaded;
     let mut send = move |action| doc.write().dispatch(action);
     let mut find = move || {
-        send(Action::Search(query()));
+        let text = query();
+        if !txtreader_core::commands::keep_search_open(fullscreen, &text) {
+            panel.set(Panel::Reading);
+        }
+        send(Action::Search(text));
         focus_paper();
     };
     let start_rule = move || doc.peek().screen().rule;
@@ -236,12 +243,14 @@ fn reader() -> Element {
             .modifiers()
             .intersects(Modifiers::CONTROL | Modifiers::META);
         let key = e.key().to_string().to_lowercase();
+        if e.is_auto_repeating() && txtreader_core::commands::toggle_shortcut(&key, ctrl) {
+            e.prevent_default();
+            return;
+        }
         if ctrl && key == "o" {
             open(doc);
         } else if ctrl && key == "r" {
-            if loaded {
-                editing.set(Some(start_rule()));
-            }
+            editing.set(Some(start_rule()));
         } else if !ctrl && key == "'" {
             doc.write().key("'", false, false);
             if doc.peek().screen().selected.is_some() {
@@ -322,7 +331,7 @@ fn reader() -> Element {
                     details {id:"more",
                         summary {"更多"}
                         div {
-                            button {disabled:!s.loaded,title:"章节规则 Ctrl+R",onclick:move |_|editing.set(Some(start_rule())),"章节规则"}
+                            button {title:"章节规则 Ctrl+R",onclick:move |_|editing.set(Some(start_rule())),"章节规则"}
                             button {title:"全屏 Ctrl+P",onclick:move |_|{panel.set(Panel::Reading);send(Action::Fullscreen);},"全屏"}
                         }
                     }

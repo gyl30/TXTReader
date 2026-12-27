@@ -27,7 +27,6 @@ enum Message {
     SearchFocus,
     HideSearch,
     CloseSearch,
-    ReadFocus,
     Context(i32, i32),
     DeleteSelected(usize),
 }
@@ -157,7 +156,6 @@ impl Ui {
         let find = tx.clone();
         search.connect_activate(move |input| {
             let _ = find.send(Message::Act(Action::Search(input.text().to_string())));
-            let _ = find.send(Message::ReadFocus);
         });
         find_bar.append(&search);
         let query = search.clone();
@@ -296,7 +294,16 @@ impl Ui {
         let keys = tx.clone();
         let input = search.clone();
         let find_panel = find_bar.clone();
-        key.connect_key_pressed(move |_, k, _, mods| {
+        let held = std::rc::Rc::new(std::cell::Cell::new(None));
+        let released = held.clone();
+        key.connect_key_released(move |_, _, code, _| {
+            if released.get() == Some(code) {
+                released.set(None);
+            }
+        });
+        let activation = held.clone();
+        window.connect_is_active_notify(move |_| activation.set(None));
+        key.connect_key_pressed(move |_, k, code, mods| {
             let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
             let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
             let c = k.to_lower().to_unicode();
@@ -340,6 +347,11 @@ impl Ui {
                             _ => return Propagation::Proceed,
                         },
                     };
+                    if commands::toggle_shortcut(&name, ctrl)
+                        && held.replace(Some(code)) == Some(code)
+                    {
+                        return Propagation::Stop;
+                    }
                     Message::Key(name, ctrl, shift)
                 }
             };
@@ -632,7 +644,6 @@ impl Ui {
         );
         if s.tab == Tab::Marks
             && s.sidebar
-            && !s.fullscreen
             && old.is_some_and(|p| p.tab != Tab::Marks)
             && let Some(row) = self.list.selected_row()
         {
@@ -824,6 +835,12 @@ fn main() {
                         _ => {}
                     }
                 }
+                Message::Act(Action::Search(query)) => {
+                    ui.find_bar
+                        .set_visible(commands::keep_search_open(screen.fullscreen, &query));
+                    ui.body.grab_focus();
+                    model.dispatch(Action::Search(query));
+                }
                 Message::Act(a) => model.dispatch(a),
                 Message::Key(key, c, s) => {
                     focus_marks = key == "'" && !c;
@@ -855,9 +872,6 @@ fn main() {
                     if screen.selected == Some(i) && screen.enabled(&Action::DeleteMark) {
                         model.dispatch(Action::DeleteMark);
                     }
-                }
-                Message::ReadFocus => {
-                    ui.body.grab_focus();
                 }
             }
             changed = true;
