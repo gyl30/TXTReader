@@ -864,6 +864,15 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.invoke_reset_query();
         }
     };
+    use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+    let send = dispatch.clone();
+    ui.window().on_winit_window_event(move |_, event| {
+        if let WindowEvent::DroppedFile(path) = event {
+            send(Action::DropFile(path.clone()));
+            return EventResult::PreventDefault;
+        }
+        EventResult::Propagate
+    });
     let send = dispatch.clone();
     ui.on_select_row(move |i| send(Action::Item(i as usize)));
     let target = Rc::new(RefCell::new(None));

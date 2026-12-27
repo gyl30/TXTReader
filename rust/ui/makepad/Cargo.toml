@@ -6,10 +6,13 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-txtreader-core = { workspace = true, features = ["x11"] }
+txtreader-core = { workspace = true, features = ["x11", "file-drop"] }
 rfd.workspace = true
 fontdb = "0.23"
 makepad-widgets = "1"
 
 [features]
 tray = ["txtreader-core/tray"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"

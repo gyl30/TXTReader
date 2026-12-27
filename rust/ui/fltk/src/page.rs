@@ -179,7 +179,11 @@ impl Body {
             }
         });
         let events = page.clone();
+        let mut accept = super::file_receiver(tx);
         frame.handle(move |frame, event| {
+            if accept(event) {
+                return true;
+            }
             if matches!(event, Event::Focus | Event::Unfocus) {
                 return true;
             }

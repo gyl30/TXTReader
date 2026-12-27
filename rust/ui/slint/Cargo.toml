@@ -10,7 +10,7 @@ tray = ["txtreader-core/tray"]
 
 [dependencies]
 txtreader-core.workspace = true
-slint = { version = "1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
+slint = { version = "1", default-features = false, features = ["std", "backend-winit", "unstable-winit-030", "renderer-software", "compat-1-2"] }
 rfd.workspace = true
 
 # Match Xilem's Fontconfig loading mode when Cargo unifies the sys crate.

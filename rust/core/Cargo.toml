@@ -12,6 +12,7 @@ directories = "6"
 encoding_rs.workspace = true
 fancy-regex = "0.22"
 regex = "1"
+percent-encoding = { version = "2", optional = true }
 serde = { workspace = true, features = ["rc"] }
 serde_json = "1"
 tempfile = "3"
@@ -26,6 +27,7 @@ unsafe_code = "forbid"
 fastrand = "2"
 
 [features]
+file-drop = ["dep:percent-encoding"]
 tray = ["dep:ksni"]
 x11 = ["dep:x11rb"]
 

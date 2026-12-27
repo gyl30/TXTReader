@@ -1,4 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#[cfg(target_os = "linux")]
+mod drop_x11;
 mod fonts;
 mod menu;
 mod page;
@@ -664,15 +666,33 @@ impl AppMain for App {
                 self.reader = Some(Desktop::new());
                 self.refresh(cx);
             }
+            Event::Drag(e) if matches!(e.items.first(), Some(DragItem::FilePath { .. })) => {
+                *e.response.lock().unwrap() = DragResponse::Copy;
+            }
+            Event::Drop(e) => {
+                if let Some(DragItem::FilePath { path, .. }) = e.items.first() {
+                    self.run(cx, Command::DropFile(path.into()));
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Event::Signal => {
+                if let Some(path) = cx.global::<drop_x11::Drops>().take() {
+                    self.run(cx, Command::DropFile(path));
+                }
+            }
             Event::Draw(e) => {
-                #[cfg(all(target_os = "linux", feature = "tray"))]
-                if let (Some(reader), Some(screen)) = (&self.reader, &self.snapshot) {
+                #[cfg(target_os = "linux")]
+                {
                     use makepad_platform::os::linux::x11::xlib_app::get_xlib_app_global;
                     if let Some(id) = get_xlib_app_global().window_map.keys().next()
                         && let Ok(xid) = u32::try_from(*id)
                     {
-                        cx.global::<txtreader_core::tray::host::Reporter>()
-                            .update(xid, reader, screen);
+                        cx.global::<drop_x11::Drops>().listen(xid);
+                        #[cfg(feature = "tray")]
+                        if let (Some(reader), Some(screen)) = (&self.reader, &self.snapshot) {
+                            cx.global::<txtreader_core::tray::host::Reporter>()
+                                .update(xid, reader, screen);
+                        }
                     }
                 }
                 let mut draw = CxDraw::new(cx, e);

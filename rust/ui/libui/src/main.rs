@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 #[cfg(target_os = "linux")]
+mod gtk_drop;
+#[cfg(target_os = "linux")]
 mod gtk_style;
 mod page;
 
@@ -223,6 +225,8 @@ impl Ui {
         let mut open = row();
         let _choose = button(&mut open, "打开文件", tx, || Message::Open);
         let _rule = button(&mut open, "章节规则", tx, || Message::Rule);
+        #[cfg(target_os = "linux")]
+        gtk_drop::install(&window, tx);
         #[cfg(target_os = "linux")]
         gtk_style::welcome(&window, &title, &_choose, &_rule);
         column.append(open, Compact);

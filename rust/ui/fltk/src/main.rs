@@ -77,6 +77,28 @@ fn list_title(value: &str, width: i32) -> String {
     text
 }
 
+fn file_receiver(tx: Tx) -> impl FnMut(Event) -> bool {
+    let mut awaiting_drop = false;
+    move |e| match e {
+        Event::DndEnter | Event::DndLeave | Event::DndRelease => {
+            awaiting_drop = e == Event::DndRelease;
+            true
+        }
+        Event::DndDrag => true,
+        Event::Paste if std::mem::take(&mut awaiting_drop) => {
+            let text = app::event_text();
+            let path = commands::dropped_uri(&text);
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            let path = path.or_else(|| commands::dropped_native_path(&text));
+            if let Some(path) = path {
+                tx.send(EventMsg::Send(Action::DropFile(path)));
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
 fn key_event(input: &Input, tx: Tx) -> bool {
     let key = app::event_key();
     let ctrl = app::is_event_command();
@@ -295,21 +317,29 @@ impl Ui {
         });
         center.fixed(&divider, 4);
 
+        let welcome_frame = || {
+            let mut frame = Frame::default();
+            let mut accept = file_receiver(tx);
+            frame.handle(move |_, event| accept(event));
+            frame
+        };
         let mut welcome = Flex::default().column();
-        Frame::default();
-        let mut title = Frame::default().with_label("开始阅读");
+        welcome_frame();
+        let mut title = welcome_frame().with_label("开始阅读");
         title.set_label_size(32);
         title.set_label_font(Font::HelveticaBold);
         welcome.fixed(&title, 54);
-        let hint = Frame::default().with_label("选择一本 txt 小说开始阅读。");
+        let hint = welcome_frame().with_label("选择一本 txt 小说开始阅读。");
         welcome.fixed(&hint, 32);
         let mut open = Flex::default().row();
-        Frame::default();
-        button(&mut open, "打开文件", 112, tx, Choose);
-        Frame::default();
+        welcome_frame();
+        let mut choose = button(&mut open, "打开文件", 112, tx, Choose);
+        let mut accept = file_receiver(tx);
+        choose.handle(move |_, event| accept(event));
+        welcome_frame();
         open.end();
         welcome.fixed(&open, 36);
-        Frame::default();
+        welcome_frame();
         welcome.end();
         let mut viewport = Group::default();
         viewport.set_frame(FrameType::FlatBox);

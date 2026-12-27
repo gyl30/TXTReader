@@ -9,5 +9,5 @@ publish.workspace = true
 tray = ["txtreader-core/tray"]
 
 [dependencies]
-txtreader-core.workspace = true
+txtreader-core = { workspace = true, features = ["file-drop"] }
 fltk = { version = "1.5", features = ["no-images"] }

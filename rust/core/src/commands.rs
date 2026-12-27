@@ -5,6 +5,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "file-drop")]
+mod file_drop;
+#[cfg(feature = "file-drop")]
+pub use file_drop::dropped_uri;
+#[cfg(all(feature = "file-drop", any(windows, target_os = "macos")))]
+pub use file_drop::native_path as dropped_native_path;
+
 pub fn dropped_file(path: PathBuf) -> Result<PathBuf, Notice> {
     if path
         .as_os_str()

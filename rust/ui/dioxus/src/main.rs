@@ -22,7 +22,12 @@ fn main() {
         .with_inner_size(LogicalSize::new(1100., 768.))
         .with_min_inner_size(LogicalSize::new(720., 430.));
     LaunchBuilder::desktop()
-        .with_cfg(desktop::Config::new().with_window(window).with_menu(None))
+        .with_cfg(
+            desktop::Config::new()
+                .with_window(window)
+                .with_menu(None)
+                .with_disable_drag_drop_handler(cfg!(target_os = "linux")),
+        )
         .launch(reader);
 }
 
@@ -122,8 +127,35 @@ fn focus_paper() {
     );
 }
 
+#[cfg(target_os = "linux")]
+fn use_file_drop(doc: Signal<Desktop>) {
+    use desktop::wry::WebViewExtUnix;
+    use gtk::{DestDefaults, gdk::DragAction, prelude::*};
+
+    let window = desktop::use_window();
+    use_hook(move || {
+        // WebKitGTK 不保证派发 DOM drop，直接由 GTK 在释放时请求 URI。
+        let view = window.webview.webview();
+        view.drag_dest_set(DestDefaults::ALL, &[], DragAction::COPY);
+        view.drag_dest_add_uri_targets();
+        view.connect_drag_motion(|_, _, _, _, _| true);
+        view.connect_drag_drop(|_, _, _, _, _| true);
+        view.connect_drag_data_received(move |_, _, _, _, data, _, _| {
+            let mut doc = doc;
+            if let Some(uri) = data.uris().first()
+                && let Some(path) = txtreader_core::commands::dropped_uri(uri)
+                && let Ok(mut desktop) = doc.try_write()
+            {
+                desktop.dispatch(Action::DropFile(path));
+            }
+        });
+    });
+}
+
 fn reader() -> Element {
     let mut doc = use_signal(Desktop::new);
+    #[cfg(target_os = "linux")]
+    use_file_drop(doc);
     use_effect(move || {
         let mut sidebar = document::eval(concat!(
             include_str!("../../tauri/web/sidebar.js"),
@@ -304,6 +336,7 @@ fn reader() -> Element {
             ondragover:move |e|e.prevent_default(),
             ondrop:move |e| {
                 e.prevent_default();
+                #[cfg(not(target_os = "linux"))]
                 if let Some(file)=e.data_transfer().files().first(){send(Action::DropFile(file.path()));}
             },
             if !fullscreen {

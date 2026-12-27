@@ -11551,6 +11551,7 @@ dependencies = [
  "const-field-offset",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",
@@ -13110,6 +13111,7 @@ dependencies = [
  "fancy-regex",
  "fastrand",
  "ksni",
+ "percent-encoding",
  "regex",
  "serde",
  "serde_json",
@@ -13136,6 +13138,7 @@ version = "0.1.0"
 dependencies = [
  "dioxus",
  "futures-timer",
+ "gtk",
  "rfd 0.18.0",
  "txtreader-core",
 ]
@@ -13200,6 +13203,7 @@ dependencies = [
  "makepad-widgets",
  "rfd 0.18.0",
  "txtreader-core",
+ "x11rb",
 ]
 
 [[package]]
