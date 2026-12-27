@@ -177,7 +177,7 @@ impl Viewport {
         }
         let paper = ui.visuals().panel_fill;
         let paper = u32::from_be_bytes([0, paper.r(), paper.g(), paper.b()]);
-        let colors = txtreader_core::background::highlights(style.background(), paper);
+        let colors = txtreader_core::background::highlights(style, paper);
         page.paint(ui, text, search, selected.as_ref(), &colors);
         let mut action = None;
         if response.secondary_clicked() {
@@ -479,8 +479,8 @@ impl Page {
                     start,
                     text,
                     range.clone(),
-                    ui.visuals().selection.bg_fill,
-                    Some(ui.visuals().widgets.noninteractive.fg_stroke.color),
+                    crate::appearance::rgb(colors.background),
+                    Some(crate::appearance::rgb(colors.foreground)),
                 );
             }
         }

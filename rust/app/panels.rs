@@ -564,7 +564,7 @@ impl App {
             .resizable(false)
             .collapsible(false)
             .show(ctx, |ui| {
-                preferences(ui, &mut self.history.preferences);
+                preferences(ui, &mut self.history.preferences, &mut self.paper_cycle);
             });
         if let Some(mut rule) = self.rule_edit.take() {
             let mut applied = false;
@@ -607,7 +607,11 @@ impl App {
     }
 }
 
-fn preferences(ui: &mut Ui, prefs: &mut Preferences) {
+fn preferences(
+    ui: &mut Ui,
+    prefs: &mut Preferences,
+    cycle: &mut txtreader_core::background::PaperCycle,
+) {
     ui.horizontal(|ui| {
         ui.label("界面");
         for theme in Theme::ALL {
@@ -631,7 +635,10 @@ fn preferences(ui: &mut Ui, prefs: &mut Preferences) {
                     }
                 });
         });
-        ui.checkbox(&mut prefs.dynamic, "动态背景");
+        let mut dynamic = prefs.dynamic;
+        if ui.checkbox(&mut dynamic, "动态背景").changed() {
+            cycle.toggle(prefs);
+        }
     });
     egui::ComboBox::from_label("正文字体")
         .selected_text(if prefs.font_family.is_empty() {

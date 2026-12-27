@@ -135,6 +135,26 @@ def visual_check(wid, binary):
     close_window(wid)
 
 
+def dynamic_check(wid):
+    find_moon()
+    send("Escape")
+
+    def highlighted():
+        image = capture()
+        if pixels(image, (122, 82, 48)) < 1000:
+            return None
+        _, paper = max(image.getcolors(image.width * image.height))
+        if pixels(image, (43, 38, 34)) < 250:
+            return None
+        tint = tuple((c * 184 + 127) // 255 + v for c, v in zip(paper, (34, 23, 13)))
+        if pixels(image, tint) > 1000:
+            return paper
+
+    first = wait_for(highlighted, "动态背景未显示当前匹配和其他匹配的颜色")
+    wait_for(lambda: (paper := highlighted()) and paper != first, "渐变后查找颜色未跟随纸色更新")
+    close_window(wid)
+
+
 def fullscreen_search():
     from PIL import ImageChops
 
@@ -242,6 +262,8 @@ def run_reader(binary, root, check_tray, scenario):
         text = ("第1章 夜航\n风从河面吹来。\n船尾的灯亮了。\n岸边有人招手。\n"
                 "钟声传到对岸。\n渡口只剩一条小船。\n日落后，最后一班船缓缓驶出港口。\n"
                 "moon 河上的月光。\n" + "雾散了，远山清晰可见。\n" * 20)
+    if scenario == "dynamic":
+        text = "第1章 夜航\n" + "moon 河面上的月光。\n" * 9
     if check_tray:
         text = "".join(
             f"第{n}章 远山\n" + "风从河面吹来。\n" * 50 + "moon 河上的月光。\n"
@@ -251,6 +273,8 @@ def run_reader(binary, root, check_tray, scenario):
     path = root / "txtreader-rust/history.json"
     path.parent.mkdir()
     preferences = {"sidebar": True}
+    if scenario == "dynamic":
+        preferences.update(theme="xp", dynamic=True)
     if scenario in ("visual", "fullscreen") or check_tray:
         preferences["theme"] = "xp"
     path.write_text(json.dumps({"preferences": preferences, "recent": []}))
@@ -269,6 +293,8 @@ def run_reader(binary, root, check_tray, scenario):
             subprocess.run(["xdotool", "type", "--delay", "75", "abc"], check=True)
             send("Return")
             close_window(wid)
+        elif scenario == "dynamic":
+            dynamic_check(wid)
         elif scenario == "fullscreen":
             fullscreen_search()
         elif scenario == "drop":
@@ -451,7 +477,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tray", action="store_true")
     mode.add_argument("--tray-loss", action="store_true")
-    for scenario in ("visual", "welcome", "fullscreen", "drop"):
+    for scenario in ("visual", "welcome", "fullscreen", "drop", "dynamic"):
         mode.add_argument("--" + scenario, dest="scenario", action="store_const", const=scenario)
     args = parser.parse_args()
     if not os.environ.get("TXTREADER_TEST_DESKTOP"):

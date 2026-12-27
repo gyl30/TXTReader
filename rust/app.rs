@@ -37,6 +37,7 @@ use txtreader_core::{
 #[derive(Default)]
 pub struct App {
     history: History,
+    paper_cycle: txtreader_core::background::PaperCycle,
     #[cfg(all(feature = "tray", target_os = "linux"))]
     tray: Option<tray::Tray>,
     icon: Option<egui::TextureHandle>,
@@ -282,7 +283,7 @@ impl App {
         }
         let prefs = &self.history.preferences;
         if self.reader.is_some() {
-            let (paper, ink) = txtreader_core::background::colors(prefs, ctx.input(|i| i.time));
+            let (paper, ink) = self.paper_cycle.colors(prefs);
             if prefs.dynamic {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }

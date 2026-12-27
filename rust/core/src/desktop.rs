@@ -244,7 +244,7 @@ pub struct Desktop {
     scroll: Option<Instant>,
     notice: String,
     feedback: Option<Notice>,
-    started: Instant,
+    paper_cycle: background::PaperCycle,
     prefix: Option<JumpKey>,
     dirty: bool,
     last_save: Instant,
@@ -291,7 +291,7 @@ impl Desktop {
             size: (620., 540.),
             fullscreen: false,
             scroll: None,
-            started: Instant::now(),
+            paper_cycle: background::PaperCycle::default(),
             prefix: None,
             dirty: false,
             last_save: Instant::now(),
@@ -675,10 +675,7 @@ impl Desktop {
                 prefs.theme = prefs.theme.next();
                 self.feedback = Some(Notice::theme(prefs.theme));
             }
-            Dynamic => {
-                prefs.dynamic = !prefs.dynamic;
-                self.started = Instant::now();
-            }
+            Dynamic => self.paper_cycle.toggle(prefs),
             Fullscreen => self.fullscreen = !self.fullscreen,
             Resize { width, height } => {
                 self.size = (width.clamp(32., 8192.), height.clamp(32., 8192.))
@@ -1045,9 +1042,9 @@ impl Desktop {
 
     pub fn screen(&self) -> Screen {
         let prefs = &self.history.preferences;
-        let (paper, ink) = background::colors(prefs, self.started.elapsed().as_secs_f64());
+        let (paper, ink) = self.paper_cycle.colors(prefs);
         let end = (self.list_base + LIST_SIZE).min(self.count());
-        let colors = background::highlights(prefs.background(), paper);
+        let colors = background::highlights(prefs, paper);
         let mut screen = Screen {
             title: "TXTReader".into(),
             body: "开始阅读\n选择一本 txt 小说，或者把文件拖进窗口。".into(),
