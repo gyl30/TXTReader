@@ -49,14 +49,15 @@ impl Reading {
         self.lines(layout).forward(self.position, layout.rows)
     }
 
-    fn row_height(&self, layout: &Layout, prefs: &Preferences) -> f64 {
+    fn row_height(&self, next: usize, prefs: &Preferences) -> f64 {
         let mut step = prefs.line_height();
         let chapter = &self.book.chapters[self.chapter()];
-        if chapter.offset == self.position && !matches!(chapter.title.as_str(), "[全文]" | "[前言]")
-        {
+        if chapter.is_heading_at(&self.book.text, self.position) {
             step += prefs.font_size * history::FONT_LINE_RATIO;
         }
-        if self.book.text[self.top_line(layout)].ends_with('\n') {
+        // The next row may skip trailing padding and blank paragraphs.
+        let row = self.book.text[self.position..next].trim_start();
+        if row.contains('\n') {
             step += history::paragraph_gap(prefs.font_size);
         }
         f64::from(step)
@@ -64,17 +65,18 @@ impl Reading {
 
     fn scroll_rows(&mut self, layout: &Layout, prefs: &Preferences, end: usize) {
         while self.pixels < 0. && self.position > 0 {
+            let next = self.position;
             self.position = self.lines(layout).backward(self.position, 1);
             self.anchor = Anchor::Text(self.position);
-            self.pixels += self.row_height(layout, prefs);
+            self.pixels += self.row_height(next, prefs);
         }
         self.pixels = self.pixels.max(0.);
         while self.pixels >= f64::from(prefs.line_height()) && self.position < end {
-            let step = self.row_height(layout, prefs);
+            let next = self.lines(layout).forward(self.position, 1).min(end);
+            let step = self.row_height(next, prefs);
             if self.pixels < step {
                 break;
             }
-            let next = self.lines(layout).forward(self.position, 1).min(end);
             self.pixels -= step;
             self.position = next;
             self.anchor = Anchor::Text(next);
@@ -168,10 +170,9 @@ impl Page {
             .iter()
             .take_while(|c| c.offset < stop)
         {
-            if c.offset >= paragraph.unwrap_or(start)
-                && !matches!(c.title.as_str(), "[全文]" | "[前言]")
-            {
-                page.headings.push(page.display(c.offset));
+            let at = page.display(c.offset);
+            if at < page.body.len() && c.is_heading_at(text, start.max(c.offset)) {
+                page.headings.push(at);
             }
         }
         page.indent = paragraph.is_some() && page.headings.first() != Some(&0);

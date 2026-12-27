@@ -102,3 +102,31 @@ fn reversing_keyboard_scroll_restores_the_top_line_across_headings() {
         });
     }
 }
+
+#[test]
+fn heading_layout_ignores_padding_after_the_first_chapter() {
+    let ctx = egui::Context::default();
+    for (seed, mut rng) in seeds::cases() {
+        let mut prefs = Preferences::default();
+        prefs.font_size = rng.u16(12..=52) as f32;
+        let width = rng.u16(380..=900) as f32;
+        let pad = rng.choice(["　", "  ", "\t", "　 \t"]).unwrap();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let heading = |prefix: &str| {
+                let text = format!("第1章 夜航\n江面。\n{prefix}第2章 天明\n归来。\n");
+                let chapters = crate::book::chapters(&text, "").unwrap();
+                assert_eq!(chapters.len(), 2, "seed={seed}");
+                let mut view = Viewport::new(&text, 0);
+                let page = view.layout(ui, &text, &chapters, &prefs, width, 900.);
+                let block = &page[0];
+                let index = block
+                    .lines
+                    .iter()
+                    .position(|r| text[r.clone()].starts_with("第2章"))
+                    .unwrap();
+                block.galley.rows[index].pos
+            };
+            assert_eq!(heading(""), heading(pad), "seed={seed} pad={pad:?}");
+        });
+    }
+}

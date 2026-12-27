@@ -283,11 +283,7 @@ impl Viewport {
                     job.append("\n", 0., format.clone());
                 }
                 let chapter = chapters.partition_point(|c| c.offset <= range.start);
-                let heading = chapter > 0 && {
-                    let c = &chapters[chapter - 1];
-                    !matches!(c.title.as_str(), "[全文]" | "[前言]")
-                        && (c.offset == range.start || (index == 0 && first && c.offset == 0))
-                };
+                let heading = chapter > 0 && chapters[chapter - 1].is_heading_at(text, range.start);
                 let continued =
                     first && block.start > 0 && text.as_bytes()[block.start - 1] != b'\n';
                 let indent = if !continued && !heading {

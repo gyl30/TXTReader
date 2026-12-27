@@ -23,6 +23,16 @@ pub struct Chapter {
     pub title: String,
 }
 
+impl Chapter {
+    /// The chapter index points to the source line, before any indentation.
+    pub fn is_heading_at(&self, text: &str, start: usize) -> bool {
+        !matches!(self.title.as_str(), "[全文]" | "[前言]")
+            && text
+                .get(self.offset..start)
+                .is_some_and(|prefix| prefix.chars().rev().all(char::is_whitespace))
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum BookError {
     #[error("读取文件失败：{0}")]

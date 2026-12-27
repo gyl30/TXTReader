@@ -407,3 +407,53 @@ fn mixed_scroll_keeps_pixel_position_across_height_changes() {
         }
     }
 }
+
+#[test]
+fn paragraph_padding_does_not_change_search_or_scroll_positions() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |name: &str, prefix: &str, suffix: &str| {
+        let path = dir.path().join(name);
+        let mut text = String::new();
+        for chapter in 1..=5 {
+            text.push_str(&format!("{prefix}第{chapter}章 夜航{suffix}\n"));
+            for line in 0..20 {
+                text.push_str(&format!("{prefix}灯{chapter}-{line:02}🌙{suffix}\n"));
+            }
+        }
+        std::fs::write(&path, text).unwrap();
+        let state = crate::Desktop::with_history(Default::default(), None, String::new());
+        let mut reader = super::Session(state);
+        reader.dispatch(Open(path));
+        reader.dispatch(Search("灯".into()));
+        reader
+    };
+    let mut plain = open("正文.txt", "", "");
+    let mut padded = open("留白.txt", "\n　 ", &" \t　".repeat(12));
+    for (seed, mut rng) in crate::fuzz::cases() {
+        let width = rng.usize(700..=1200) as f32;
+        let hit = rng.usize(15..=85);
+        for reader in [&mut plain, &mut padded] {
+            reader.dispatch(Resize {
+                width,
+                height: 500.,
+            });
+            reader.dispatch(Item(hit));
+        }
+        for step in 0..12 {
+            let height = rng.usize(200..=800) as f32;
+            let key = rng.choice(["j", "k", "d", "u", "f", "b"]).unwrap();
+            for reader in [&mut plain, &mut padded] {
+                reader.dispatch(Resize { width, height });
+                assert!(reader.key(key, !matches!(key, "j" | "k"), false));
+            }
+            let a = plain.screen();
+            let b = padded.screen();
+            let context =
+                format!("seed={seed} hit={hit} step={step} key={key} size={width}x{height}");
+            assert_eq!(a.scroll_y, b.scroll_y, "{context}");
+            assert_eq!(a.body, b.body, "{context}");
+            assert_eq!(a.active_hit, b.active_hit, "{context}");
+            assert_eq!(a.headings, b.headings, "{context}");
+        }
+    }
+}
