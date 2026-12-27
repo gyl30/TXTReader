@@ -23,7 +23,7 @@ struct Block {
 pub(super) struct Page {
     blocks: Vec<Block>,
     tracked: TrackedText,
-    highlights: Vec<(Range<usize>, Color)>,
+    highlights: Vec<(Range<usize>, bool)>,
     pub selection: Range<usize>,
 }
 
@@ -95,12 +95,10 @@ impl Page {
             .highlights
             .iter()
             .map(|hit| {
-                let bg = if Some(hit.start) == s.active_hit {
-                    s.match_bg
-                } else {
-                    s.match_tint
-                };
-                (tracked.display(hit.clone()), rgb(bg))
+                (
+                    tracked.display(hit.clone()),
+                    Some(hit.start) == s.active_hit,
+                )
             })
             .collect();
         Self {
@@ -161,10 +159,9 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
             return;
         };
         let page = self.0;
-        let selection = (
-            page.tracked.display(page.selection.clone()),
-            rgb(self.1.match_tint),
-        );
+        let selection = (page.tracked.display(page.selection.clone()), false);
+        let active = rgb(self.1.match_bg);
+        let tint = rgb(self.1.match_tint);
         renderer.with_layer(clip, |renderer| {
             for block in &page.blocks {
                 let pos = Point::new(
@@ -182,7 +179,7 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
                     let cursor = |at: usize| {
                         Cursor::new(0, at.saturating_sub(block.start).min(run.text.len()))
                     };
-                    for (range, fill) in page.highlights.iter().chain([&selection]) {
+                    for (range, is_active) in page.highlights.iter().chain([&selection]) {
                         if range.is_empty()
                             || range.end <= block.start
                             || range.start >= block.start + run.text.len()
@@ -204,7 +201,7 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
                                     bounds,
                                     ..Default::default()
                                 },
-                                *fill,
+                                if *is_active { active } else { tint },
                             );
                         }
                     }

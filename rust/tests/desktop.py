@@ -148,10 +148,10 @@ def dynamic_check(wid):
             return None
         tint = tuple((c * 184 + 127) // 255 + v for c, v in zip(paper, (34, 23, 13)))
         if pixels(image, tint) > 1000:
-            return paper
+            return tint
 
     first = wait_for(highlighted, "动态背景未显示当前匹配和其他匹配的颜色")
-    wait_for(lambda: (paper := highlighted()) and paper != first, "渐变后查找颜色未跟随纸色更新")
+    wait_for(lambda: (tint := highlighted()) and tint != first, "渐变后查找颜色未跟随纸色更新")
     close_window(wid)
 
 

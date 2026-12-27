@@ -407,7 +407,7 @@ impl Reader {
             || next.body_revision != self.screen.body_revision
             || next.ink != self.screen.ink
             || next.heading_ink != self.screen.heading_ink
-            || next.match_bg != self.screen.match_bg;
+            || next.match_fg != self.screen.match_fg;
         self.screen = next;
         if measure
             && self.screen.loaded
