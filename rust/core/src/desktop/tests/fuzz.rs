@@ -365,3 +365,45 @@ fn keyboard_scroll_returns_to_the_same_row_after_reversing() {
         assert_eq!(initial.body, after.body, "{context}");
     }
 }
+
+#[test]
+fn mixed_scroll_keeps_pixel_position_across_height_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("江面.txt");
+    // 等长短段落不会折行，可直接用像素累计位移，独立核对行号与行内偏移。
+    let text = (0..256).map(|i| format!("灯{i:03}\n")).collect::<String>();
+    std::fs::write(&path, &text).unwrap();
+    let mut reader = session(dir.path());
+    reader.dispatch(Open(path));
+    let initial = reader.screen();
+    let line = initial.line_height().round();
+    let pitch = f64::from(initial.line_height() + initial.paragraph_gap());
+    for (seed, mut rng) in crate::fuzz::cases() {
+        reader.dispatch(Home);
+        let mut y = 0_f64;
+        let width = rng.usize(700..=1300) as f32;
+        for step in 0..24 {
+            let height = rng.usize(80..=800) as f32;
+            reader.dispatch(Resize { width, height });
+            let half = (height * 0.5).round();
+            let (key, ctrl, delta) = rng
+                .choice([
+                    ("f", true, height),
+                    ("b", true, -height),
+                    ("d", true, half),
+                    ("u", true, -half),
+                    ("j", false, line),
+                    ("k", false, -line),
+                ])
+                .unwrap();
+            assert!(reader.key(key, ctrl, false));
+            y = (y + f64::from(delta)).max(0.);
+            let rows = text[..reader.recent()[0].position].lines().count();
+            let actual = rows as f64 * pitch + f64::from(reader.screen().scroll_y);
+            assert!(
+                (actual - y).abs() < 0.01,
+                "seed={seed} step={step} height={height} key={key} expected={y} actual={actual}"
+            );
+        }
+    }
+}

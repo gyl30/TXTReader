@@ -1271,6 +1271,35 @@ fn control_page_motions_do_not_scroll_past_a_measured_wrap() {
 }
 
 #[test]
+fn height_change_preserves_the_native_wrap_at_the_top() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let path = dir.path().join("折行.txt");
+    std::fs::write(
+        &path,
+        format!("风从河面吹来。船尾灯亮。\n{}", "江上\n".repeat(20)),
+    )
+    .unwrap();
+    d.dispatch(Open(path));
+    d.dispatch(Resize {
+        width: 900.,
+        height: 300.,
+    });
+    let first = d.screen();
+    first.report_visible(first.body.find("船尾").unwrap());
+    d.dispatch(Page(1));
+    let page = d.screen();
+    assert!(page.body.starts_with("船尾"));
+    d.dispatch(Resize {
+        width: 900.,
+        height: 600.,
+    });
+    let taller = d.screen();
+    assert!(taller.body.starts_with(&*page.body));
+    assert!(taller.body.len() > page.body.len());
+}
+
+#[test]
 fn mixed_page_shortcuts_never_restore_a_stale_scroll_offset() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());

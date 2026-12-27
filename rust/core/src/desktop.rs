@@ -547,10 +547,22 @@ impl Desktop {
             }
             _ => self.read_action(action),
         }
-        let new_layout = Layout::new(self.size, &self.history.preferences);
+        let lines_changed = size.0 != self.size.0
+            || before.font_family != self.history.preferences.font_family
+            || before.font_size != self.history.preferences.font_size
+            || before.letter_spacing != self.history.preferences.letter_spacing
+            || before.line_spacing != self.history.preferences.line_spacing
+            || before.width != self.history.preferences.width;
+        let reflow = lines_changed || size.1 != self.size.1;
         if let Some(r) = &mut self.reading {
-            if layout != new_layout {
-                r.place(r.anchor, &new_layout);
+            // A height change alone keeps native line starts and partial rows intact.
+            if lines_changed || (reflow && !matches!(r.anchor, Anchor::Text(_))) {
+                let new_layout = Layout::new(self.size, &self.history.preferences);
+                if layout != new_layout {
+                    r.place(r.anchor, &new_layout);
+                } else {
+                    r.pixels = 0.;
+                }
             }
             let record = self.history.current_mut();
             let position = r.anchor.saved_position(r.position);
@@ -568,15 +580,6 @@ impl Desktop {
                 .reading
                 .as_ref()
                 .map(|r| (r.position, r.search.active()));
-        let reflow = size != self.size
-            || before.font_family != self.history.preferences.font_family
-            || before.font_size != self.history.preferences.font_size
-            || before.letter_spacing != self.history.preferences.letter_spacing
-            || before.line_spacing != self.history.preferences.line_spacing
-            || before.width != self.history.preferences.width;
-        if reflow && let Some(r) = &mut self.reading {
-            r.pixels = 0.;
-        }
         let scrolled = previous_pixels != self.reading.as_ref().map(|r| r.pixels);
         if new_book || reflow || reindex || (turn.is_none() && (moved || scrolled)) {
             self.previous_pages.clear();

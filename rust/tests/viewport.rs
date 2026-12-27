@@ -23,7 +23,7 @@ fn pixel_steps_and_page_turns_preserve_the_visible_position() {
             text.push('\n');
         }
         let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let frame = |v: &mut Viewport| {
+            let frame_at = |v: &mut Viewport, height| {
                 let page = v.layout(ui, &text, &[], &prefs, width, height);
                 let line = v.top_line();
                 let y = page.iter().find_map(|block| {
@@ -32,6 +32,7 @@ fn pixel_steps_and_page_turns_preserve_the_visible_position() {
                 }).unwrap();
                 (line, y)
             };
+            let frame = |v: &mut Viewport| frame_at(v, height);
             let mut direct = Viewport::new(&text, start);
             let before = frame(&mut direct);
             direct.scroll(total as f32);
@@ -50,6 +51,8 @@ fn pixel_steps_and_page_turns_preserve_the_visible_position() {
                     "seed={seed} phase={phase} width={width} height={height} expected={expected:?} actual={actual:?}");
             };
             check(&after, frame(&mut stepped), "steps");
+            check(&after, frame_at(&mut stepped, height + 137.), "taller");
+            check(&after, frame(&mut stepped), "restore");
             stepped.scroll(-(total as f32));
             check(&before, frame(&mut stepped), "reverse");
             for (pages, phase) in [(1., "page"), (0.5, "half-page")] {
