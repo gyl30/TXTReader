@@ -1,4 +1,6 @@
+mod class;
 use super::BookError;
+use class::Class;
 use std::fmt::Write;
 
 const PATTERN_LIMIT: usize = 10 * 1024 * 1024;
@@ -21,60 +23,13 @@ const UNICODE_WORD: &str = r"\p{L}\p{N}_";
 
 fn unicode_property(name: &str) -> Option<&'static str> {
     match name {
-        "alpha" => Some(r"\p{L}"),
-        "alnum" | "Xan" => Some(r"\p{L}\p{N}"),
-        "digit" => Some(r"\p{Nd}"),
-        "space" | "Xsp" | "Xps" => Some(r"\s"),
-        "word" | "Xwd" => Some(UNICODE_WORD),
+        "Xan" => Some(r"\p{L}\p{N}"),
+        "Xsp" | "Xps" => Some(r"\s"),
+        "Xwd" => Some(UNICODE_WORD),
         "Xuc" => Some(r"$@`\x{a0}-\x{10ffff}"),
         "L&" => Some(r"\p{LC}"),
-        "punct" => Some(r"\p{P}[:punct:]"),
-        "cntrl" => Some(r"\p{Cc}"),
-        "graph" => Some(r"[^\p{Z}\p{Cc}\p{Cn}\p{Co}\x{061c}\x{180e}\x{2066}-\x{2069}]"),
-        "print" => Some(r"[^\p{Zl}\p{Zp}\p{Cc}\p{Cn}\p{Co}\x{061c}\x{2066}-\x{2069}]"),
-        "lower" => Some(r"\p{Ll}"),
-        "upper" => Some(r"\p{Lu}"),
         _ => None,
     }
-}
-
-fn posix_class<'a>(
-    rest: &'a str,
-    unicode: bool,
-    out: &mut String,
-    ascii: Option<&mut String>,
-) -> Option<&'a str> {
-    let body = rest.strip_prefix(':')?;
-    let name = body.strip_prefix('^').unwrap_or(body);
-    let end = name.find(|c: char| !c.is_ascii_lowercase())?;
-    let tail = name[end..].strip_prefix(":]")?;
-    let name = &name[..end];
-    let negated = if body.starts_with('^') { "^" } else { "" };
-    if unicode && let Some(class) = unicode_property(name) {
-        write!(out, "[{negated}{class}]").unwrap();
-    } else if let Some(ascii) = ascii {
-        let name = match name {
-            "upper" | "lower" => "alpha",
-            name => name,
-        };
-        write!(ascii, "[:{negated}{name}:]").unwrap();
-    } else {
-        out.push('[');
-        out.push_str(&rest[..rest.len() - tail.len()]);
-    }
-    Some(tail)
-}
-
-// PCRE2 在 (?i) 下折叠显式字符范围，ASCII 内置类别仍只匹配 ASCII。
-fn finish_class(pattern: &mut String, start: usize, ascii: &str) {
-    let body = pattern.split_off(start + 1);
-    pattern.pop();
-    match body.as_str() {
-        "" | "^" => write!(pattern, "(?-i:[{body}{ascii}])"),
-        _ if body.starts_with('^') => write!(pattern, "(?:(?![{}])(?-i:[^{ascii}]))", &body[1..]),
-        _ => write!(pattern, "(?:[{body}]|(?-i:[{ascii}]))"),
-    }
-    .unwrap();
 }
 
 fn case_option(rest: &str, fold: bool) -> (bool, bool) {
@@ -180,49 +135,37 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
 
     let mut pattern = String::with_capacity(rule.len().min(PATTERN_LIMIT));
     let mut chars = rule.chars();
-    let mut class_start = None;
-    let mut ascii = String::new();
+    let mut class: Option<Class> = None;
     let mut fold = false;
     let mut groups = Vec::new();
     while let Some(c) = chars.next() {
-        let in_class = class_start.is_some();
-        if pattern.len() + ascii.len() >= PATTERN_LIMIT {
+        let in_class = class.is_some();
+        if pattern.len() + class.as_ref().map_or(0, Class::pending_len) >= PATTERN_LIMIT {
             return Err(BookError::Rule("规则过长".into()));
         }
         if c != '\\' {
+            if c == ']'
+                && let Some(finished) = class.take()
+            {
+                finished.close(&mut pattern);
+                continue;
+            }
+            if let Some(class) = &mut class {
+                class.push(c, &mut chars, &mut pattern)?;
+                continue;
+            }
             match c {
-                '(' if !in_class => {
+                '(' => {
                     let (enabled, global) = case_option(chars.as_str(), fold);
                     groups.push(if global { enabled } else { fold });
                     fold = enabled;
                 }
-                ')' if !in_class => fold = groups.pop().unwrap_or_default(),
-                '[' if !in_class => {
-                    class_start = Some(pattern.len());
-                    pattern.push('[');
-                    if chars.as_str().starts_with('^') {
-                        chars.next();
-                        pattern.push('^');
-                    }
-                    if chars.as_str().starts_with(']') {
-                        chars.next();
-                        pattern.push_str(r"\]");
-                    }
+                ')' => fold = groups.pop().unwrap_or_default(),
+                '[' => {
+                    class = Some(Class::open(&mut pattern, &mut chars, unicode, fold));
                     continue;
                 }
-                '[' => {
-                    if let Some(tail) = posix_class(
-                        chars.as_str(),
-                        unicode,
-                        &mut pattern,
-                        fold.then_some(&mut ascii),
-                    ) {
-                        chars = tail.chars();
-                        continue;
-                    }
-                    pattern.push('\\');
-                }
-                '*' | '+' | '?' | '{' if !in_class => {
+                '*' | '+' | '?' | '{' => {
                     let rest = chars.as_str();
                     let counted = c == '{'
                         && rest
@@ -245,20 +188,10 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
                         pattern.push('\\');
                     }
                 }
-                '^' | '$' if !in_class && chars.as_str().starts_with(['*', '+', '?']) => {
+                '^' | '$' if chars.as_str().starts_with(['*', '+', '?']) => {
                     return Err(BookError::Rule("行首或行尾不能重复".into()));
                 }
-                ']' => {
-                    if let Some(start) = class_start.take()
-                        && !ascii.is_empty()
-                    {
-                        finish_class(&mut pattern, start, &ascii);
-                        ascii.clear();
-                        continue;
-                    }
-                }
-                '&' | '~' | '#' | '^' if in_class => pattern.push('\\'),
-                c if c.is_whitespace() && (in_class || !c.is_ascii()) => {
+                c if c.is_whitespace() && !c.is_ascii() => {
                     write!(&mut pattern, r"\x{{{:x}}}", c as u32).unwrap();
                     continue;
                 }
@@ -271,25 +204,32 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
             pattern.push('\\');
             break;
         };
+        if let Some(class) = &mut class
+            && class.consume_escape(escape)?
+        {
+            continue;
+        }
         let replacement = match escape {
             'X' if !in_class && matches!(engine, Engine::Fancy) => GRAPHEME,
             'p' | 'P' => {
                 let rest = chars.as_str();
-                let property = rest.strip_prefix('{').and_then(|body| {
-                    body.get(..3)
-                        .and_then(|s| s.strip_suffix('}'))
-                        .or_else(|| body.get(..4).and_then(|s| s.strip_suffix('}')))
-                });
-                if let Some(name) = property
-                    && (name.starts_with('X') || name == "L&")
-                    && let Some(class) = unicode_property(name)
-                {
-                    let negated = if escape == 'P' { "^" } else { "" };
-                    write!(&mut pattern, "[{negated}{class}]").unwrap();
-                    chars = rest[name.len() + 2..].chars();
+                if let Some(body) = rest.strip_prefix('{') {
+                    let (name, tail) = body
+                        .split_once('}')
+                        .ok_or_else(|| BookError::Rule("Unicode 属性缺少右括号".into()))?;
+                    if let Some(class) = unicode_property(name) {
+                        let negated = if escape == 'P' { "^" } else { "" };
+                        write!(&mut pattern, "[{negated}{class}]").unwrap();
+                    } else {
+                        write!(&mut pattern, r"\{escape}{{{name}}}").unwrap();
+                    }
+                    chars = tail.chars();
                 } else {
-                    pattern.push('\\');
-                    pattern.push(escape);
+                    let property = chars
+                        .next()
+                        .filter(char::is_ascii_alphabetic)
+                        .ok_or_else(|| BookError::Rule("缺少 Unicode 属性".into()))?;
+                    write!(&mut pattern, r"\{escape}{property}").unwrap();
                 }
                 continue;
             }
@@ -308,14 +248,6 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
             'S' if !unicode => "[[:^space:]]",
             'w' if !unicode && !in_class => "(?-i:[[:word:]])",
             'W' if !unicode && !in_class => "(?-i:[[:^word:]])",
-            'w' | 'W' if !unicode && fold => {
-                ascii.push_str(if escape == 'w' {
-                    "[:word:]"
-                } else {
-                    "[:^word:]"
-                });
-                continue;
-            }
             'w' if !unicode => "[[:word:]]",
             'W' if !unicode => "[[:^word:]]",
             'w' | 'W' => {
@@ -352,6 +284,9 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
                 let rest = chars.as_str();
                 let (literal, tail) = rest.split_once(r"\E").unwrap_or((rest, ""));
                 for c in literal.chars() {
+                    if let Some(class) = &mut class {
+                        class.literal();
+                    }
                     if pattern.len() >= PATTERN_LIMIT {
                         return Err(BookError::Rule("规则过长".into()));
                     }

@@ -426,6 +426,36 @@ mod tests {
     }
 
     #[test]
+    fn class_ranges_require_single_character_endpoints() {
+        let text = "卷A\n卷K\n卷-\n卷一";
+        for mode in ["", "(?i)", "(*UCP)"] {
+            for class in [
+                r"[\w-Z]",
+                r"[A-\d]",
+                r"[A\w-Z]",
+                r"[\d-\w]",
+                r"[[:word:]-Z]",
+                r"[A-[:word:]]",
+                r"[[:bogus:]]",
+                r"[[:^bogus:]]",
+            ] {
+                let rule = format!("{mode}^卷{class}$");
+                assert!(
+                    matches!(chapters(text, &rule), Err(BookError::Rule(_))),
+                    "{rule}"
+                );
+            }
+            for class in [r"[-A-K]", r"[A-K-]", r"[A-K--]", r"[\x41-\x4b\-]"] {
+                let rule = format!("{mode}^卷{class}$");
+                assert_eq!(titles(text, &rule), ["卷A", "卷K", "卷-"], "{rule}");
+            }
+        }
+        for rule in [r"(?i)^卷[\w\-A]$", r"(?i)^卷[\w-]$", r"(?i)^卷[A-Z-\w]$"] {
+            assert_eq!(titles(text, rule), ["卷A", "卷K", "卷-"], "{rule}");
+        }
+    }
+
+    #[test]
     fn case_insensitive_ascii_classes_do_not_fold_unicode_literals() {
         let text = "卷K章\n卷k章\n卷K章\n卷ſ章\n卷一章";
         for rule in [
