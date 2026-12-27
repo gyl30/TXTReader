@@ -1,5 +1,5 @@
 use crate::{
-    Action, Screen, Tab, background, book,
+    Action, Screen, ScrollUnit, Tab, background, book,
     history::{self, History, Preferences, Store},
     jobs::{Document, Latest, OpenRequest, OpenResult, Searches},
     layout::{Anchor, Layout, Lines, block_starts, paragraph_ranges, paragraph_start},
@@ -108,7 +108,18 @@ impl Reading {
     }
 }
 
+impl Action {
+    fn page_turn(&self) -> Option<(ScrollUnit, bool)> {
+        match *self {
+            Self::Page(n @ (1 | -1)) => Some((ScrollUnit::Page, n < 0)),
+            Self::Scroll { unit, backwards } if unit != ScrollUnit::Line => Some((unit, backwards)),
+            _ => None,
+        }
+    }
+}
+
 struct PageStart {
+    unit: ScrollUnit,
     row: usize,
     saved_position: usize,
     pixels: f64,
@@ -419,7 +430,17 @@ impl Desktop {
         let before = self.history.preferences.clone();
         let size = self.size;
         let had_scroll_tail = self.needs_scroll_tail();
-        let turning = matches!(action, Page(1 | -1));
+        let turn = action.page_turn();
+        let previous_pixels = self.reading.as_ref().map(|r| r.pixels);
+        let page_start = match (turn, &self.reading) {
+            (Some((unit, false)), Some(r)) => Some(PageStart {
+                unit,
+                row: r.position,
+                saved_position: r.anchor.saved_position(r.position),
+                pixels: r.pixels,
+            }),
+            _ => None,
+        };
         let reindex = matches!(action, Rule(_));
         let layout = Layout::new(self.size, &before);
         let prev_list = (self.tab, self.list_base);
@@ -556,8 +577,16 @@ impl Desktop {
         if reflow && let Some(r) = &mut self.reading {
             r.pixels = 0.;
         }
-        if new_book || reflow || reindex || (!turning && moved) {
+        let scrolled = previous_pixels != self.reading.as_ref().map(|r| r.pixels);
+        if new_book || reflow || reindex || (turn.is_none() && (moved || scrolled)) {
             self.previous_pages.clear();
+        } else if (moved || scrolled)
+            && let Some(start) = page_start
+        {
+            if self.previous_pages.len() == 512 {
+                self.previous_pages.pop_front();
+            }
+            self.previous_pages.push_back(start);
         }
         if new_book
             || reflow
@@ -586,6 +615,18 @@ impl Desktop {
         let sidebar = prefs.sidebar;
         let text = &r.book.text;
         let mut lines = 0;
+        if let Some((unit, true)) = action.page_turn()
+            && let Some(start) = self.previous_pages.pop_back()
+        {
+            if start.unit == unit {
+                r.position = start.row;
+                r.pixels = start.pixels;
+                r.anchor = Anchor::Text(start.saved_position);
+                self.reveal();
+                return;
+            }
+            self.previous_pages.clear();
+        }
         match action {
             Chapter(n) => {
                 if let Some(i) =
@@ -597,39 +638,35 @@ impl Desktop {
             Page(1) => {
                 let end = visible_end.unwrap_or_else(|| r.page_end(&layout));
                 if end < text.len() {
-                    if self.previous_pages.len() == 512 {
-                        self.previous_pages.pop_front();
-                    }
-                    self.previous_pages.push_back(PageStart {
-                        row: r.position,
-                        saved_position: r.anchor.saved_position(r.position),
-                        pixels: r.pixels,
-                    });
                     r.move_to_row(end);
                 }
             }
-            Page(-1) => {
-                if let Some(start) = self.previous_pages.pop_back() {
-                    r.position = start.row;
-                    r.pixels = start.pixels;
-                    r.anchor = Anchor::Text(start.saved_position);
-                } else {
-                    r.move_to_row(r.lines(&layout).backward(r.position, layout.rows));
-                }
-            }
+            Page(-1) => r.move_to_row(r.lines(&layout).backward(r.position, layout.rows)),
             Page(n) => lines = n.saturating_mul(layout.rows as i32),
-            HalfPage(n) => lines = n.saturating_mul(layout.rows.div_ceil(2) as i32),
             Lines(n) => lines = n,
-            ScrollLine { backwards } => {
+            Scroll { unit, backwards } => {
                 let end = visible_end.unwrap_or_else(|| r.page_end(&layout));
                 if !backwards && end == text.len() {
                     self.scroll = None;
                     return;
                 }
-                let distance = f64::from(prefs.line_height().round());
+                let distance = match unit {
+                    ScrollUnit::Line => prefs.line_height(),
+                    ScrollUnit::HalfPage => self.size.1 * 0.5,
+                    ScrollUnit::Page => self.size.1,
+                };
+                let distance = f64::from(distance.round());
                 r.anchor = Anchor::Text(r.position);
                 r.pixels += if backwards { -distance } else { distance };
                 r.scroll_rows(&layout, prefs, end);
+                // Native wrapping can reach the first unread line before the
+                // estimated pixel distance is exhausted. Keep that line visible.
+                if !backwards
+                    && visible_end == Some(r.position)
+                    && r.pixels >= f64::from(prefs.line_height())
+                {
+                    r.pixels = 0.;
+                }
             }
             Home => r.move_to_row(0),
             End | Jump(1.) => {
@@ -992,11 +1029,16 @@ impl Desktop {
         let previous = self.prefix.take();
         let action = match (key, ctrl) {
             ("p", true) | ("f11", false) => Fullscreen,
-            ("d", true) => HalfPage(1),
-            ("u", true) => HalfPage(-1),
-            ("f", true) => Page(1),
-            ("b", true) => Page(-1),
-            ("j" | "k", false) => ScrollLine {
+            ("d" | "u", true) => Scroll {
+                unit: ScrollUnit::HalfPage,
+                backwards: key == "u",
+            },
+            ("f" | "b", true) => Scroll {
+                unit: ScrollUnit::Page,
+                backwards: key == "b",
+            },
+            ("j" | "k", false) => Scroll {
+                unit: ScrollUnit::Line,
                 backwards: key == "k",
             },
             ("down", false) => Lines(1),

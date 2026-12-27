@@ -22,10 +22,8 @@ struct Scroll {
 }
 
 impl Scroll {
-    fn distance(&self, height: f32, line: f32, row_step: f32) -> f32 {
-        // Page turns must stay reversible when the new top row has a different paragraph gap.
-        let page = ((height / line).floor() * line).max(line).min(height);
-        self.pixels + self.lines * row_step + self.pages * page
+    fn distance(&self, height: f32, row_step: f32) -> f32 {
+        self.pixels + self.lines * row_step + (self.pages * height).round()
     }
 }
 
@@ -330,8 +328,8 @@ impl Viewport {
             Block::new(starts, galley, paragraph_gap)
         };
         let pending = std::mem::take(&mut self.pending);
-        let moving = pending != Scroll::default()
-            && (!self.at_end || pending.distance(height, line, line) < 0.);
+        let moving =
+            pending != Scroll::default() && (!self.at_end || pending.distance(height, line) < 0.);
         if moving {
             self.anchor = Anchor::Text(self.top.start);
         }
@@ -373,7 +371,7 @@ impl Viewport {
                 0.
             };
         let delta = if moving {
-            pending.distance(height, stride, row_step)
+            pending.distance(height, row_step)
         } else {
             0.
         };
@@ -766,28 +764,25 @@ mod tests {
         let mut prefs = Preferences::default();
         prefs.font_size = 13.;
         let mut view = Viewport::new(&text, 4092);
-        let ctx = egui::Context::default();
-        let frame = |view: &mut Viewport, height| {
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-                view.layout(ui, &text, &[], &prefs, 350., height);
+        let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            // The next paragraph stays in the layout on both sides of the block boundary.
+            let frame = |view: &mut Viewport, height| {
+                let page = view.layout(ui, &text, &[], &prefs, 350., height);
+                page.iter().find(|b| b.lines[0].start == 4096).unwrap().y
+            };
+            let origin = frame(&mut view, 300.);
+            let distances = [1., 0.5].map(|pages| {
+                view.scroll_pages(pages);
+                let distance = origin - frame(&mut view, 201.);
+                view.scroll_pages(-pages);
+                assert_eq!(frame(&mut view, 201.), origin);
+                assert_eq!(view.position(), 4092);
+                distance
             });
-        };
-        frame(&mut view, 300.);
-        view.scroll_pages(1.);
-        frame(&mut view, 200.);
-        assert_eq!(view.position(), 4092 + 5 * "句\n".len());
-        view.scroll_pages(-1.);
-        frame(&mut view, 200.);
-        assert_eq!(view.position(), 4092);
-        view.scroll_pages(0.5);
-        frame(&mut view, 200.);
-        assert_eq!(view.position(), 4092 + 2 * "句\n".len());
-        view.scroll_pages(-0.5);
-        frame(&mut view, 200.);
-        assert_eq!(view.position(), 4092);
-        view.scroll(13.);
-        frame(&mut view, 200.);
-        assert!((view.pixels - 13.).abs() < 0.01);
+            assert_eq!(distances, [201., 101.]);
+            view.scroll(13.);
+            assert_eq!(origin - frame(&mut view, 201.), 13.);
+        });
     }
 
     #[test]
@@ -823,9 +818,16 @@ mod tests {
                 view.layout(ui, &text, &[], &Preferences::default(), 350., height);
             });
         };
+        view.scroll_pages(-0.5);
+        frame(&mut view, 201.);
+        assert_eq!(view.position(), 0);
+        assert_eq!(view.pixels, 0.);
         view.jump(text.len());
         frame(&mut view, 500.);
         let old = view.position();
+        view.scroll_pages(1.);
+        frame(&mut view, 500.);
+        assert_eq!(view.position(), old);
         frame(&mut view, 130.);
         assert!(view.at_end());
         assert!(view.position() > old && view.position() < text.len());

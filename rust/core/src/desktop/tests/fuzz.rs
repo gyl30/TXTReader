@@ -348,9 +348,9 @@ fn keyboard_scroll_returns_to_the_same_row_after_reversing() {
         let initial = reader.screen();
         reader.dispatch(ToggleMark);
         let n = rng.usize(1..=30);
-        for backwards in [false, true] {
+        for key in ["j", "k"] {
             for _ in 0..n {
-                reader.dispatch(ScrollLine { backwards });
+                assert!(reader.key(key, false, false));
             }
         }
         let after = reader.screen();

@@ -1192,3 +1192,104 @@ fn keyboard_scroll_counts_pixels_through_chapter_and_paragraph_space() {
         d.key("]", false, false);
     }
 }
+
+#[test]
+fn control_page_motions_use_the_reading_height_and_keep_partial_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("江面.txt");
+    let text = format!(
+        "第1章 江面\n{}",
+        (1..=50).map(|n| format!("灯{n}\n")).collect::<String>()
+    );
+    std::fs::write(&path, &text).unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+    for (height, full, half) in [(501., 501., 251.), (380., 380., 190.), (99., 99., 50.)] {
+        d.dispatch(Resize {
+            width: 800.,
+            height,
+        });
+        d.dispatch(Home);
+        for (forward, back, step) in [("f", "b", full), ("d", "u", half)] {
+            let initial = d.screen();
+            assert!(d.key(forward, true, false));
+            let shifted = d.screen();
+            let offset = d.recent()[0].position;
+            let rows = text[..offset].lines().count();
+            let gap = if rows > 0 {
+                initial.heading_space()
+            } else {
+                0.
+            };
+            let moved = gap
+                + rows as f32 * (initial.line_height() + initial.paragraph_gap())
+                + shifted.scroll_y;
+            assert!(
+                (moved - step).abs() < 0.01,
+                "height={height} Ctrl+{forward}: moved={moved} expected={step}"
+            );
+            assert!(d.key(back, true, false));
+            assert_eq!(d.screen().body, initial.body);
+            assert_eq!(d.screen().scroll_y, initial.scroll_y);
+        }
+    }
+}
+
+#[test]
+fn control_page_motions_do_not_scroll_past_a_measured_wrap() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let path = dir.path().join("折行.txt");
+    let text = format!(
+        "{}风从河面吹来。船尾灯亮。\n{}",
+        "岸边\n".repeat(12),
+        "江上\n".repeat(20)
+    );
+    std::fs::write(&path, text).unwrap();
+    d.dispatch(Open(path));
+    d.dispatch(Resize {
+        width: 900.,
+        height: 601.,
+    });
+    for _ in 0..12 {
+        d.dispatch(Lines(1));
+    }
+    let before = d.screen();
+    let wrap = before.body.find("船尾").unwrap();
+    before.report_visible(wrap);
+    assert!(d.key("f", true, false));
+    let page = d.screen();
+    assert!(page.body.starts_with("船尾"));
+    assert!(
+        page.scroll_y < page.line_height(),
+        "offset={} line={}",
+        page.scroll_y,
+        page.line_height()
+    );
+    assert!(d.key("b", true, false));
+    assert_eq!(d.screen().body, before.body);
+}
+
+#[test]
+fn mixed_page_shortcuts_never_restore_a_stale_scroll_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    // The entire sequence stays within the opening heading and its paragraph gap.
+    d.dispatch(Resize {
+        width: 800.,
+        height: 61.,
+    });
+    let ctrl = |d: &mut Session, key| assert!(d.key(key, true, false));
+    ctrl(&mut d, "f");
+    ctrl(&mut d, "d");
+    assert_eq!(d.screen().scroll_y, 92.);
+    ctrl(&mut d, "u");
+    assert_eq!(d.screen().scroll_y, 61.);
+    ctrl(&mut d, "u");
+    assert_eq!(d.screen().scroll_y, 30.);
+    ctrl(&mut d, "f");
+    assert!(d.key("j", false, false));
+    ctrl(&mut d, "b");
+    assert_eq!(d.screen().scroll_y, 30. + d.screen().line_height().round());
+}

@@ -86,6 +86,13 @@ pub enum Tab {
     Matches,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollUnit {
+    Line,
+    HalfPage,
+    Page,
+}
+
 #[derive(Clone, Debug)]
 pub enum Action {
     Open(PathBuf),
@@ -96,9 +103,8 @@ pub enum Action {
     SidebarWidth(f32),
     Chapter(i32),
     Page(i32),
-    HalfPage(i32),
     Lines(i32),
-    ScrollLine { backwards: bool },
+    Scroll { unit: ScrollUnit, backwards: bool },
     Home,
     End,
     Jump(f32),

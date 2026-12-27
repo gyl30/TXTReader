@@ -53,8 +53,10 @@ fn pixel_steps_and_page_turns_preserve_the_visible_position() {
             stepped.scroll(-(total as f32));
             check(&before, frame(&mut stepped), "reverse");
             for (pages, phase) in [(1., "page"), (0.5, "half-page")] {
+                let mut expected = Viewport::new(&text, start);
+                expected.scroll(total as f32 + (height * pages).round());
                 direct.scroll_pages(pages);
-                frame(&mut direct);
+                check(&frame(&mut expected), frame(&mut direct), phase);
                 direct.scroll_pages(-pages);
                 check(&after, frame(&mut direct), phase);
             }
