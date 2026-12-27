@@ -14,7 +14,11 @@ use std::{ops::Range, rc::Rc, time::Duration};
 use txtreader_core::tracking::TrackedText;
 use txtreader_core::{Action, Desktop, Screen, Tab, commands};
 
-fn main() {
+fn main() -> std::process::ExitCode {
+    #[cfg(all(target_os = "linux", feature = "tray"))]
+    if let Some(status) = txtreader_core::tray::host::run_if_available() {
+        return status;
+    }
     let core = Desktop::new();
     let mut config = WindowConfig::default().size((1120., 780.));
     if let Ok(icon) =
@@ -23,8 +27,9 @@ fn main() {
         config = config.window_icon(icon);
     }
     Application::new()
-        .window(move |_| reader(core), Some(config))
+        .window(move |id| reader(core, id), Some(config))
         .run();
+    std::process::ExitCode::SUCCESS
 }
 
 #[derive(Clone, Copy)]
@@ -562,7 +567,7 @@ fn reading_text(
     .on_event_cont(EventListener::PointerLeave, move |_| anchor.set(None))
 }
 
-fn reader(core: Desktop) -> impl IntoView {
+fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
     let s = RwSignal::new(core.screen());
     let input = RwSignal::new(String::new());
     let search = text_input(input);
@@ -606,6 +611,20 @@ fn reader(core: Desktop) -> impl IntoView {
         list: RwSignal::new(None),
         edit: search.id(),
     };
+    #[cfg(all(target_os = "linux", feature = "tray"))]
+    if let Ok(id) = u32::try_from(u64::from(_id)) {
+        floem::reactive::create_effect(
+            move |reporter: Option<txtreader_core::tray::host::Reporter>| {
+                let mut reporter = reporter.unwrap_or_default();
+                s.with(|screen| {
+                    model
+                        .core
+                        .with_untracked(|d| reporter.update(id, d, screen))
+                });
+                reporter
+            },
+        );
+    }
     // Floem 0.2 exposes no programmatic TextInput selection. Preserve the
     // original value for Enter and replace it on the first edit after '/'.
     let selected = model.selected_input;

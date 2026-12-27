@@ -117,3 +117,6 @@ impl Indicator {
         let _ = self.updates.send(theme);
     }
 }
+
+#[cfg(feature = "x11")]
+pub mod host;

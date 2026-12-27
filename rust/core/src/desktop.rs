@@ -878,6 +878,11 @@ impl Desktop {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
+    pub(crate) fn current_path(&self) -> Option<&std::path::Path> {
+        self.reading.as_ref().map(|_| self.history.current().path())
+    }
+
     pub fn preferences(&self) -> &crate::history::Preferences {
         &self.history.preferences
     }

@@ -665,6 +665,16 @@ impl AppMain for App {
                 self.refresh(cx);
             }
             Event::Draw(e) => {
+                #[cfg(all(target_os = "linux", feature = "tray"))]
+                if let (Some(reader), Some(screen)) = (&self.reader, &self.snapshot) {
+                    use makepad_platform::os::linux::x11::xlib_app::get_xlib_app_global;
+                    if let Some(id) = get_xlib_app_global().window_map.keys().next()
+                        && let Ok(xid) = u32::try_from(*id)
+                    {
+                        cx.global::<txtreader_core::tray::host::Reporter>()
+                            .update(xid, reader, screen);
+                    }
+                }
                 let mut draw = CxDraw::new(cx, e);
                 let cx = &mut Cx2d::new(&mut draw);
                 while let Some(step) = self.ui.draw(cx, &mut Scope::empty()).step() {
@@ -748,6 +758,11 @@ impl AppMain for App {
         self.ui.handle_event(cx, event, &mut Scope::empty());
     }
 }
-fn main() {
+fn main() -> std::process::ExitCode {
+    #[cfg(all(target_os = "linux", feature = "tray"))]
+    if let Some(status) = txtreader_core::tray::host::run_if_available() {
+        return status;
+    }
     app_main();
+    std::process::ExitCode::SUCCESS
 }

@@ -9,3 +9,6 @@ publish.workspace = true
 txtreader-core = { workspace = true, features = ["x11"] }
 floem = { version = "0.2", default-features = false, features = ["vger"] }
 rfd.workspace = true
+
+[features]
+tray = ["txtreader-core/tray"]

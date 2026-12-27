@@ -10,3 +10,6 @@ txtreader-core = { workspace = true, features = ["x11"] }
 rfd.workspace = true
 fontdb = "0.23"
 makepad-widgets = "1"
+
+[features]
+tray = ["txtreader-core/tray"]
