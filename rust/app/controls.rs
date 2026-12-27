@@ -1,5 +1,6 @@
-use super::{App, Notice, Tab};
+use super::{App, JumpKey, Notice, Tab};
 use crate::reader::Search;
+use txtreader_core::commands::JumpSequence;
 
 use eframe::egui::{self, Key, Modifiers, ViewportCommand};
 
@@ -45,7 +46,47 @@ impl App {
         self.reveal = true;
     }
 
+    fn consume_jump(&mut self, event: &egui::Event) -> bool {
+        let egui::Event::Key {
+            key,
+            modifiers,
+            pressed: true,
+            ..
+        } = event
+        else {
+            return false;
+        };
+        let Some(reader) = &mut self.reader else {
+            return false;
+        };
+        let jump = match (key, modifiers.is_none()) {
+            (Key::G, true) => Some(JumpKey::BookStart),
+            (Key::OpenBracket, true) => Some(JumpKey::PreviousChapter),
+            (Key::CloseBracket, true) => Some(JumpKey::NextChapter),
+            _ => None,
+        };
+        match JumpSequence::press(&mut self.prefix, jump) {
+            JumpSequence::Pass => return false,
+            JumpSequence::Consumed => {}
+            JumpSequence::Complete(jump) => {
+                match jump {
+                    JumpKey::BookStart => reader.view.jump(0),
+                    JumpKey::PreviousChapter => reader.change_chapter(-1),
+                    JumpKey::NextChapter => reader.change_chapter(1),
+                }
+                self.reveal = true;
+            }
+        }
+        true
+    }
+
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
+        let modal = self.confirm_clear || self.rule_edit.is_some() || self.settings;
+        if modal || ctx.text_edit_focused() {
+            self.prefix = None;
+        } else {
+            ctx.input_mut(|i| i.events.retain(|event| !self.consume_jump(event)));
+        }
         let pressed = |key| ctx.input(|i| i.key_pressed(key));
         if pressed(Key::Escape) {
             if self.confirm_clear {
@@ -70,11 +111,11 @@ impl App {
             }
             return;
         }
-        if self.confirm_clear || self.rule_edit.is_some() || self.settings {
-            self.prefix = None;
+        if modal {
             return;
         }
-        let command = |key| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key));
+        let command =
+            |key| ctx.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::COMMAND, key));
         if command(Key::O) {
             self.choose(ctx);
             return;
@@ -106,7 +147,6 @@ impl App {
             return;
         }
         if ctx.text_edit_focused() {
-            self.prefix = None;
             return;
         }
         for (key, dir) in [(Key::D, 0.5), (Key::U, -0.5), (Key::F, 1.), (Key::B, -1.)] {
@@ -115,11 +155,18 @@ impl App {
                 return;
             }
         }
-        let (mods, now) = ctx.input(|i| (i.modifiers, i.time));
+        let mods = ctx.input(|i| i.modifiers);
         if mods.command || mods.alt {
             return;
         }
-        if pressed(Key::Slash) {
+        if mods.shift {
+            if pressed(Key::G) {
+                reader.view.jump(reader.book.text.len());
+            } else if pressed(Key::N) {
+                reader.next_match(true);
+                self.reveal = true;
+            }
+        } else if pressed(Key::Slash) {
             self.focus_search = true;
             ctx.input_mut(|i| {
                 i.events
@@ -140,34 +187,16 @@ impl App {
             reader.view.scroll_pages(-1.);
         } else if pressed(Key::Home) {
             reader.view.jump(0);
-        } else if pressed(Key::End) || (mods.shift && pressed(Key::G)) {
+        } else if pressed(Key::End) {
             reader.view.jump(reader.book.text.len());
         } else if pressed(Key::N) {
-            reader.next_match(mods.shift);
+            reader.next_match(false);
             self.reveal = true;
         } else if pressed(Key::Quote) {
             self.show_bookmarks();
         } else if pressed(Key::M) {
             let line = reader.view.top_line();
             self.toggle_mark(line);
-        } else if let Some(key) = [Key::G, Key::OpenBracket, Key::CloseBracket]
-            .into_iter()
-            .find(|&k| pressed(k))
-        {
-            if self
-                .prefix
-                .take()
-                .is_some_and(|(k, t)| k == key && now - t < 1.)
-            {
-                match key {
-                    Key::G => reader.view.jump(0),
-                    Key::OpenBracket => reader.change_chapter(-1),
-                    _ => reader.change_chapter(1),
-                }
-                self.reveal = true;
-            } else {
-                self.prefix = Some((key, now));
-            }
         }
     }
 }

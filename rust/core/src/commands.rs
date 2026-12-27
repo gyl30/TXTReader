@@ -138,6 +138,33 @@ pub const SPEED: [Command; 2] = [
     Command::new(Scrolling, "加速", "", Action::Speed(1)),
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum JumpKey {
+    BookStart,
+    PreviousChapter,
+    NextChapter,
+}
+
+pub enum JumpSequence {
+    Pass,
+    Consumed,
+    Complete(JumpKey),
+}
+
+impl JumpSequence {
+    pub fn press(prefix: &mut Option<JumpKey>, key: Option<JumpKey>) -> Self {
+        match (prefix.take(), key) {
+            (None, None) => Self::Pass,
+            (None, Some(key)) => {
+                *prefix = Some(key);
+                Self::Consumed
+            }
+            (Some(first), Some(last)) if first == last => Self::Complete(first),
+            (Some(_), _) => Self::Consumed,
+        }
+    }
+}
+
 pub fn chapter_target(current: usize, delta: isize, count: usize) -> Option<usize> {
     current
         .checked_add_signed(delta)

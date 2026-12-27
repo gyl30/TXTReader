@@ -1,6 +1,6 @@
 use crate::{
     Action, Screen, ScrollUnit, Tab, background, book,
-    commands::Notice,
+    commands::{JumpKey, JumpSequence, Notice},
     history::{self, History, Preferences, Store},
     jobs::{Document, Latest, OpenFailure, OpenRequest, OpenResult, Searches},
     layout::{Anchor, Layout, Lines, block_starts, paragraph_ranges, paragraph_start},
@@ -236,7 +236,7 @@ pub struct Desktop {
     notice: String,
     feedback: Option<Notice>,
     started: Instant,
-    prefix: Option<(char, Instant)>,
+    prefix: Option<JumpKey>,
     dirty: bool,
     last_save: Instant,
 }
@@ -1109,7 +1109,29 @@ impl Desktop {
             self.clear_pending = false;
             return true;
         }
-        let previous = self.prefix.take();
+        if self.reading.is_some() {
+            let jump = match (key, ctrl || shift) {
+                ("g", false) => Some(JumpKey::BookStart),
+                ("[", false) => Some(JumpKey::PreviousChapter),
+                ("]", false) => Some(JumpKey::NextChapter),
+                _ => None,
+            };
+            match JumpSequence::press(&mut self.prefix, jump) {
+                JumpSequence::Pass => {}
+                JumpSequence::Consumed => return true,
+                JumpSequence::Complete(jump) => {
+                    self.dispatch(match jump {
+                        JumpKey::BookStart => Home,
+                        JumpKey::PreviousChapter => Chapter(-1),
+                        JumpKey::NextChapter => Chapter(1),
+                    });
+                    return true;
+                }
+            }
+        }
+        if shift && (ctrl || !matches!(key, "n" | "g")) {
+            return false;
+        }
         let action = match (key, ctrl) {
             ("p", true) | ("f11", false) => Fullscreen,
             ("d" | "u", true) => Scroll {
@@ -1131,18 +1153,6 @@ impl Desktop {
             ("home", false) => Home,
             ("end", false) => End,
             ("g", false) if shift => End,
-            ("g" | "[" | "]", false) => {
-                let ch = key.as_bytes()[0] as char;
-                if !previous.is_some_and(|(c, t)| c == ch && t.elapsed().as_secs() < 1) {
-                    self.prefix = Some((ch, Instant::now()));
-                    return true;
-                }
-                match ch {
-                    'g' => Home,
-                    '[' => Chapter(-1),
-                    _ => Chapter(1),
-                }
-            }
             ("m", false) => ToggleMark,
             ("'", false) => Tab(crate::Tab::Marks),
             ("n", false) => NextMatch(shift),

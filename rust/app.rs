@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::{self, CentralPanel, Key, Ui, ViewportCommand};
+use eframe::egui::{self, CentralPanel, Ui, ViewportCommand};
 use encoding_rs::Encoding;
 
 use crate::{
@@ -30,7 +30,7 @@ enum Tab {
 #[cfg(test)]
 use crate::book::Book;
 use txtreader_core::{
-    commands::Notice,
+    commands::{JumpKey, Notice},
     jobs::{Latest, OpenFailure, OpenRequest, OpenResult, Searches},
 };
 
@@ -54,7 +54,7 @@ pub struct App {
     rule_edit: Option<String>,
     settings: bool,
     fullscreen: bool,
-    prefix: Option<(Key, f64)>,
+    prefix: Option<JumpKey>,
     notice: Option<String>,
     feedback: Option<Notice>,
     store: Option<Store>,

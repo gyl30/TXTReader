@@ -1586,3 +1586,23 @@ fn wide_column_scrolls_forty_cjk_characters_per_line() {
         d.dispatch(Lines(-1));
     }
 }
+
+#[test]
+fn unfinished_jump_does_not_trigger_another_shortcut() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    for key in ["]", "m", "g", "j", "[", "]"] {
+        assert!(d.key(key, false, false));
+    }
+    assert!(d.screen().bookmarks.is_empty());
+    assert_eq!(d.screen().progress, 0.);
+    assert!(!d.key("m", false, true));
+    assert!(!d.key("j", false, true));
+    assert!(d.screen().bookmarks.is_empty());
+    assert_eq!(d.screen().progress, 0.);
+    assert!(d.key("]", false, false));
+    assert_eq!(d.screen().progress, 0.);
+    assert!(d.key("]", false, false));
+    assert!(d.screen().body.starts_with("第2章"));
+}

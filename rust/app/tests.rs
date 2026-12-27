@@ -1,5 +1,5 @@
 use super::*;
-use egui::{Event, RawInput, Rect};
+use egui::{Event, Key, RawInput, Rect};
 
 fn press(app: &mut App, ctx: &egui::Context, key: Key, text: &str) {
     let event = |pressed| Event::Key {
@@ -398,4 +398,22 @@ fn window_commands_are_active_while_typing_a_search() {
     key_down(&mut app, &ctx, Key::P, egui::Modifiers::COMMAND);
     assert!(app.fullscreen && !app.search_open);
     assert_eq!(app.input, "m");
+}
+
+#[test]
+fn unfinished_jump_does_not_trigger_another_shortcut() {
+    let ctx = egui::Context::default();
+    let mut app = reading("第1章 河岸\n".to_owned() + &"小船。\n".repeat(40) + "第2章 风声\n");
+    press(&mut app, &ctx, Key::End, "");
+    let last = app.reader.as_ref().unwrap().view.position();
+    assert!(last > 0);
+    press(&mut app, &ctx, Key::G, "g");
+    press(&mut app, &ctx, Key::M, "m");
+    assert!(app.history.current().bookmarks.is_empty());
+    press(&mut app, &ctx, Key::G, "g");
+    assert_eq!(app.reader.as_ref().unwrap().view.position(), last);
+    press(&mut app, &ctx, Key::G, "g");
+    assert_eq!(app.reader.as_ref().unwrap().view.position(), 0);
+    key_down(&mut app, &ctx, Key::M, egui::Modifiers::SHIFT);
+    assert!(app.history.current().bookmarks.is_empty());
 }
