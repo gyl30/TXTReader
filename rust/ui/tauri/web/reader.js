@@ -72,9 +72,11 @@ function render(screen) {
     if (screen.sidebar_width !== old?.sidebar_width) $("main").style.setProperty("--sidebar-width", screen.sidebar_width + "px");
     $('[data-op="Dynamic"]').setAttribute("aria-pressed", screen.dynamic);
     $('[data-op="Sidebar"]').setAttribute("aria-pressed", screen.sidebar);
-    if (screen.scroll_y !== old?.scroll_y) article.style.setProperty("--scroll-y", screen.scroll_y + "px");
+    if (screen.scroll_y !== old?.scroll_y) {
+        article.style.setProperty("--scroll-y", screen.scroll_y + "px");
+        article.classList.toggle("scrolling", screen.scroll_y > 0);
+    }
     if (screen.scrolling !== old?.scrolling) {
-        article.classList.toggle("scrolling", screen.scrolling);
         $("#auto").textContent = screen.scrolling ? "暂停" : "滚动";
         for (const button of document.querySelectorAll('[data-op="Speed"]')) button.hidden = !screen.scrolling;
     }

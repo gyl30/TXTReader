@@ -30,8 +30,15 @@ pub struct Preferences {
     pub sidebar_width: f32,
 }
 
+// Persist pixels per second for existing profiles. Qt changes the interval per pixel.
+const MIN_INTERVAL_MS: i32 = 3;
+const DEFAULT_SPEED: f32 = 1000. / 60.;
 const DEFAULT_FONT_SIZE: f32 = 38. * 96. / 72.;
 pub const FONT_LINE_RATIO: f32 = 1.46;
+
+pub fn paragraph_gap(font_size: f32) -> f32 {
+    font_size * 0.75
+}
 
 impl Default for Preferences {
     fn default() -> Self {
@@ -45,7 +52,7 @@ impl Default for Preferences {
             legacy_background: None,
             backgrounds: BTreeMap::new(),
             dynamic: false,
-            speed: 32.0,
+            speed: DEFAULT_SPEED,
             sidebar: true,
             sidebar_width: 250.0,
         }
@@ -70,6 +77,18 @@ fn read_theme<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Theme
 }
 
 impl Preferences {
+    pub fn scroll_interval_ms(&self) -> i32 {
+        (1000. / self.speed).round() as i32
+    }
+
+    pub fn adjust_speed(&mut self, steps: i32) {
+        let interval = self
+            .scroll_interval_ms()
+            .saturating_sub(steps)
+            .max(MIN_INTERVAL_MS);
+        self.speed = 1000. / interval as f32;
+    }
+
     pub fn line_height(&self) -> f32 {
         self.font_size * FONT_LINE_RATIO * self.line_spacing
     }
@@ -262,7 +281,13 @@ impl History {
         if let Some(index) = prefs.legacy_background.take() {
             prefs.set_background(index);
         }
-        prefs.speed = prefs.speed.clamp(1.0, 300.0);
+        prefs.speed = if prefs.speed > 0. {
+            prefs
+                .speed
+                .clamp(1000. / i32::MAX as f32, 1000. / MIN_INTERVAL_MS as f32)
+        } else {
+            DEFAULT_SPEED
+        };
         prefs.sidebar_width = prefs.sidebar_width.clamp(120.0, 600.0);
         history.archive_detached();
         history.limit_recent();
@@ -382,8 +407,23 @@ impl History {
         if reading && self.current_is_listed() {
             self.detached = Some(self.recent.remove(0));
         }
+        // Recent entries are newest first, but the archive is searched from the end.
+        // A newer copy may also have deliberately cleared its last bookmark.
+        let mut seen = std::collections::HashSet::new();
+        for record in self.detached.iter_mut().chain(&mut self.recent) {
+            if !seen.insert(&record.digest) {
+                record.position = 0;
+                record.bookmarks.clear();
+            }
+        }
+        for record in &mut self.archive {
+            if seen.contains(&record.digest) {
+                record.position = 0;
+                record.bookmarks.clear();
+            }
+        }
         self.archive
-            .extend(self.recent.drain(..).filter(Record::has_state));
+            .extend(self.recent.drain(..).rev().filter(Record::has_state));
     }
 
     fn limit_recent(&mut self) {
@@ -396,6 +436,19 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn persisted_scroll_speed_keeps_legacy_values_and_qt_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.json");
+        for speed in [1., 32., 300., 1000. / 3.] {
+            let mut history = History::default();
+            history.preferences.speed = speed;
+            history.write_to(&path).unwrap();
+            let restored = History::read_from(&path).unwrap();
+            assert_eq!(restored.preferences.speed, speed);
+        }
+    }
 
     #[test]
     fn bookmark_lookup_handles_blank_lines_and_reflowed_anchors() {
@@ -439,6 +492,33 @@ mod tests {
         assert_eq!(history.recent[1].path, original);
         history.open(dir.path().join("另一册.txt"), "第一卷 开篇", String::new());
         assert_eq!(history.recent[0].position, 0);
+    }
+
+    #[test]
+    fn clearing_recent_keeps_the_latest_state_across_existing_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("原书.txt");
+        let copy = dir.path().join("副本.txt");
+        let text = "甲乙丙丁";
+        fs::write(&original, text).unwrap();
+        fs::write(&copy, text).unwrap();
+        for position in [6, 0] {
+            let mut history = History::default();
+            history.open(original.clone(), text, String::new());
+            history.current_mut().position = 3;
+            history.current_mut().bookmarks.push(3);
+            history.open(copy.clone(), text, String::new());
+            history.current_mut().position = position;
+            history.current_mut().bookmarks.clear();
+            history.clear_recent(false);
+            let path = dir.path().join("history.json");
+            history.write_to(&path).unwrap();
+            let mut history = History::read_from(&path).unwrap();
+            assert!(history.recent.is_empty());
+            history.open(original.clone(), text, String::new());
+            assert_eq!(history.current().position, position);
+            assert!(history.current().bookmarks.is_empty());
+        }
     }
 
     #[test]

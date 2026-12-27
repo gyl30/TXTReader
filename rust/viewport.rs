@@ -132,9 +132,6 @@ impl Viewport {
         self.scrollbar(ui, track, text.len());
         let margin = (style.font_size * 0.75).min(body.width() * 0.1);
         let width = style.width.min((body.width() - 2. * margin).max(1.));
-        if self.position() == 0 && matches!(self.anchor, Anchor::Text(0)) {
-            body.min.y += (style.font_size * 1.4).min(body.height() * 0.2);
-        }
         let page = Page {
             origin: pos2(body.center().x - width / 2., body.top()),
             body,
@@ -267,7 +264,7 @@ impl Viewport {
             FontId::new(style.font_size, egui::FontFamily::Name("Reading".into()))
         };
         let line = style.line_height();
-        let paragraph_gap = (style.font_size * 0.75).round();
+        let paragraph_gap = crate::history::paragraph_gap(style.font_size).round();
         let format = egui::TextFormat {
             font_id,
             line_height: Some(line),
@@ -280,6 +277,7 @@ impl Viewport {
             let mut job = LayoutJob::default();
             job.wrap.max_width = width;
             let mut starts = Vec::new();
+            let mut gap = 0.;
             for range in paragraph_ranges(text, block.clone()) {
                 let first = starts.is_empty();
                 if !first {
@@ -301,6 +299,9 @@ impl Viewport {
                 starts.push(range.start);
                 let mut paragraph = format.clone();
                 if heading {
+                    if index == 0 && first {
+                        gap = (style.font_size * 1.4).min(height * 0.2);
+                    }
                     paragraph.color =
                         crate::appearance::rgb(txtreader_core::background::heading_ink(style));
                 }
@@ -308,7 +309,6 @@ impl Viewport {
             }
             let mut galley = ui.painter().layout_job(job);
             let rows = Arc::make_mut(&mut galley);
-            let mut gap = 0.;
             for row in &mut rows.rows {
                 row.pos.y += gap;
                 if row.ends_with_newline {
@@ -350,20 +350,16 @@ impl Viewport {
             .min(current.lines.len() - 1);
         let placed = &current.galley.rows[row];
         let stride = placed.height();
+        let extent = current.row_top(row + 1) - current.row_top(row);
         let mut previous = (pending.lines < 0. && row == 0 && index > 0).then(|| layout(index - 1));
         let row_step = if let Some(prev) = &previous {
-            prev.galley.size().y - prev.galley.rows.last().unwrap().min_y()
+            prev.galley.size().y - prev.row_top(prev.lines.len() - 1)
         } else if pending.lines < 0. && row > 0 {
-            placed.min_y() - current.galley.rows[row - 1].min_y()
+            current.row_top(row) - current.row_top(row - 1)
         } else {
-            current
-                .galley
-                .rows
-                .get(row + 1)
-                .map_or(current.galley.size().y, |next| next.min_y())
-                - placed.min_y()
+            extent
         };
-        let pixels = if self.anchor == Anchor::Text(self.top.start) && self.pixels < stride {
+        let pixels = if self.anchor == Anchor::Text(self.top.start) && self.pixels < extent {
             self.pixels
         } else {
             0.
@@ -373,9 +369,9 @@ impl Viewport {
         } else {
             0.
         };
-        current.y = -current.galley.rows[row].min_y() - pixels - delta;
+        current.y = -current.row_top(row) - pixels - delta;
         if matches!(self.anchor, Anchor::Match(_)) {
-            current.y += ((height - stride) * 0.5).max(0.);
+            current.y = ((height - stride) * 0.5).max(0.) - placed.min_y();
         }
         if index == 0 {
             current.y = current.y.min(0.);
@@ -408,7 +404,7 @@ impl Viewport {
         if moving {
             self.anchor = Anchor::Text(self.top.start);
         }
-        self.pixels = -(block.y + block.galley.rows[row].min_y());
+        self.pixels = -(block.y + block.row_top(row));
         page
     }
 }
@@ -495,6 +491,18 @@ struct Block {
 impl Block {
     fn bottom(&self) -> f32 {
         self.y + self.galley.size().y
+    }
+
+    // The first row includes the opening margin, the last the gap to the next block.
+    fn row_top(&self, row: usize) -> f32 {
+        if row == 0 {
+            0.
+        } else {
+            self.galley
+                .rows
+                .get(row)
+                .map_or(self.galley.size().y, |r| r.min_y())
+        }
     }
 
     fn row_at(&self, y: f32) -> usize {
@@ -639,6 +647,45 @@ mod tests {
             view.scroll_lines(1.);
             frame(&mut view);
             assert_eq!(view.top_line(), first);
+        });
+    }
+
+    #[test]
+    fn opening_space_scrolls_away_with_the_heading() {
+        let text = "第1章 夜航\n".to_owned() + &"句\n".repeat(40);
+        let chapters = crate::book::chapters(&text, "").unwrap();
+        let prefs = Preferences::default();
+        let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            let mut view = Viewport::new(&text, 0);
+            let frame = |view: &mut Viewport| {
+                let page = view.layout(ui, &text, &chapters, &prefs, 550., 500.);
+                let first = &page[0];
+                first.y + first.galley.rows[0].min_y()
+            };
+            let initial = frame(&mut view);
+            assert!(initial > prefs.font_size);
+            for step in 1..=18 {
+                view.scroll(10.);
+                assert!((frame(&mut view) - (initial - 10. * step as f32)).abs() < 0.1);
+            }
+            view.jump(0);
+            assert_eq!(frame(&mut view), initial);
+        });
+    }
+
+    #[test]
+    fn pixel_scroll_crosses_the_paragraph_gap_at_a_block_boundary() {
+        let text = "句\n".repeat(2100);
+        let mut view = Viewport::new(&text, 4092);
+        let prefs = Preferences::default();
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for _ in 0..16 {
+                view.scroll(10.);
+                view.layout(ui, &text, &[], &prefs, 350., 280.);
+            }
+            assert_eq!(view.position(), 4096);
+            assert!((view.pixels - 11.).abs() < 1.);
         });
     }
 

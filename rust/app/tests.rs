@@ -25,18 +25,9 @@ fn press(app: &mut App, ctx: &egui::Context, key: Key, text: &str) {
     let _ = ctx.run_ui(raw, |ui| app.frame(ui));
 }
 
-#[test]
-fn search_input_does_not_bookmark_and_return_selects_only_first_match() {
+fn reading(text: String) -> App {
     let mut app = App::default();
-    let ctx = egui::Context::default();
-    let text = format!(
-        "第一章\n{}m\n第二章\nm\n{}",
-        "正文\n".repeat(80),
-        "尾声。\n".repeat(80)
-    );
     let chapters = crate::book::chapters(&text, "").unwrap();
-    let first = text.find('m').unwrap();
-    let second = text.rfind('m').unwrap();
     app.history.open("读本.txt".into(), &text, String::new());
     app.reader = Some(Reader::new(
         Book {
@@ -46,6 +37,52 @@ fn search_input_does_not_bookmark_and_return_selects_only_first_match() {
         },
         0,
     ));
+    app
+}
+
+#[test]
+fn clearing_search_preserves_bookmarks_and_empty_submit_hides_find_bar() {
+    let mut app = reading("正文 m".into());
+    let ctx = egui::Context::default();
+    press(&mut app, &ctx, Key::Slash, "/");
+    press(&mut app, &ctx, Key::M, "m");
+    press(&mut app, &ctx, Key::Enter, "");
+    press(&mut app, &ctx, Key::Quote, "'");
+    assert_eq!(app.tab, Tab::Marks);
+    press(&mut app, &ctx, Key::Slash, "/");
+    press(&mut app, &ctx, Key::Backspace, "");
+    assert!(app.reader.as_ref().unwrap().search.hits.is_empty());
+    assert_eq!(app.tab, Tab::Marks);
+    assert!(app.search_open);
+    press(&mut app, &ctx, Key::Enter, "");
+    assert!(!app.search_open);
+}
+
+#[test]
+fn submitting_in_fullscreen_hides_find_bar_and_keeps_navigation() {
+    let mut app = reading("m m".into());
+    let ctx = egui::Context::default();
+    press(&mut app, &ctx, Key::F11, "");
+    press(&mut app, &ctx, Key::Slash, "/");
+    press(&mut app, &ctx, Key::M, "m");
+    press(&mut app, &ctx, Key::Enter, "");
+    assert!(app.fullscreen);
+    assert!(!app.search_open);
+    press(&mut app, &ctx, Key::N, "n");
+    assert_eq!(app.reader.as_ref().unwrap().search.active(), Some(2));
+}
+
+#[test]
+fn search_input_does_not_bookmark_and_return_selects_only_first_match() {
+    let ctx = egui::Context::default();
+    let text = format!(
+        "第一章\n{}m\n第二章\nm\n{}",
+        "正文\n".repeat(80),
+        "尾声。\n".repeat(80)
+    );
+    let first = text.find('m').unwrap();
+    let second = text.rfind('m').unwrap();
+    let mut app = reading(text);
     press(&mut app, &ctx, Key::Slash, "/");
     assert!(app.search_open);
     press(&mut app, &ctx, Key::M, "m");

@@ -136,12 +136,37 @@ fn paging_visits_every_byte_once_and_stops_at_end() {
     d.dispatch(Home);
     d.dispatch(Auto);
     d.scroll = Some(Instant::now() - std::time::Duration::from_secs(1));
-    d.dispatch(Speed(20));
+    d.dispatch(Speed(57));
     d.dispatch(Tick);
     assert!(d.screen().progress > 0.);
     d.dispatch(Jump(1.));
     assert!(text.ends_with(&d.screen().body));
     assert_eq!(d.screen().progress, 1.);
+}
+
+#[test]
+fn search_preserves_hidden_sidebar_and_clear_only_leaves_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    d.dispatch(Tab(crate::Tab::Chapters));
+    d.dispatch(ToggleSidebar);
+    d.dispatch(Search("溪流".into()));
+    assert_eq!(d.screen().search_label, "1 / 6");
+    assert!(!d.screen().sidebar);
+    d.dispatch(NextMatch(true));
+    assert_eq!(d.screen().search_label, "6 / 6");
+    assert!(!d.screen().sidebar);
+    d.dispatch(Search(String::new()));
+    assert!(!d.screen().sidebar);
+    assert_eq!(d.tab(), crate::Tab::Chapters);
+    for tab in [crate::Tab::Marks, crate::Tab::Recent] {
+        d.dispatch(Search("溪流".into()));
+        d.dispatch(Tab(tab));
+        d.dispatch(Search(String::new()));
+        assert!(!d.screen().has_matches);
+        assert_eq!(d.tab(), tab);
+    }
 }
 
 #[test]
@@ -667,6 +692,25 @@ fn new_books_inherit_only_valid_rules_and_saved_rules_take_precedence() {
     d.dispatch(Rule(String::new()));
     d.dispatch(Open(first));
     assert_eq!(d.screen().rule, "溪流 [0-9]");
+    drop(d);
+    let mut d = session(dir.path());
+    let third = dir.path().join("third.txt");
+    std::fs::write(&third, "溪流 1\n正文\n溪流 2").unwrap();
+    d.dispatch(Open(third));
+    assert_eq!(d.screen().rule, "溪流 [0-9]");
+    assert_eq!(d.screen().items.len(), 2);
+}
+
+#[test]
+fn opening_with_an_invalid_stored_rule_repairs_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.history.default_rule = "第(".into();
+    d.dispatch(Open(novel(dir.path())));
+    assert_eq!(d.screen().items.len(), 6);
+    assert!(d.screen().rule.is_empty());
+    drop(d);
+    assert!(session(dir.path()).history.default_rule.is_empty());
 }
 
 #[test]
@@ -746,6 +790,52 @@ fn reflowed_bookmarks_delete_the_selected_anchor_not_its_neighbour() {
 }
 
 #[test]
+fn scrolling_uses_the_qt_interval_and_remembers_adjustments() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    d.dispatch(Auto);
+    let interval = |d: &Desktop| (1000. / d.preferences().speed).round() as i32;
+    assert_eq!(interval(&d), 60);
+    d.dispatch(Speed(1));
+    assert_eq!(interval(&d), 59);
+    d.dispatch(Speed(-1));
+    d.dispatch(Speed(-1));
+    assert_eq!(interval(&d), 61);
+    d.dispatch(Auto);
+    drop(d);
+    let mut d = session(dir.path());
+    assert_eq!(interval(&d), 61);
+    d.dispatch(Open(novel(dir.path())));
+    d.dispatch(Auto);
+    d.dispatch(Speed(i32::MAX));
+    assert_eq!(interval(&d), 3);
+}
+
+#[test]
+fn scrolling_waits_for_the_heading_and_paragraph_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    d.dispatch(Auto);
+    let start = d.screen();
+    let step = start.line_height() + start.paragraph_gap();
+    let first_step = start.heading_space() + step;
+    for (offset, expected) in [
+        (step, 0),
+        (first_step + 1., 1),
+        (step - 1., 1),
+        (step + 1., 2),
+    ] {
+        d.pixels = offset;
+        d.scroll = Some(Instant::now());
+        d.dispatch(Tick);
+        let top = d.reading.as_ref().unwrap().position;
+        assert_eq!(start.body[..top].lines().count(), expected);
+    }
+}
+
+#[test]
 fn scrolling_moves_within_a_row_without_invalidating_text_or_losing_the_tail() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());
@@ -758,9 +848,17 @@ fn scrolling_moves_within_a_row_without_invalidating_text_or_losing_the_tail() {
     d.scroll = Some(Instant::now() - std::time::Duration::from_millis(100));
     d.dispatch(Tick);
     let moving = d.screen();
-    assert!(moving.scroll_y >= 3.);
+    assert!(moving.scroll_y > 0.);
     assert_eq!(growing.body_revision, moving.body_revision);
     d.dispatch(Auto);
+    let paused = d.screen();
+    assert!(!paused.scrolling);
+    assert_eq!(paused.scroll_y, moving.scroll_y);
+    assert_eq!(paused.body, moving.body);
+    d.dispatch(Auto);
+    assert_eq!(d.screen().scroll_y, paused.scroll_y);
+    d.dispatch(Auto);
+    d.dispatch(Home);
     assert_eq!(d.screen().scroll_y, 0.);
     assert_eq!(original.body, d.screen().body);
 }

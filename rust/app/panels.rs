@@ -162,19 +162,22 @@ impl App {
             });
             let reader = self.reader.as_mut().unwrap();
             if reader.scrolling {
-                let speed = &mut self.history.preferences.speed;
-                for (name, delta) in [("加速", 5.), ("减速", -5.)] {
+                let prefs = &mut self.history.preferences;
+                for (name, delta) in [("减速", -1), ("加速", 1)] {
                     if ui
                         .button(name)
-                        .on_hover_text(format!("{speed:.0} px/s"))
+                        .on_hover_text(format!("每 {} 毫秒滚动 1 像素", prefs.scroll_interval_ms()))
                         .clicked()
                     {
-                        *speed = (*speed + delta).clamp(1., 300.);
+                        prefs.adjust_speed(delta);
                     }
                 }
             }
             if ui
-                .selectable_label(reader.scrolling, "滚动")
+                .selectable_label(
+                    reader.scrolling,
+                    if reader.scrolling { "暂停" } else { "滚动" },
+                )
                 .on_hover_text("自动滚动  F5")
                 .clicked()
             {
@@ -208,9 +211,12 @@ impl App {
                 .set_char_range(Some(egui::text::CCursorRange::select_all(&field.galley)));
             field.state.store(ui.ctx(), response.id);
         }
-        let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        if ui.button("查找").clicked() || submitted || (response.changed() && self.input.is_empty())
-        {
+        let submitted = ui.button("查找").clicked()
+            || (response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+        if submitted {
+            self.search_open = !self.fullscreen && !self.input.is_empty();
+        }
+        if submitted || (response.changed() && self.input.is_empty()) {
             self.search();
         }
         let reader = self.reader.as_mut().unwrap();

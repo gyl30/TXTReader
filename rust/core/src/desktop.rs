@@ -1,6 +1,6 @@
 use crate::{
     Action, Screen, Tab, background, book,
-    history::{History, Store},
+    history::{self, History, Preferences, Store},
     jobs::{Document, Latest, OpenRequest, OpenResult, Searches},
     layout::{Anchor, Layout, Lines, block_starts, paragraph_ranges, paragraph_start},
     search::{Search, excerpt},
@@ -48,6 +48,28 @@ impl Reading {
 
     fn page_end(&self, layout: &Layout) -> usize {
         self.lines(layout).forward(self.position, layout.rows)
+    }
+
+    fn scroll_rows(&mut self, layout: &Layout, prefs: &Preferences, pixels: &mut f32, end: usize) {
+        let line = prefs.line_height();
+        while *pixels >= line && self.position < end {
+            let mut step = line;
+            let chapter = &self.book.chapters[self.chapter()];
+            if chapter.offset == self.position
+                && !matches!(chapter.title.as_str(), "[全文]" | "[前言]")
+            {
+                step += prefs.font_size * history::FONT_LINE_RATIO;
+            }
+            if self.book.text[self.top_line(layout)].ends_with('\n') {
+                step += history::paragraph_gap(prefs.font_size);
+            }
+            if *pixels < step {
+                break;
+            }
+            *pixels -= step;
+            let next = self.lines(layout).forward(self.position, 1).min(end);
+            self.move_to_row(next);
+        }
     }
 
     fn move_to_row(&mut self, start: usize) {
@@ -365,10 +387,16 @@ impl Desktop {
         Some(page.source(end + usize::from(page.body[end..].starts_with('\n'))))
     }
 
+    // A paused page still needs the extra row exposed by its partial scroll.
+    fn needs_scroll_tail(&self) -> bool {
+        self.scroll.is_some() || self.pixels > 0.
+    }
+
     pub fn dispatch(&mut self, action: Action) {
         use Action::*;
         let before = self.history.preferences.clone();
         let size = self.size;
+        let had_scroll_tail = self.needs_scroll_tail();
         let turning = matches!(action, Page(1 | -1));
         let reindex = matches!(action, Rule(_));
         if matches!(
@@ -387,7 +415,6 @@ impl Desktop {
             self.pixels = 0.;
         }
         let layout = Layout::new(self.size, &before);
-        let was_scrolling = self.scroll.is_some();
         let prev_list = (self.tab, self.list_base);
         let prev_position = self
             .reading
@@ -468,7 +495,7 @@ impl Desktop {
                 prefs.letter_spacing = (prefs.letter_spacing + n as f32 * 0.5).clamp(0., 12.)
             }
             Width(n) => prefs.width = (prefs.width + n as f32 * 40.).clamp(320., 4096.),
-            Speed(n) => prefs.speed = (prefs.speed + n as f32 * 5.).clamp(1., 300.),
+            Speed(n) if self.scroll.is_some() => prefs.adjust_speed(n),
             Background if !prefs.dynamic => {
                 prefs.set_background((prefs.background() + 1) % background::PAPERS.len())
             }
@@ -518,6 +545,9 @@ impl Desktop {
             || before.letter_spacing != self.history.preferences.letter_spacing
             || before.line_spacing != self.history.preferences.line_spacing
             || before.width != self.history.preferences.width;
+        if new_book || reflow || reindex || new_search {
+            self.pixels = 0.;
+        }
         if new_book || reflow || reindex || (!turning && moved) {
             self.previous_pages.clear();
         }
@@ -526,7 +556,7 @@ impl Desktop {
             || moved
             || new_search
             || reindex
-            || was_scrolling != self.scroll.is_some()
+            || had_scroll_tail != self.needs_scroll_tail()
         {
             self.cache.page.take();
             self.cache.visible = crate::VisiblePage::default();
@@ -544,10 +574,7 @@ impl Desktop {
         let Some(r) = &mut self.reading else { return };
         let prefs = &self.history.preferences;
         let layout = Layout::new(self.size, prefs);
-        let speed = prefs.speed;
-        let stride = prefs.line_height();
         let sidebar = prefs.sidebar;
-        let record = self.history.current_mut();
         let text = &r.book.text;
         let mut lines = 0;
         match action {
@@ -597,10 +624,10 @@ impl Desktop {
                 };
                 r.search = search;
                 r.select_match(0, &layout);
-                self.tab = if query.is_empty() {
-                    crate::Tab::Chapters
-                } else {
-                    crate::Tab::Matches
+                self.tab = match (query.is_empty(), self.tab) {
+                    (false, _) => crate::Tab::Matches,
+                    (true, crate::Tab::Matches) => crate::Tab::Chapters,
+                    (true, _) => return,
                 };
             }
             NextMatch(back) => {
@@ -613,7 +640,9 @@ impl Desktop {
                 }
             }
             ToggleMark => {
-                record.toggle_bookmark(r.top_line(&layout));
+                self.history
+                    .current_mut()
+                    .toggle_bookmark(r.top_line(&layout));
                 self.dirty = true;
             }
             ToggleMarkAt { line, revision } => {
@@ -629,10 +658,13 @@ impl Desktop {
                 if row.is_empty() || row.contains('\n') {
                     return;
                 }
-                record.toggle_bookmark(page.source(line.start)..page.source(line.end));
+                self.history
+                    .current_mut()
+                    .toggle_bookmark(page.source(line.start)..page.source(line.end));
                 self.dirty = true;
             }
             DeleteMark if self.tab == crate::Tab::Marks && sidebar && !self.fullscreen => {
+                let record = self.history.current_mut();
                 let Some(i) = record
                     .bookmark_in_view(r.top_line(&layout), r.anchor.saved_position(r.position))
                 else {
@@ -647,7 +679,7 @@ impl Desktop {
             Rule(rule) => match book::chapters(text, &rule) {
                 Ok(chapters) => {
                     r.book.chapters = chapters;
-                    record.rule = rule.clone();
+                    self.history.current_mut().rule = rule.clone();
                     self.history.default_rule = rule;
                     self.tab = crate::Tab::Chapters;
                     self.dirty = true;
@@ -663,21 +695,20 @@ impl Desktop {
                 } else {
                     Some(Instant::now())
                 };
-                self.pixels = 0.;
                 return;
             }
             Tick => {
                 let Some(last) = &mut self.scroll else { return };
-                if visible_end.unwrap_or_else(|| r.page_end(&layout)) == text.len() {
+                let end = visible_end.unwrap_or_else(|| r.page_end(&layout));
+                if end == text.len() {
                     self.scroll = None;
                     return;
                 }
-                self.pixels += last.elapsed().as_secs_f32().min(1.) * speed;
+                self.pixels += last.elapsed().as_secs_f32().min(1.) * prefs.speed;
                 *last = Instant::now();
-
-                lines = (self.pixels / stride) as i32;
-                self.pixels %= stride;
-                if lines == 0 {
+                let before = r.position;
+                r.scroll_rows(&layout, prefs, &mut self.pixels, end);
+                if r.position == before {
                     return;
                 }
             }
@@ -828,11 +859,7 @@ impl Desktop {
             theme: prefs.theme,
             fullscreen: self.fullscreen,
             scrolling: self.scroll.is_some(),
-            scroll_y: if self.scroll.is_some() {
-                self.pixels
-            } else {
-                0.
-            },
+            scroll_y: self.pixels,
             dynamic: prefs.dynamic,
             query: String::new(),
             has_matches: false,
@@ -853,7 +880,7 @@ impl Desktop {
             let page = self.cache.page.get_or_init(|| {
                 let layout = Layout::new(self.size, prefs);
                 let end = r.page_end(&layout);
-                let stop = if self.scroll.is_some() && end < text.len() {
+                let stop = if self.needs_scroll_tail() && end < text.len() {
                     r.lines(&layout).forward(end, 1)
                 } else {
                     end

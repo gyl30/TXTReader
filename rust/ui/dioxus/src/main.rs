@@ -411,7 +411,7 @@ fn reader() -> Element {
                     }
                 }
                 article {
-                    id:"paper",tabindex:0, hidden:!loaded,style:"{style}",aria_label:"正文",class:if s.scrolling {"scrolling"}else{""},
+                    id:"paper",tabindex:0, hidden:!loaded,style:"{style}",aria_label:"正文",class:if s.scroll_y > 0. {"scrolling"}else{""},
                     onmounted:move |_|focus_paper(),
                     onkeydown:move |e|if e.key().to_string()==" "{e.prevent_default();send(Action::Page(1));},
                     onresize:move |e| {

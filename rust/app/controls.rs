@@ -17,10 +17,10 @@ impl App {
             };
             reader.search = search;
             reader.select_match(0);
-            self.tab = if self.input.is_empty() {
-                Tab::Chapters
-            } else {
-                Tab::Matches
+            self.tab = match (self.input.is_empty(), self.tab) {
+                (false, _) => Tab::Matches,
+                (true, Tab::Matches) => Tab::Chapters,
+                (true, _) => return,
             };
             self.reveal = true;
         }

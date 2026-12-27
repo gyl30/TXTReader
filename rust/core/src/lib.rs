@@ -54,7 +54,7 @@ impl Screen {
     }
 
     pub fn paragraph_gap(&self) -> f32 {
-        self.font_size * 0.75
+        history::paragraph_gap(self.font_size)
     }
 
     pub fn heading_space(&self) -> f32 {

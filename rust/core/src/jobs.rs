@@ -174,6 +174,7 @@ impl OpenResult {
             }
             format!("{} · {err}", crate::display_name(&path))
         })?;
+        history.default_rule.clone_from(&rule);
         history.open_hashed(path, &document.text, rule, digest);
         history.current_mut().encoding = encoding.map(|e| e.name().to_owned());
         Ok(document)

@@ -80,6 +80,20 @@ def visual_check(wid, binary):
     if binary.name == "txtreader-iced":
         assert image.crop((300, 682, 700, 715)).convert("L").getextrema()[0] > 154, "正文覆盖底栏"
 
+    def first_line(frame):
+        band = frame.crop((left, 105, 980, 255)).convert("L")
+        bounds = band.point(lambda v: 255 if v < 154 else 0).getbbox()
+        assert bounds, "滚动时章标题消失"
+        return bounds[1]
+
+    start = first_line(image)
+    send("F5")
+    wait_for(lambda: first_line(capture()) <= start - 10, "正文未向上滚动")
+    send("F5")
+    paused = first_line(capture())
+    time.sleep(0.45)
+    assert paused <= start - 9 and first_line(capture()) == paused, "暂停后正文跳动"
+
     resize(720, 430)
     send("slash")
     subprocess.run(["xdotool", "type", "--delay", "90", "moon"], check=True)
