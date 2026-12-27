@@ -203,7 +203,7 @@ pub struct Record {
     pub bookmarks: Vec<usize>,
     pub rule: String,
     pub encoding: Option<String>,
-    digest: String,
+    pub(crate) digest: String,
     length: usize,
 }
 

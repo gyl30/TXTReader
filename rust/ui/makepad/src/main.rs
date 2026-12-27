@@ -747,7 +747,8 @@ impl AppMain for App {
                 self.run(cx, Command::Lines(if e.scroll.y > 0. { 3 } else { -3 }));
                 return;
             }
-            Event::Shutdown | Event::WindowCloseRequested(_) => {
+            Event::Shutdown => self.reader = None,
+            Event::WindowCloseRequested(_) => {
                 if let Some(reader) = &mut self.reader {
                     reader.flush();
                 }

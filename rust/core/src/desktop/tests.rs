@@ -1606,3 +1606,57 @@ fn unfinished_jump_does_not_trigger_another_shortcut() {
     assert!(d.key("]", false, false));
     assert!(d.screen().body.starts_with("第2章"));
 }
+
+#[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
+#[test]
+fn tray_resume_restores_search_selection_and_sidebar_only_for_the_same_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = novel(dir.path());
+    let mut first = session(dir.path());
+    first.dispatch(Open(path.clone()));
+    first.dispatch(Search("溪流".into()));
+    first.dispatch(NextMatch(false));
+    first.dispatch(Tab(crate::Tab::Marks));
+    let before = first.screen();
+    let snapshot = first.tray_session().unwrap();
+    drop(first);
+    let mut next = session(dir.path());
+    next.open_with_session(path.clone(), snapshot);
+    next.settle();
+    let after = next.screen();
+    assert_eq!(after.query, "溪流");
+    assert_eq!(after.search_label, before.search_label);
+    assert_eq!(after.tab, before.tab);
+    assert_eq!(after.body, before.body);
+    next.dispatch(NextMatch(false));
+    assert!(next.screen().body.contains("溪流 3"));
+    let snapshot = next.tray_session().unwrap();
+    drop(next);
+    std::fs::write(&path, "溪流 1\n溪流 2\n").unwrap();
+    let mut changed = session(dir.path());
+    changed.open_with_session(path, snapshot);
+    changed.settle();
+    assert!(changed.screen().query.is_empty());
+    assert_eq!(changed.screen().tab, crate::Tab::Chapters);
+}
+
+#[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
+#[test]
+fn tray_resume_preserves_latest_search_even_while_it_is_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = novel(dir.path());
+    std::fs::write(&path, "正文\n".repeat(45000) + "溪流\n小山\n").unwrap();
+    let mut first = session(dir.path());
+    first.dispatch(Open(path.clone()));
+    first.0.dispatch(Search("溪流".into()));
+    first.0.dispatch(Search("小山".into()));
+    let snapshot = first.tray_session().unwrap();
+    drop(first);
+    let mut next = session(dir.path());
+    next.open_with_session(path, snapshot);
+    next.settle();
+    let after = next.screen();
+    assert_eq!(after.query, "小山");
+    assert_eq!(after.search_label, "1 / 1");
+    assert!(after.body.contains("小山"));
+}

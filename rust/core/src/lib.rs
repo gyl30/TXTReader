@@ -78,6 +78,10 @@ impl Screen {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
+#[cfg_attr(
+    all(target_os = "linux", feature = "tray", feature = "x11"),
+    derive(serde::Deserialize)
+)]
 pub enum Tab {
     #[default]
     Recent,

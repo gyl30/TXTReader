@@ -197,6 +197,12 @@ impl OpenRequest {
 }
 
 impl OpenResult {
+    #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
+    pub(crate) fn matching_text(&self, path: &std::ffi::OsStr, digest: &str) -> Option<&str> {
+        let (document, hash) = self.result.as_ref().ok()?;
+        (self.request.path == path && hash == digest).then_some(&document.text)
+    }
+
     pub fn apply(
         result: Result<Self, &'static str>,
         history: &mut History,
@@ -230,22 +236,28 @@ impl OpenResult {
 #[derive(Default)]
 pub struct Searches {
     jobs: Latest<(Arc<String>, Search)>,
-    pending: bool,
+    pending: Option<Arc<str>>,
 }
 
 impl Searches {
     pub fn busy(&self) -> bool {
-        self.pending
+        self.pending.is_some()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
+    pub(crate) fn pending_query(&self) -> Option<&str> {
+        self.pending.as_deref()
     }
 
     pub fn find(&mut self, book: &Document, query: &str) -> Option<Search> {
-        self.pending = !query.is_empty() && book.text.len() >= 256 * 1024;
-        if !self.pending {
+        if query.is_empty() || book.text.len() < 256 * 1024 {
+            self.pending = None;
             self.jobs.next = None;
             return Some(Search::find(&book.text, query));
         }
         let text = book.text.clone();
-        let query = query.to_owned();
+        let query = Arc::<str>::from(query);
+        self.pending = Some(query.clone());
         self.jobs.submit(move || {
             let search = Search::find(&text, &query);
             (text, search)
@@ -254,11 +266,9 @@ impl Searches {
     }
 
     pub fn poll(&mut self, book: &Document) -> Option<Result<Search, &'static str>> {
-        if !self.pending {
-            return None;
-        }
+        self.pending.as_ref()?;
         let result = self.jobs.poll()?;
-        self.pending = false;
+        self.pending = None;
         match result {
             Ok((text, search)) if Arc::ptr_eq(&text, &book.text) => Some(Ok(search)),
             Ok(_) => None,
