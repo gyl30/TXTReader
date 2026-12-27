@@ -266,6 +266,13 @@ fn reader() -> Element {
         focus_paper();
     };
     let start_rule = move || doc.peek().screen().rule;
+    let mut focus_marks = use_signal(|| false);
+    use_effect(move || {
+        if focus_marks() {
+            focus_marks.set(false);
+            let _ = document::eval("document.querySelector('#list button.active')?.focus()");
+        }
+    });
     let clear_pending = s.clear_pending;
     let keydown = move |e: KeyboardEvent| {
         if e.is_composing() {
@@ -285,10 +292,8 @@ fn reader() -> Element {
             editing.set(Some(start_rule()));
         } else if !ctrl && key == "'" {
             doc.write().key("'", false, false);
-            if doc.peek().screen().selected.is_some() {
-                let _ = document::eval(
-                    "requestAnimationFrame(()=>document.querySelector('#list button.active')?.focus())",
-                );
+            if doc.peek().tab() == Tab::Marks && doc.peek().screen().selected.is_some() {
+                focus_marks.set(true);
             } else {
                 focus_paper();
             }

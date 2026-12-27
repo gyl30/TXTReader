@@ -2,7 +2,10 @@ use dioxus::{
     desktop::{self, WindowCloseBehaviour},
     prelude::*,
 };
-use std::{cell::Cell, rc::Rc, sync::mpsc};
+use futures_channel::mpsc;
+use futures_util::StreamExt;
+use gtk::glib;
+use std::{cell::Cell, rc::Rc};
 use txtreader_core::{
     Desktop,
     theme::Theme,
@@ -11,26 +14,47 @@ use txtreader_core::{
 
 struct Tray {
     indicator: Indicator,
-    events: mpsc::Receiver<Event>,
     exiting: Cell<bool>,
 }
 
 pub(super) fn use_tray(mut doc: Signal<Desktop>, theme: Theme) {
     let tray = use_hook(move || {
-        let (tx, events) = mpsc::channel();
-        let wake = dioxus::core::schedule_update();
-        Indicator::connect(theme, move |event| {
-            if tx.send(event).is_ok() {
-                wake();
+        let (tx, mut events) = mpsc::unbounded();
+        let indicator = Indicator::connect(theme, move |event| {
+            let _ = tx.unbounded_send(event);
+        })?;
+        let tray = Rc::new(Tray {
+            indicator,
+            exiting: Cell::new(false),
+        });
+        let window = desktop::window();
+        let weak = Rc::downgrade(&tray);
+        // 窗口隐藏后 WebView 会暂停绘制，托盘操作由 GTK 主循环直接唤醒。
+        glib::MainContext::default().spawn_local(async move {
+            while let Some(event) = events.next().await {
+                let Some(tray) = weak.upgrade() else { break };
+                match event {
+                    Event::Quit => {
+                        doc.write().flush();
+                        tray.exiting.set(true);
+                        window.set_close_behavior(WindowCloseBehaviour::WindowCloses);
+                        window.close();
+                        break;
+                    }
+                    Event::Toggle if window.is_visible() && tray.indicator.available() => {
+                        doc.write().flush();
+                        window.set_visible(false);
+                    }
+                    _ if !window.is_visible() => {
+                        window.set_visible(true);
+                        window.set_minimized(false);
+                        window.set_focus();
+                    }
+                    _ => {}
+                }
             }
-        })
-        .map(|indicator| {
-            Rc::new(Tray {
-                indicator,
-                events,
-                exiting: Cell::new(false),
-            })
-        })
+        });
+        Some(tray)
     });
 
     // Dioxus sends both the native and custom close buttons through its
@@ -44,27 +68,6 @@ pub(super) fn use_tray(mut doc: Signal<Desktop>, theme: Theme) {
         } else {
             WindowCloseBehaviour::WindowCloses
         });
-        for event in tray.events.try_iter() {
-            match event {
-                Event::Quit => {
-                    doc.write().flush();
-                    tray.exiting.set(true);
-                    window.set_close_behavior(WindowCloseBehaviour::WindowCloses);
-                    window.close();
-                    break;
-                }
-                Event::Toggle if window.is_visible() && tray.indicator.available() => {
-                    doc.write().flush();
-                    window.set_visible(false);
-                }
-                _ if !window.is_visible() => {
-                    window.set_visible(true);
-                    window.set_minimized(false);
-                    window.set_focus();
-                }
-                _ => {}
-            }
-        }
     });
     use_effect(use_reactive((&theme,), move |(theme,)| {
         if let Some(tray) = &tray {

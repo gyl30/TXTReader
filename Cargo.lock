@@ -13137,7 +13137,9 @@ name = "txtreader-dioxus"
 version = "0.1.0"
 dependencies = [
  "dioxus",
+ "futures-channel",
  "futures-timer",
+ "futures-util",
  "gtk",
  "rfd 0.18.0",
  "txtreader-core",

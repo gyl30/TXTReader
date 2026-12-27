@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-tray = ["txtreader-core/tray"]
+tray = ["txtreader-core/tray", "dep:futures-channel", "dep:futures-util"]
 
 [dependencies]
 txtreader-core.workspace = true
@@ -16,6 +16,8 @@ futures-timer = "3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+futures-channel = { version = "0.3", optional = true }
+futures-util = { version = "0.3", default-features = false, optional = true }
 txtreader-core = { workspace = true, features = ["file-drop"] }
 
 [lints.rust]
