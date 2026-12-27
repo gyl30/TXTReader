@@ -274,3 +274,94 @@ fn search_navigation_keeps_the_selected_hit_visible_across_groups_and_reflow() {
         }
     }
 }
+
+#[test]
+fn replacing_search_resets_the_group_and_keeps_the_new_hit_after_resize() {
+    for (seed, mut rng) in crate::fuzz::cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reader = session(dir.path());
+        let path = dir.path().join("换词.txt");
+        let count = rng.choice([1, 199, 200, 201, 399, 400, 401]).unwrap();
+        let mut text = "灯火\n".repeat(rng.usize(401..=620));
+        for i in 0..count {
+            let lead = rng
+                .choice(["风", "　船边", "夜🌉", "水面\n\n", ""])
+                .unwrap();
+            text.push_str(&format!("{lead}🌙{i:03}\n"));
+        }
+        std::fs::write(&path, text).unwrap();
+        reader.dispatch(Open(path));
+        reader.dispatch(Search("灯".into()));
+        reader.dispatch(NextMatch(true));
+        assert!(reader.screen().can_prev_group, "seed={seed}");
+        reader.dispatch(Search("🌙".into()));
+        for (step, index) in [0, count - 1, 0].into_iter().enumerate() {
+            if step != 0 {
+                reader.dispatch(NextMatch(step == 1));
+            }
+            reader.dispatch(Resize {
+                width: rng.usize(40..=640) as f32,
+                height: rng.usize(48..=600) as f32,
+            });
+            let s = reader.screen();
+            let context = format!("seed={seed} index={index} count={count}");
+            assert_eq!(
+                s.search_label,
+                format!("{} / {count}", index + 1),
+                "{context}"
+            );
+            assert_eq!(s.selected, Some(index % 200), "{context}");
+            assert!(
+                s.items[index % 200].contains(&format!("🌙{index:03}")),
+                "{context}"
+            );
+            let at = s.active_hit.expect(&context);
+            assert!(s.body[at..].starts_with('🌙'), "{context}");
+        }
+    }
+}
+
+#[test]
+fn keyboard_scroll_returns_to_the_same_row_after_reversing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("回读.txt");
+    let text = (1..=80)
+        .map(|n| {
+            format!("第{n}章 夜航\n\n　月光照在船尾。\n风过，灯火摇曳。🌙\n\n岸边的行人回头看。\n")
+        })
+        .collect::<String>();
+    std::fs::write(&path, text).unwrap();
+    for (seed, mut rng) in crate::fuzz::cases() {
+        let state = crate::Desktop::with_history(Default::default(), None, String::new());
+        let mut reader = super::Session(state);
+        reader.dispatch(Open(path.clone()));
+        reader.dispatch(Font(rng.i32(-10..=10)));
+        reader.dispatch(Spacing(rng.i32(-4..=10)));
+        let width = rng.usize(130..=900);
+        reader.dispatch(Resize {
+            width: width as f32,
+            height: 380.,
+        });
+        reader.dispatch(Home);
+        let rows = rng.i32(1..=20);
+        reader.dispatch(Lines(rows));
+        let initial = reader.screen();
+        reader.dispatch(ToggleMark);
+        let n = rng.usize(1..=30);
+        for backwards in [false, true] {
+            for _ in 0..n {
+                reader.dispatch(ScrollLine { backwards });
+            }
+        }
+        let after = reader.screen();
+        let context = format!(
+            "seed={seed} rows={rows} width={width} steps={n} scroll={}",
+            after.scroll_y
+        );
+        reader.dispatch(ToggleMark);
+        assert!(reader.recent()[0].bookmarks.is_empty(), "{context}");
+        assert_eq!(initial.scroll_y, after.scroll_y, "{context}");
+        assert_eq!(initial.progress, after.progress, "{context}");
+        assert_eq!(initial.body, after.body, "{context}");
+    }
+}

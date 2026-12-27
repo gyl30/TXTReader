@@ -19,7 +19,8 @@ const LIST_SIZE: usize = 200;
 struct Reading {
     book: Document,
     position: usize,
-    pixels: f32,
+    // Preserve fractional row heights when reversing a sequence of scroll steps.
+    pixels: f64,
     first_text: usize,
     search: Search,
     anchor: Anchor,
@@ -48,7 +49,7 @@ impl Reading {
         self.lines(layout).forward(self.position, layout.rows)
     }
 
-    fn row_height(&self, layout: &Layout, prefs: &Preferences) -> f32 {
+    fn row_height(&self, layout: &Layout, prefs: &Preferences) -> f64 {
         let mut step = prefs.line_height();
         let chapter = &self.book.chapters[self.chapter()];
         if chapter.offset == self.position && !matches!(chapter.title.as_str(), "[全文]" | "[前言]")
@@ -58,7 +59,7 @@ impl Reading {
         if self.book.text[self.top_line(layout)].ends_with('\n') {
             step += history::paragraph_gap(prefs.font_size);
         }
-        step
+        f64::from(step)
     }
 
     fn scroll_rows(&mut self, layout: &Layout, prefs: &Preferences, end: usize) {
@@ -68,7 +69,7 @@ impl Reading {
             self.pixels += self.row_height(layout, prefs);
         }
         self.pixels = self.pixels.max(0.);
-        while self.pixels >= prefs.line_height() && self.position < end {
+        while self.pixels >= f64::from(prefs.line_height()) && self.position < end {
             let step = self.row_height(layout, prefs);
             if self.pixels < step {
                 break;
@@ -110,7 +111,7 @@ impl Reading {
 struct PageStart {
     row: usize,
     saved_position: usize,
-    pixels: f32,
+    pixels: f64,
 }
 
 struct PageParagraph {
@@ -431,7 +432,7 @@ impl Desktop {
             && let Some(r) = &mut self.reading
         {
             r.position = start;
-            r.pixels = pixels;
+            r.pixels = f64::from(pixels);
         }
         let mut new_book = false;
         let mut new_search = matches!(action, Search(_));
@@ -625,7 +626,7 @@ impl Desktop {
                     self.scroll = None;
                     return;
                 }
-                let distance = prefs.line_height().round();
+                let distance = f64::from(prefs.line_height().round());
                 r.anchor = Anchor::Text(r.position);
                 r.pixels += if backwards { -distance } else { distance };
                 r.scroll_rows(&layout, prefs, end);
@@ -726,7 +727,7 @@ impl Desktop {
                     self.scroll = None;
                     return;
                 }
-                r.pixels += last.elapsed().as_secs_f32().min(1.) * prefs.speed;
+                r.pixels += last.elapsed().as_secs_f64().min(1.) * f64::from(prefs.speed);
                 *last = Instant::now();
                 let before = r.position;
                 r.scroll_rows(&layout, prefs, end);
@@ -896,7 +897,7 @@ impl Desktop {
             theme: prefs.theme,
             fullscreen: self.fullscreen,
             scrolling: self.scroll.is_some(),
-            scroll_y: self.reading.as_ref().map_or(0., |r| r.pixels),
+            scroll_y: self.reading.as_ref().map_or(0., |r| r.pixels as f32),
             dynamic: prefs.dynamic,
             query: String::new(),
             has_matches: false,

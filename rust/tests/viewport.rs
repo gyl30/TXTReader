@@ -28,7 +28,7 @@ fn pixel_steps_and_page_turns_preserve_the_visible_position() {
                 let line = v.top_line();
                 let y = page.iter().find_map(|block| {
                     block.lines.iter().position(|r| r == &line)
-                        .map(|i| block.y + block.galley.rows[i].min_y())
+                        .map(|i| block.y as f32 + block.galley.rows[i].min_y())
                 }).unwrap();
                 (line, y)
             };
@@ -58,6 +58,42 @@ fn pixel_steps_and_page_turns_preserve_the_visible_position() {
                 direct.scroll_pages(-pages);
                 check(&after, frame(&mut direct), phase);
             }
+        });
+    }
+}
+
+#[test]
+fn reversing_keyboard_scroll_restores_the_top_line_across_headings() {
+    let ctx = egui::Context::default();
+    let text = (1..=48)
+        .map(|i| format!("第{i}章 夜航\n\n　风从河面吹来。\n船尾的灯亮了。🌉\n岸边有人招手。\n"))
+        .collect::<String>();
+    let chapters = crate::book::chapters(&text, "").unwrap();
+    for (seed, mut rng) in seeds::cases() {
+        let mut prefs = Preferences::default();
+        prefs.font_size = rng.u16(12..=65) as f32;
+        prefs.line_spacing = rng.u16(10..=28) as f32 / 10.;
+        let width = rng.u16(130..=900) as f32;
+        let height = rng.u16(160..=640) as f32;
+        let offset = chapters[rng.usize(0..32)].offset;
+        let steps = rng.usize(1..=24);
+        let distance = prefs.line_height().round();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut view = Viewport::new(&text, offset);
+            view.layout(ui, &text, &chapters, &prefs, width, height);
+            let before = view.top_line();
+            for delta in [distance, -distance] {
+                for _ in 0..steps {
+                    view.scroll(delta);
+                    view.layout(ui, &text, &chapters, &prefs, width, height);
+                }
+            }
+            assert_eq!(
+                view.top_line(),
+                before,
+                "seed={seed} steps={steps} distance={distance} pixels={}",
+                view.pixels
+            );
         });
     }
 }

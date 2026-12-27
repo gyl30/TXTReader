@@ -33,7 +33,8 @@ pub struct Viewport {
     blocks: Vec<Range<usize>>,
     anchor: Anchor,
     top: Range<usize>,
-    pixels: f32,
+    // Keep the row offset exact when adding and subtracting egui's f32 layout coordinates.
+    pixels: f64,
     pending: Scroll,
     at_end: bool,
     selection: Option<(usize, usize)>,
@@ -365,25 +366,27 @@ impl Viewport {
         } else {
             extent
         };
-        let pixels = if self.anchor == Anchor::Text(self.top.start) && self.pixels < extent {
-            self.pixels
-        } else {
-            0.
-        };
+        let pixels =
+            if self.anchor == Anchor::Text(self.top.start) && self.pixels < f64::from(extent) {
+                self.pixels
+            } else {
+                0.
+            };
         let delta = if moving {
             pending.distance(height, stride, row_step)
         } else {
             0.
         };
-        current.y = -current.row_top(row) - pixels - delta;
+        current.y = -f64::from(current.row_top(row)) - pixels - f64::from(delta);
         if matches!(self.anchor, Anchor::Match(_)) {
-            current.y = ((height - stride) * 0.5).max(0.) - placed.min_y();
+            current.y = f64::from(((height - stride) * 0.5).max(0.) - placed.min_y());
         }
         if index == 0 {
             current.y = current.y.min(0.);
         }
         let mut page = VecDeque::from([current]);
         let mut next = index + 1;
+        let height = f64::from(height);
         let mut bottom = page[0].bottom();
         while bottom < height && next < self.blocks.len() {
             let mut block = layout(next);
@@ -397,7 +400,7 @@ impl Viewport {
         while page[0].y + shift > 0. && index > 0 {
             index -= 1;
             let mut block = previous.take().unwrap_or_else(|| layout(index));
-            block.y = page[0].y - block.galley.size().y;
+            block.y = page[0].y - f64::from(block.galley.size().y);
             page.push_front(block);
         }
         shift = shift.min(-page[0].y);
@@ -410,7 +413,7 @@ impl Viewport {
         if moving {
             self.anchor = Anchor::Text(self.top.start);
         }
-        self.pixels = -(block.y + block.row_top(row));
+        self.pixels = -(block.y + f64::from(block.row_top(row)));
         page
     }
 }
@@ -423,10 +426,10 @@ struct Page {
 
 impl Page {
     fn hit(&self, text: &str, point: Pos2) -> Option<(Range<usize>, usize)> {
-        let mut local = self.body.clamp(point) - self.origin;
-        local.y = local.y.min(self.body.height() - 0.5);
-        let block = self.blocks.iter().find(|b| b.bottom() > local.y)?;
-        let index = block.row_at(local.y);
+        let local = self.body.clamp(point) - self.origin;
+        let y = f64::from(local.y.min(self.body.height() - 0.5));
+        let block = self.blocks.iter().find(|b| b.bottom() > y)?;
+        let index = block.row_at(y);
         let row = block.galley.rows.get(index)?;
         let range = &block.lines[index];
         let column = row.char_at(local.x - row.pos.x).0;
@@ -446,7 +449,7 @@ impl Page {
     ) {
         let painter = ui.painter_at(self.body);
         for block in &self.blocks {
-            let start = self.origin + egui::vec2(0., block.y);
+            let start = self.origin + egui::vec2(0., block.y as f32);
             let visible = block.lines[0].start..block.lines.last().unwrap().end;
             let mut current = None;
             for (range, active) in search.visible(visible) {
@@ -489,15 +492,15 @@ impl Page {
 }
 
 struct Block {
-    y: f32,
+    y: f64,
     galley: Arc<Galley>,
     paragraph_gap: f32,
     lines: Vec<Range<usize>>,
 }
 
 impl Block {
-    fn bottom(&self) -> f32 {
-        self.y + self.galley.size().y
+    fn bottom(&self) -> f64 {
+        self.y + f64::from(self.galley.size().y)
     }
 
     // Qt assigns each paragraph gap to the preceding line and the space
@@ -520,10 +523,10 @@ impl Block {
         }
     }
 
-    fn row_at(&self, y: f32) -> usize {
+    fn row_at(&self, y: f64) -> usize {
         self.galley
             .rows
-            .partition_point(|r| self.y + self.row_bottom(r) <= y)
+            .partition_point(|r| self.y + f64::from(self.row_bottom(r)) <= y)
             .min(self.lines.len() - 1)
     }
 
@@ -676,7 +679,7 @@ mod tests {
             let frame = |view: &mut Viewport| {
                 let page = view.layout(ui, &text, &chapters, &prefs, 550., 500.);
                 let first = &page[0];
-                first.y + first.galley.rows[0].min_y()
+                first.y as f32 + first.galley.rows[0].min_y()
             };
             let initial = frame(&mut view);
             assert!(initial > prefs.font_size);
@@ -798,7 +801,7 @@ mod tests {
             let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let page = view.layout(ui, &text, &[], &Preferences::default(), 350., height);
                 let block = page.iter().find(|b| b.lines[0].start == target).unwrap();
-                let center = block.y + block.galley.rows[0].height() / 2.;
+                let center = block.y as f32 + block.galley.rows[0].height() / 2.;
                 assert!((center - height / 2.).abs() < 0.1);
             });
         }
