@@ -420,6 +420,63 @@ mod tests {
     }
 
     #[test]
+    fn chapter_repetitions_obey_qt_bounds_and_suffixes() {
+        let text = "卷1章\n卷12章\n卷1{1, 2}章";
+        for rule in [
+            r"\d{1,0}",
+            r"\d{1,65536}",
+            r"\d???",
+            r"\d{1,2}?+",
+            r"\d+{1}",
+        ] {
+            assert!(
+                matches!(chapters(text, rule), Err(BookError::Rule(_))),
+                "{rule}"
+            );
+        }
+        assert_eq!(titles(text, r"^卷\d{1, 2}章$"), ["[前言]", "卷1{1, 2}章"]);
+        assert_eq!(titles("卷++章", r"^卷\+{2}章$"), ["卷++章"]);
+        assert_eq!(titles("卷𐀀章", r"^卷\x{10000}章$"), ["卷𐀀章"]);
+    }
+
+    #[test]
+    fn chapter_rules_accept_qt_character_codes_and_reject_invalid_scalars() {
+        let text = "卷\t章\n卷一章\n卷A章";
+        for rule in [r"^卷\x9章$", r"^卷\011章$", r"^卷[\o{11}]章$", r"^卷\cI章$"] {
+            assert_eq!(titles(text, rule), ["卷\t章"]);
+        }
+        assert_eq!(titles(text, r"^卷\N{U+4e00}章$"), ["[前言]", "卷一章"]);
+        assert_eq!(titles(text, r"^卷\N{1}章$"), ["卷\t章", "卷一章", "卷A章"]);
+        for rule in [r"\N{U+110000}", r"\N{U+}", r"\o{8}", r"\o{154000}", r"\c一"] {
+            assert!(
+                matches!(chapters(text, rule), Err(BookError::Rule(_))),
+                "{rule}"
+            );
+        }
+    }
+
+    #[test]
+    fn unicode_word_classes_and_boundaries_use_the_same_qt_definition() {
+        let text = "卷一章\n卷②章\n卷_章\n卷\u{301}章\n卷\u{203f}章";
+        for rule in [r"(*UCP)^卷\w章$", r"(*UCP)^卷[\w]章$", r"(*UCP)^卷\B.章$"] {
+            assert_eq!(titles(text, rule), ["卷一章", "卷②章", "卷_章"]);
+        }
+        for rule in [r"(*UCP)^卷\W章$", r"(*UCP)^卷\b.章$"] {
+            assert_eq!(
+                titles(text, rule),
+                ["[前言]", "卷\u{301}章", "卷\u{203f}章"]
+            );
+        }
+        let text = "卷。章\n卷é章\n卷一章\n卷\u{90}章";
+        assert_eq!(titles(text, r"(*UCP)^卷[[:punct:]]章$"), ["卷。章"]);
+        assert_eq!(
+            titles(text, r"(*UCP)^卷[[:cntrl:]]章$"),
+            ["[前言]", "卷\u{90}章"]
+        );
+        assert_eq!(titles(text, r"^卷\p{L&}章$"), ["[前言]", "卷é章"]);
+    }
+
+    #[test]
     fn chapter_graphemes_do_not_split_combining_or_joined_characters() {
         let text = "卷e\u{301}\n卷👩‍🚀\n卷🇨🇳\n卷甲乙\n卷각";
         assert_eq!(

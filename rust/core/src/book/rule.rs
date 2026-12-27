@@ -17,13 +17,21 @@ enum Engine {
     Fancy,
 }
 
+const UNICODE_WORD: &str = r"\p{L}\p{N}_";
+
 fn unicode_property(name: &str) -> Option<&'static str> {
     match name {
         "alpha" => Some(r"\p{L}"),
         "alnum" | "Xan" => Some(r"\p{L}\p{N}"),
         "digit" => Some(r"\p{Nd}"),
         "space" | "Xsp" | "Xps" => Some(r"\s"),
-        "word" | "Xwd" => Some(r"\p{L}\p{N}_"),
+        "word" | "Xwd" => Some(UNICODE_WORD),
+        "Xuc" => Some(r"$@`\x{a0}-\x{10ffff}"),
+        "L&" => Some(r"\p{LC}"),
+        "punct" => Some(r"\p{P}[:punct:]"),
+        "cntrl" => Some(r"\p{Cc}"),
+        "graph" => Some(r"[^\p{Z}\p{Cc}\p{Cn}\p{Co}\x{061c}\x{180e}\x{2066}-\x{2069}]"),
+        "print" => Some(r"[^\p{Zl}\p{Zp}\p{Cc}\p{Cn}\p{Co}\x{061c}\x{2066}-\x{2069}]"),
         "lower" => Some(r"\p{Ll}"),
         "upper" => Some(r"\p{Lu}"),
         _ => None,
@@ -43,6 +51,82 @@ fn posix_class<'a>(rest: &'a str, unicode: bool, out: &mut String) -> Option<&'a
         out.push_str(&rest[..rest.len() - tail.len()]);
     }
     Some(tail)
+}
+
+fn is_character_code(escape: char, rest: &str) -> bool {
+    match escape {
+        'N' => matches!(rest.as_bytes(), [b'{', c, ..] if !c.is_ascii_digit()),
+        _ => true,
+    }
+}
+
+fn character_code(escape: char, chars: &mut std::str::Chars<'_>) -> Result<u32, BookError> {
+    let invalid = || BookError::Rule("无效的字符编码转义".into());
+    if escape == 'c' {
+        let c = chars
+            .next()
+            .filter(|c| matches!(c, ' '..='~'))
+            .ok_or_else(invalid)?;
+        return Ok(c.to_ascii_uppercase() as u32 ^ 0x40);
+    }
+    let rest = chars.as_str();
+    let radix = if matches!(escape, '0' | 'o') { 8 } else { 16 };
+    let (digits, tail) = if escape == '0' || (escape == 'x' && !rest.starts_with('{')) {
+        // PCRE2 的短十六进制和以 0 开头的八进制都最多再读两位。
+        let n = rest
+            .chars()
+            .take(2)
+            .take_while(|c| c.is_digit(radix))
+            .count();
+        rest.split_at(n)
+    } else {
+        let prefix = if escape == 'N' { "{U+" } else { "{" };
+        rest.strip_prefix(prefix)
+            .and_then(|body| body.split_once('}'))
+            .filter(|(digits, _)| !digits.is_empty() && digits.chars().all(|c| c.is_digit(radix)))
+            .ok_or_else(invalid)?
+    };
+    *chars = tail.chars();
+    if digits.is_empty() {
+        return Ok(0);
+    }
+    u32::from_str_radix(digits, radix)
+        .ok()
+        .filter(|&n| char::from_u32(n).is_some())
+        .ok_or_else(invalid)
+}
+
+fn counted_repeat(rest: &str) -> Result<Option<&str>, BookError> {
+    let invalid = || BookError::Rule("量词范围无效".into());
+    let tail = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    let min = &rest[..rest.len() - tail.len()];
+    if min.is_empty() {
+        return Ok(None);
+    }
+    let (max, tail) = if let Some(end) = tail.strip_prefix(',') {
+        let tail = end.trim_start_matches(|c: char| c.is_ascii_digit());
+        (&end[..end.len() - tail.len()], tail)
+    } else {
+        ("", tail)
+    };
+    let Some(tail) = tail.strip_prefix('}') else {
+        return Ok(None);
+    };
+    let min = min.parse::<u16>().map_err(|_| invalid())?;
+    if !max.is_empty() && max.parse::<u16>().map_err(|_| invalid())? < min {
+        return Err(invalid());
+    }
+    Ok(Some(tail))
+}
+
+fn repeat_suffix(rest: &str) -> Result<&str, BookError> {
+    let tail = rest.strip_prefix(['+', '?']).unwrap_or(rest);
+    if tail.starts_with(['+', '*', '?'])
+        || (tail.starts_with('{') && counted_repeat(&tail[1..])?.is_some())
+    {
+        return Err(BookError::Rule("量词重复".into()));
+    }
+    Ok(tail)
 }
 
 // QRegularExpression 启用 UTF，但默认未启用 PCRE2_UCP。fancy-regex 的 \h 表示十六进制数字。
@@ -85,7 +169,29 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
                     }
                     pattern.push('\\');
                 }
-                '{' if !in_class && chars.as_str().starts_with(',') => pattern.push('\\'),
+                '*' | '+' | '?' | '{' if !in_class => {
+                    let rest = chars.as_str();
+                    let counted = c == '{'
+                        && rest
+                            .as_bytes()
+                            .first()
+                            .is_some_and(|c| c.is_ascii_digit() || *c == b',');
+                    if c != '{' || counted {
+                        let tail = if counted {
+                            counted_repeat(rest)?
+                        } else {
+                            Some(rest)
+                        };
+                        if let Some(tail) = tail {
+                            let tail = repeat_suffix(tail)?;
+                            pattern.push(c);
+                            pattern.push_str(&rest[..rest.len() - tail.len()]);
+                            chars = tail.chars();
+                            continue;
+                        }
+                        pattern.push('\\');
+                    }
+                }
                 '^' | '$' if !in_class && chars.as_str().starts_with(['*', '+', '?']) => {
                     return Err(BookError::Rule("行首或行尾不能重复".into()));
                 }
@@ -106,20 +212,29 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
         };
         let replacement = match escape {
             'X' if !in_class && matches!(engine, Engine::Fancy) => GRAPHEME,
-            'p' | 'P' if chars.as_str().starts_with("{X") => {
+            'p' | 'P' => {
                 let rest = chars.as_str();
-                if let Some(property) = rest
-                    .get(..5)
-                    .and_then(|s| s.strip_suffix('}'))
-                    .and_then(|s| unicode_property(&s[1..]))
+                let property = rest.strip_prefix('{').and_then(|body| {
+                    body.get(..3)
+                        .and_then(|s| s.strip_suffix('}'))
+                        .or_else(|| body.get(..4).and_then(|s| s.strip_suffix('}')))
+                });
+                if let Some(name) = property
+                    && (name.starts_with('X') || name == "L&")
+                    && let Some(class) = unicode_property(name)
                 {
                     let negated = if escape == 'P' { "^" } else { "" };
-                    write!(&mut pattern, "[{negated}{property}]").unwrap();
-                    chars = rest[5..].chars();
+                    write!(&mut pattern, "[{negated}{class}]").unwrap();
+                    chars = rest[name.len() + 2..].chars();
                 } else {
                     pattern.push('\\');
                     pattern.push(escape);
                 }
+                continue;
+            }
+            '0' | 'c' | 'o' | 'N' | 'x' if is_character_code(escape, chars.as_str()) => {
+                let code = character_code(escape, &mut chars)?;
+                write!(&mut pattern, r"\x{{{code:x}}}").unwrap();
                 continue;
             }
             'h' => r"[\t\p{Zs}\x{180e}]",
@@ -134,16 +249,32 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
             'W' if !unicode && !in_class => "(?-i:[[:^word:]])",
             'w' if !unicode => "[[:word:]]",
             'W' if !unicode => "[[:^word:]]",
-            'b' | 'B' if !in_class && !unicode => match (&engine, escape) {
-                (Engine::Regex, 'b') => r"(?-u:\b)",
-                (Engine::Regex, _) => r"(?-u:\B)",
-                (Engine::Fancy, 'b') => {
-                    r"(?:(?<![[:word:]])(?=[[:word:]])|(?<=[[:word:]])(?![[:word:]]))"
+            'w' | 'W' => {
+                let negated = if escape == 'W' { "^" } else { "" };
+                write!(&mut pattern, "[{negated}{UNICODE_WORD}]").unwrap();
+                continue;
+            }
+            'b' | 'B' if !in_class && !unicode && matches!(engine, Engine::Regex) => {
+                if escape == 'b' {
+                    r"(?-u:\b)"
+                } else {
+                    r"(?-u:\B)"
                 }
-                (Engine::Fancy, _) => {
-                    r"(?:(?<![[:word:]])(?![[:word:]])|(?<=[[:word:]])(?=[[:word:]]))"
-                }
-            },
+            }
+            'b' | 'B' if !in_class => {
+                let word = if unicode { UNICODE_WORD } else { "[:word:]" };
+                let (left, right) = if escape == 'b' {
+                    ('!', '=')
+                } else {
+                    ('=', '!')
+                };
+                write!(
+                    &mut pattern,
+                    "(?:(?<{left}[{word}])(?=[{word}])|(?<{right}[{word}])(?![{word}]))"
+                )
+                .unwrap();
+                continue;
+            }
             'u' | 'U' => {
                 return Err(BookError::Rule(r"Unicode 字符请使用 \x{...}".into()));
             }
