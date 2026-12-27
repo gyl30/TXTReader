@@ -1495,3 +1495,58 @@ fn typography_steps_and_minima_match_qt_after_restart() {
     assert!((s.font_size - 10. * 96. / 72.).abs() < 0.001);
     assert!((s.line_spacing - 0.6).abs() < 0.001);
 }
+
+#[test]
+fn column_width_follows_typography_until_manually_adjusted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Font(-1));
+    assert!((d.screen().width - 40. * 49.5).abs() < 0.001);
+    d.dispatch(LetterSpacing(-1));
+    assert!((d.screen().width - 40. * 49.).abs() < 0.001);
+    drop(d);
+
+    let mut d = session(dir.path());
+    d.dispatch(Width(-1));
+    assert!((d.screen().width - 1920.).abs() < 0.001);
+    d.dispatch(Font(-1));
+    drop(d);
+    let mut d = session(dir.path());
+    assert!((d.screen().width - 1920.).abs() < 0.001);
+    d.dispatch(Font(1));
+    d.dispatch(Width(1));
+    d.dispatch(LetterSpacing(1));
+    assert!((d.screen().width - 1980.).abs() < 0.001);
+}
+
+#[test]
+fn legacy_column_width_preserves_custom_values_and_upgrades_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    for (old, expected) in [(960., 960.), (2086.6667, 860.)] {
+        std::fs::write(
+            dir.path().join("history.json"),
+            format!(r#"{{"preferences":{{"font_size":20,"width":{old}}},"recent":[]}}"#),
+        )
+        .unwrap();
+        assert_eq!(session(dir.path()).screen().width, expected);
+    }
+}
+
+#[test]
+fn wide_column_scrolls_forty_cjk_characters_per_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("列宽.txt");
+    std::fs::write(&path, "字".repeat(40) + "山" + &"川".repeat(3000)).unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+    d.dispatch(Resize {
+        width: 3600.,
+        height: 600.,
+    });
+    for change in [Font(-1), LetterSpacing(1), Font(-6)] {
+        d.dispatch(change);
+        d.dispatch(Lines(1));
+        assert!(d.screen().body.starts_with('山'));
+        d.dispatch(Lines(-1));
+    }
+}

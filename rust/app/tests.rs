@@ -382,4 +382,5 @@ fn opening_typography_preserves_saved_values_between_steps() {
     assert_eq!(prefs.font_size, 41.5);
     assert_eq!(prefs.letter_spacing, 0.75);
     assert_eq!(prefs.line_spacing, 1.25);
+    assert!(prefs.fixed_width.is_none());
 }

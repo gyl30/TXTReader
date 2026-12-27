@@ -653,11 +653,27 @@ fn preferences(ui: &mut Ui, prefs: &mut Preferences) {
         &mut prefs.letter_spacing,
         history::LETTER_SPACING,
     );
-    ui.add(
-        Slider::new(&mut prefs.width, 320.0..=4096.)
-            .integer()
-            .text("正文宽度"),
-    );
+    ui.horizontal(|ui| {
+        let metric = history::COLUMN_WIDTH;
+        let mut width = prefs.column_width();
+        if ui
+            .add(
+                Slider::new(&mut width, metric.min..=metric.max)
+                    .clamping(egui::SliderClamping::Edits)
+                    .integer()
+                    .text("正文宽度"),
+            )
+            .changed()
+        {
+            prefs.fixed_width = Some(width);
+        }
+        if ui
+            .selectable_label(prefs.fixed_width.is_none(), "自动")
+            .clicked()
+        {
+            prefs.fixed_width = None;
+        }
+    });
 }
 
 fn metric_control(ui: &mut Ui, label: &str, value: &mut f32, metric: history::TextMetric) {

@@ -195,7 +195,7 @@ impl Reader {
         let h = height - top - if tools { 42. } else { 0. };
         let area = Bounds(self.sidebar, top, width - self.sidebar, h);
         let margin = (prefs.font_size * 0.75).min(area.2 * 0.1);
-        let line_width = (area.2 - 2. * margin).min(prefs.width);
+        let line_width = (area.2 - 2. * margin).min(prefs.column_width());
         self.desktop.dispatch(Resize {
             width: line_width,
             height: h - 36.,

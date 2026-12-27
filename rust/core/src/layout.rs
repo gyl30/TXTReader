@@ -78,11 +78,11 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(size: (f32, f32), prefs: &Preferences) -> Self {
-        let width = size.0.min(prefs.width);
+        let width = size.0.min(prefs.column_width());
         Self {
             rows: ((size.1 / (prefs.line_spacing * prefs.font_size)).floor() as usize)
                 .clamp(1, 250),
-            columns: ((width * 1.85 / (prefs.font_size + prefs.letter_spacing)).floor() as usize)
+            columns: ((width * 2. / (prefs.font_size + prefs.letter_spacing)).floor() as usize)
                 .clamp(2, 512),
         }
     }

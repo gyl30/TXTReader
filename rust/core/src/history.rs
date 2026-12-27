@@ -18,7 +18,10 @@ pub struct Preferences {
     pub font_family: String,
     pub line_spacing: f32,
     pub letter_spacing: f32,
-    pub width: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed_width: Option<f32>,
+    #[serde(rename = "width", skip_serializing)]
+    legacy_width: Option<f32>,
     #[serde(deserialize_with = "read_theme")]
     pub theme: Theme,
     #[serde(rename = "background", skip_serializing)]
@@ -65,6 +68,12 @@ pub const LETTER_SPACING: TextMetric = TextMetric {
     max: 12.,
     step: 0.5,
 };
+pub const COLUMN_WIDTH: TextMetric = TextMetric {
+    min: 320.,
+    max: 4096.,
+    step: 40.,
+};
+const DEFAULT_COLUMNS: f32 = 40.;
 pub const FONT_LINE_RATIO: f32 = 1.46;
 
 pub fn paragraph_gap(font_size: f32) -> f32 {
@@ -78,7 +87,8 @@ impl Default for Preferences {
             font_family: String::new(),
             line_spacing: 1.5,
             letter_spacing: 1.5,
-            width: 40. * (DEFAULT_FONT_SIZE + 1.5),
+            fixed_width: None,
+            legacy_width: None,
             theme: Theme::Light,
             legacy_background: None,
             backgrounds: BTreeMap::new(),
@@ -118,6 +128,22 @@ impl Preferences {
             .saturating_sub(steps)
             .max(MIN_INTERVAL_MS);
         self.speed = 1000. / interval as f32;
+    }
+
+    fn automatic_width(&self) -> f32 {
+        (DEFAULT_COLUMNS * (self.font_size + self.letter_spacing)).min(COLUMN_WIDTH.max)
+    }
+
+    pub fn column_width(&self) -> f32 {
+        self.fixed_width.unwrap_or_else(|| self.automatic_width())
+    }
+
+    pub fn adjust_width(&mut self, steps: i32) {
+        let current = self.column_width();
+        let next = COLUMN_WIDTH.adjust(current, steps);
+        let auto = self.automatic_width();
+        let crosses_auto = (current < auto && next >= auto) || (current > auto && next <= auto);
+        self.fixed_width = (next != auto && !crosses_auto).then_some(next);
     }
 
     pub fn line_height(&self) -> f32 {
@@ -310,7 +336,14 @@ impl History {
         prefs.letter_spacing = prefs
             .letter_spacing
             .clamp(LETTER_SPACING.min, LETTER_SPACING.max);
-        prefs.width = prefs.width.clamp(320.0, 4096.0);
+        let legacy = prefs
+            .legacy_width
+            .take()
+            .filter(|&w| w != 40. * (DEFAULT_FONT_SIZE + 1.5));
+        prefs.fixed_width = prefs
+            .fixed_width
+            .or(legacy)
+            .map(|w| w.clamp(COLUMN_WIDTH.min, COLUMN_WIDTH.max));
         if let Some(index) = prefs.legacy_background.take() {
             prefs.set_background(index);
         }

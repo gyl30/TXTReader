@@ -130,7 +130,9 @@ impl Viewport {
         let track = Rect::from_min_max(body.right_top(), area.max);
         self.scrollbar(ui, track, text.len());
         let margin = (style.font_size * 0.75).min(body.width() * 0.1);
-        let width = style.width.min((body.width() - 2. * margin).max(1.));
+        let width = style
+            .column_width()
+            .min((body.width() - 2. * margin).max(1.));
         let page = Page {
             origin: pos2(body.center().x - width / 2., body.top()),
             body,
@@ -726,7 +728,7 @@ mod tests {
         draw(&mut view, &text, &prefs);
         assert_eq!(view.position(), 8200);
         prefs.font_size += 6.;
-        prefs.width = 160.;
+        prefs.fixed_width = Some(160.);
         draw(&mut view, &text, &prefs);
         assert!(!view.at_end());
         assert_eq!(view.position(), 8200);

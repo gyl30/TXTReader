@@ -598,7 +598,7 @@ impl Desktop {
             LetterSpacing(n) => {
                 prefs.letter_spacing = history::LETTER_SPACING.adjust(prefs.letter_spacing, n)
             }
-            Width(n) => prefs.width = (prefs.width + n as f32 * 40.).clamp(320., 4096.),
+            Width(n) => prefs.adjust_width(n),
             Speed(n) if self.scroll.is_some() => prefs.adjust_speed(n),
             Background if !prefs.dynamic => {
                 prefs.set_background((prefs.background() + 1) % background::PAPERS.len());
@@ -631,7 +631,7 @@ impl Desktop {
             || before.font_size != self.history.preferences.font_size
             || before.letter_spacing != self.history.preferences.letter_spacing
             || before.line_spacing != self.history.preferences.line_spacing
-            || before.width != self.history.preferences.width;
+            || before.fixed_width != self.history.preferences.fixed_width;
         let reflow = lines_changed || size.1 != self.size.1;
         if let Some(r) = &mut self.reading {
             // A height change alone keeps native line starts and partial rows intact.
@@ -994,7 +994,7 @@ impl Desktop {
             font_size: prefs.font_size,
             line_spacing: prefs.line_spacing,
             letter_spacing: prefs.letter_spacing,
-            width: prefs.width,
+            width: prefs.column_width(),
             paper,
             ink,
             heading_ink: background::heading_ink(prefs),
