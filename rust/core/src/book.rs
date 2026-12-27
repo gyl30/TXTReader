@@ -21,12 +21,13 @@ pub struct Book {
 pub struct Chapter {
     pub offset: usize,
     pub title: String,
+    has_heading: bool,
 }
 
 impl Chapter {
     /// The chapter index points to the source line, before any indentation.
     pub fn is_heading_at(&self, text: &str, start: usize) -> bool {
-        !matches!(self.title.as_str(), "[全文]" | "[前言]")
+        self.has_heading
             && text
                 .get(self.offset..start)
                 .is_some_and(|prefix| prefix.chars().rev().all(char::is_whitespace))
@@ -124,6 +125,59 @@ mod tests {
                 assert!(!errors);
                 assert_eq!(open(&bytes).unwrap().text, input);
             }
+        }
+    }
+
+    #[test]
+    fn reads_seven_bit_japanese_without_changing_plain_ascii() {
+        let text = "Chapter one\nこんにちは世界\n";
+        let (bytes, _, errors) = encoding_rs::ISO_2022_JP.encode(text);
+        assert!(!errors && bytes.is_ascii());
+        let book = open(&bytes).unwrap();
+        assert_eq!(book.text, text);
+        assert_eq!(book.encoding, "ISO-2022-JP");
+        for ascii in ["plain text", "\x1b[31mred\x1b[0m", "incomplete\x1b$"] {
+            let book = open(ascii.as_bytes()).unwrap();
+            assert_eq!(book.text, ascii);
+            assert_eq!(book.encoding, "UTF-8");
+        }
+    }
+
+    #[test]
+    fn reads_shifted_chinese_and_korean_without_losing_ascii() {
+        for (bytes, name, expected) in [
+            (
+                b"~{5ZR;UB~} ~{R9I+~}\r\n~{Dc:C#,J@=g!#~}".as_slice(),
+                "HZ-GB-2312",
+                "第一章 夜色\n你好，世界。",
+            ),
+            (b"hello ~{test~}", "HZ-GB-2312", "hello 翦篝"),
+            (b"~{12~}", "HZ-GB-2312", "辈"),
+            (
+                b"Chapter one\n\x1b$)C\x0e>H3gGO<<?d\x0f \x0e?@4C@:\x0f \x0e3/>>0!\x0f \x0eB|\x0f \x0eAA>F?d\x0f.\n",
+                "ISO-2022-KR",
+                "Chapter one\n안녕하세요 오늘은 날씨가 참 좋아요.\n",
+            ),
+        ] {
+            let book = open(bytes).unwrap();
+            assert_eq!(book.text, expected);
+            assert_eq!(book.encoding, name);
+        }
+    }
+
+    #[test]
+    fn leaves_invalid_ascii_markers_alone() {
+        for ascii in [
+            "foo ~{...~}",
+            "~~{abcd~}",
+            "~{Dc:C",
+            "ASCII \x0e12\x0f text",
+            "\x1b$)C\x0e>H3",
+            "\x1b$)C hello",
+        ] {
+            let book = open(ascii.as_bytes()).unwrap();
+            assert_eq!(book.text, ascii);
+            assert_eq!(book.encoding, "UTF-8");
         }
     }
 
@@ -247,6 +301,18 @@ mod tests {
     }
 
     #[test]
+    fn large_chapter_numbers_keep_their_place_in_the_sequence() {
+        assert_eq!(
+            titles("第1章 甲\n正文第50章 乙\n第999999999章 丙", ""),
+            ["第1章 甲", "第50章 乙", "第999999999章 丙"]
+        );
+        assert_eq!(
+            titles("第万章 甲\n正文第1章 乙\n第3章 丙", ""),
+            ["第万章 甲", "第1章 乙", "第3章 丙"]
+        );
+    }
+
+    #[test]
     fn recovers_longest_sequence_in_each_numbered_gap() {
         let text = "第1章 甲\n见第7章\n见第1章。正文第2章 乙\n正文第3章 丙\n第8章 丁\n见第19章\n正文第9章 戊\n正文第10章 己\n";
         assert_eq!(
@@ -283,6 +349,34 @@ mod tests {
             chapters(&lines, "x"),
             Err(BookError::TooManyChapters)
         ));
+    }
+
+    #[test]
+    fn heading_style_uses_the_first_trimmed_paragraph_in_utf16_units() {
+        for (suffix, styled) in [("", true), ("尾", false)] {
+            let text = format!("\n　卷一{}{suffix}　\n正文\n", "🌊".repeat(29));
+            let chapters = chapters(&text, "^　卷一").unwrap();
+            let first = &chapters[0];
+            assert_eq!(first.title, "卷一");
+            assert_eq!(first.is_heading_at(&text, 0), styled);
+            assert_eq!(first.is_heading_at(&text, text.find('卷').unwrap()), styled);
+            assert!(!first.is_heading_at(&text, text.find("正文").unwrap()));
+        }
+        let text = format!("卷一卷二{}", "字".repeat(60));
+        let chapters = chapters(&text, "卷.").unwrap();
+        assert!(chapters[0].is_heading_at(&text, 0));
+        assert!(!chapters[1].is_heading_at(&text, chapters[1].offset));
+    }
+
+    #[test]
+    fn explicit_titles_can_share_the_labels_of_synthetic_chapters() {
+        let text = "[前言]\n作者有话说\n[全文]\n故事开始";
+        let actual = chapters(text, r"^\[.+\]").unwrap();
+        assert_eq!(actual.len(), 2);
+        for chapter in actual {
+            assert!(chapter.is_heading_at(text, chapter.offset));
+        }
+        assert!(!chapters(text, "").unwrap()[0].is_heading_at(text, 0));
     }
 
     #[test]

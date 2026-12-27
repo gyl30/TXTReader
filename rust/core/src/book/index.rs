@@ -23,7 +23,7 @@ static GLUED: LazyLock<Regex> = LazyLock::new(|| {
 struct Heading<'a> {
     offset: usize,
     title: &'a str,
-    number: Option<u32>,
+    number: Option<u64>,
 }
 
 pub fn chapters(text: &str, rule: &str) -> Result<Vec<Chapter>, BookError> {
@@ -32,29 +32,36 @@ pub fn chapters(text: &str, rule: &str) -> Result<Vec<Chapter>, BookError> {
     } else {
         custom_headings(text, rule)?
     };
+    let mut chapters = Vec::with_capacity(headings.len() + 1);
     match headings.first_mut() {
-        None => headings.push(Heading {
-            offset: 0,
-            title: "[全文]",
-            number: None,
-        }),
         Some(first) if text[..first.offset].trim().is_empty() => first.offset = 0,
-        Some(_) => headings.insert(
-            0,
-            Heading {
-                offset: 0,
-                title: "[前言]",
-                number: None,
-            },
-        ),
+        first => chapters.push(Chapter {
+            offset: 0,
+            title: if first.is_some() {
+                "[前言]"
+            } else {
+                "[全文]"
+            }
+            .into(),
+            has_heading: false,
+        }),
     }
-    Ok(headings
-        .into_iter()
-        .map(|h| Chapter {
+    for (i, h) in headings.iter().enumerate() {
+        let end = headings.get(i + 1).map_or(text.len(), |next| next.offset);
+        // Qt uses the first visible paragraph, which may extend beyond a custom regex match.
+        let first = text[h.offset..end]
+            .trim_start()
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim_end();
+        chapters.push(Chapter {
             offset: h.offset,
             title: h.title.chars().take(160).collect(),
-        })
-        .collect())
+            has_heading: !first.is_empty() && first.encode_utf16().nth(60).is_none(),
+        });
+    }
+    Ok(chapters)
 }
 
 // Qt 的近邻去重距离按 UTF-16 单元计，但存入索引的始终是 UTF-8 字节偏移。
@@ -164,12 +171,13 @@ fn automatic_headings(text: &str) -> Result<Vec<Heading<'_>>, BookError> {
     Ok(headings)
 }
 
-fn parse_number(s: &str) -> Option<u32> {
-    let (mut total, mut section, mut n) = (0u32, 0u32, 0u32);
+fn parse_number(s: &str) -> Option<u64> {
+    const LIMIT: u64 = 100_000_000;
+    let (mut total, mut section, mut n) = (0u64, 0u64, 0u64);
     for ch in s.chars() {
         match ch {
             '万' => {
-                total = (total + section + n).max(1).checked_mul(10000)?;
+                total = (total + section + n).saturating_mul(10000);
                 section = 0;
                 n = 0;
             }
@@ -190,18 +198,18 @@ fn parse_number(s: &str) -> Option<u32> {
                     '0'..='9' => ch.to_digit(10)?,
                     _ => "零一二三四五六七八九".chars().position(|c| c == ch)? as u32,
                 };
-                n = n * 10 + digit;
+                n = n * 10 + u64::from(digit);
             }
         }
-        if total.max(section).max(n) > 100_000_000 {
-            return None;
+        if total > LIMIT || n > LIMIT {
+            return Some(LIMIT);
         }
     }
     Some(total + section + n)
 }
 
 fn numbered_sequence(headings: &[Heading<'_>]) -> Vec<bool> {
-    let mut tails = Vec::<(u32, usize)>::new();
+    let mut tails = Vec::<(u64, usize)>::new();
     let mut previous = vec![None; headings.len()];
     for (i, heading) in headings.iter().enumerate() {
         let Some(number) = heading.number else {

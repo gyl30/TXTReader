@@ -1,7 +1,7 @@
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{
-    BIG5, DecoderResult, EUC_JP, EUC_KR, Encoding, GB18030, GBK, SHIFT_JIS, UTF_8, UTF_16BE,
-    UTF_16LE,
+    BIG5, DecoderResult, EUC_JP, EUC_KR, Encoding, GB18030, GBK, ISO_2022_JP, SHIFT_JIS, UTF_8,
+    UTF_16BE, UTF_16LE,
 };
 
 pub(super) fn decode(bytes: Vec<u8>, forced: Option<&'static Encoding>) -> (String, &'static str) {
@@ -30,7 +30,14 @@ pub(super) fn decode(bytes: Vec<u8>, forced: Option<&'static Encoding>) -> (Stri
         return convert(&bytes, enc);
     }
     let bytes = match String::from_utf8(bytes) {
-        Ok(text) => return (text, UTF_8.name()),
+        Ok(text) => {
+            if text.is_ascii()
+                && let Some(decoded) = seven_bit(&text)
+            {
+                return decoded;
+            }
+            return (text, UTF_8.name());
+        }
         Err(error) => error.into_bytes(),
     };
     let start = bytes.iter().position(|b| !b.is_ascii()).unwrap_or_default();
@@ -53,6 +60,66 @@ pub(super) fn decode(bytes: Vec<u8>, forced: Option<&'static Encoding>) -> (Stri
         short_chinese(&bytes[start..]).unwrap_or(guess)
     };
     convert(&bytes, enc)
+}
+
+// These encodings switch between ASCII and double-byte text without setting bit 7.
+fn seven_bit(text: &str) -> Option<(String, &'static str)> {
+    let korean = text.contains("\x1b$)C");
+    if !korean && text.contains('\x1b') {
+        let decoded =
+            ISO_2022_JP.decode_without_bom_handling_and_without_replacement(text.as_bytes())?;
+        return (!decoded.is_ascii()).then(|| (decoded.into_owned(), ISO_2022_JP.name()));
+    }
+    if !korean && !text.contains("~{") {
+        return None;
+    }
+
+    // HZ and ISO-2022-KR use GB 2312 and KS X 1001 pairs respectively.
+    let mut bytes = text.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut shifted = false;
+    let mut has_pair = false;
+    while let Some((&first, rest)) = bytes.split_first() {
+        bytes = rest;
+        match (korean, shifted, first) {
+            (true, false, 0x1b) => bytes = rest.strip_prefix(b"$)C")?,
+            (true, false, 0x0e) => shifted = true,
+            (true, true, 0x0f) => shifted = false,
+            (true, _, 0x0e | 0x0f) => return None,
+            (false, _, b'~') => {
+                let (&escape, tail) = rest.split_first()?;
+                bytes = tail;
+                match escape {
+                    b'{' if !shifted => shifted = true,
+                    b'}' if shifted => shifted = false,
+                    b'~' if !shifted => output.push(b'~'),
+                    b'\n' => {}
+                    b'\r' => bytes = tail.strip_prefix(b"\n")?,
+                    _ => return None,
+                }
+            }
+            (_, true, b'!'..=b'~') if korean || first <= b'w' => {
+                let (&second @ b'!'..=b'~', tail) = rest.split_first()? else {
+                    return None;
+                };
+                output.extend([first | 0x80, second | 0x80]);
+                has_pair = true;
+                bytes = tail;
+            }
+            (_, true, _) => return None,
+            (_, false, _) => output.push(first),
+        }
+    }
+    if shifted || !has_pair {
+        return None;
+    }
+    let (codec, name) = if korean {
+        (EUC_KR, "ISO-2022-KR")
+    } else {
+        (GBK, "HZ-GB-2312")
+    };
+    let decoded = codec.decode_without_bom_handling_and_without_replacement(&output)?;
+    Some((decoded.into_owned(), name))
 }
 
 // “一”等汉字也会在另一侧带零，不能仅凭单个空字节决定字节序。
