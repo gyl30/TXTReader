@@ -38,19 +38,57 @@ fn unicode_property(name: &str) -> Option<&'static str> {
     }
 }
 
-fn posix_class<'a>(rest: &'a str, unicode: bool, out: &mut String) -> Option<&'a str> {
+fn posix_class<'a>(
+    rest: &'a str,
+    unicode: bool,
+    out: &mut String,
+    ascii: Option<&mut String>,
+) -> Option<&'a str> {
     let body = rest.strip_prefix(':')?;
     let name = body.strip_prefix('^').unwrap_or(body);
     let end = name.find(|c: char| !c.is_ascii_lowercase())?;
     let tail = name[end..].strip_prefix(":]")?;
-    if unicode && let Some(class) = unicode_property(&name[..end]) {
-        let negated = if body.starts_with('^') { "^" } else { "" };
+    let name = &name[..end];
+    let negated = if body.starts_with('^') { "^" } else { "" };
+    if unicode && let Some(class) = unicode_property(name) {
         write!(out, "[{negated}{class}]").unwrap();
+    } else if let Some(ascii) = ascii {
+        let name = match name {
+            "upper" | "lower" => "alpha",
+            name => name,
+        };
+        write!(ascii, "[:{negated}{name}:]").unwrap();
     } else {
         out.push('[');
         out.push_str(&rest[..rest.len() - tail.len()]);
     }
     Some(tail)
+}
+
+// PCRE2 在 (?i) 下折叠显式字符范围，ASCII 内置类别仍只匹配 ASCII。
+fn finish_class(pattern: &mut String, start: usize, ascii: &str) {
+    let body = pattern.split_off(start + 1);
+    pattern.pop();
+    match body.as_str() {
+        "" | "^" => write!(pattern, "(?-i:[{body}{ascii}])"),
+        _ if body.starts_with('^') => write!(pattern, "(?:(?![{}])(?-i:[^{ascii}]))", &body[1..]),
+        _ => write!(pattern, "(?:[{body}]|(?-i:[{ascii}]))"),
+    }
+    .unwrap();
+}
+
+fn case_option(rest: &str, fold: bool) -> (bool, bool) {
+    let Some(flags) = rest.strip_prefix('?') else {
+        return (fold, false);
+    };
+    let n = flags
+        .bytes()
+        .take_while(|c| matches!(c, b'i' | b's' | b'm' | b'x' | b'U' | b'-'))
+        .count();
+    let (flags, tail) = flags.split_at(n);
+    let (on, off) = flags.split_once('-').unwrap_or((flags, ""));
+    let enabled = (fold || on.contains('i')) && !off.contains('i');
+    (enabled, tail.starts_with(')'))
 }
 
 fn is_character_code(escape: char, rest: &str) -> bool {
@@ -142,15 +180,25 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
 
     let mut pattern = String::with_capacity(rule.len().min(PATTERN_LIMIT));
     let mut chars = rule.chars();
-    let mut in_class = false;
+    let mut class_start = None;
+    let mut ascii = String::new();
+    let mut fold = false;
+    let mut groups = Vec::new();
     while let Some(c) = chars.next() {
-        if pattern.len() >= PATTERN_LIMIT {
+        let in_class = class_start.is_some();
+        if pattern.len() + ascii.len() >= PATTERN_LIMIT {
             return Err(BookError::Rule("规则过长".into()));
         }
         if c != '\\' {
             match c {
+                '(' if !in_class => {
+                    let (enabled, global) = case_option(chars.as_str(), fold);
+                    groups.push(if global { enabled } else { fold });
+                    fold = enabled;
+                }
+                ')' if !in_class => fold = groups.pop().unwrap_or_default(),
                 '[' if !in_class => {
-                    in_class = true;
+                    class_start = Some(pattern.len());
                     pattern.push('[');
                     if chars.as_str().starts_with('^') {
                         chars.next();
@@ -163,7 +211,12 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
                     continue;
                 }
                 '[' => {
-                    if let Some(tail) = posix_class(chars.as_str(), unicode, &mut pattern) {
+                    if let Some(tail) = posix_class(
+                        chars.as_str(),
+                        unicode,
+                        &mut pattern,
+                        fold.then_some(&mut ascii),
+                    ) {
                         chars = tail.chars();
                         continue;
                     }
@@ -195,8 +248,16 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
                 '^' | '$' if !in_class && chars.as_str().starts_with(['*', '+', '?']) => {
                     return Err(BookError::Rule("行首或行尾不能重复".into()));
                 }
-                ']' => in_class = false,
-                '&' | '~' | '#' if in_class => pattern.push('\\'),
+                ']' => {
+                    if let Some(start) = class_start.take()
+                        && !ascii.is_empty()
+                    {
+                        finish_class(&mut pattern, start, &ascii);
+                        ascii.clear();
+                        continue;
+                    }
+                }
+                '&' | '~' | '#' | '^' if in_class => pattern.push('\\'),
                 c if c.is_whitespace() && (in_class || !c.is_ascii()) => {
                     write!(&mut pattern, r"\x{{{:x}}}", c as u32).unwrap();
                     continue;
@@ -247,6 +308,14 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
             'S' if !unicode => "[[:^space:]]",
             'w' if !unicode && !in_class => "(?-i:[[:word:]])",
             'W' if !unicode && !in_class => "(?-i:[[:^word:]])",
+            'w' | 'W' if !unicode && fold => {
+                ascii.push_str(if escape == 'w' {
+                    "[:word:]"
+                } else {
+                    "[:^word:]"
+                });
+                continue;
+            }
             'w' if !unicode => "[[:word:]]",
             'W' if !unicode => "[[:^word:]]",
             'w' | 'W' => {
@@ -270,7 +339,7 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
                 };
                 write!(
                     &mut pattern,
-                    "(?:(?<{left}[{word}])(?=[{word}])|(?<{right}[{word}])(?![{word}]))"
+                    "(?-i:(?<{left}[{word}])(?=[{word}])|(?<{right}[{word}])(?![{word}]))"
                 )
                 .unwrap();
                 continue;

@@ -426,6 +426,41 @@ mod tests {
     }
 
     #[test]
+    fn case_insensitive_ascii_classes_do_not_fold_unicode_literals() {
+        let text = "卷K章\n卷k章\n卷K章\n卷ſ章\n卷一章";
+        for rule in [
+            r"(?i)^卷[\w]章$",
+            r"(?i)^卷[[:word:]]章$",
+            r"(?i)^卷[^\W]章$",
+            r"(?i)^卷.\b(?=章)章$",
+            r"^卷(?i:[[:lower:]])章$",
+            r"^卷(?i:[[:upper:]]+)(?=章)章$",
+        ] {
+            assert_eq!(titles(text, rule), ["卷K章", "卷k章"], "{rule}");
+        }
+        assert_eq!(
+            titles(text, r"(?i)^卷[\w一]章$"),
+            ["卷K章", "卷k章", "卷一章"]
+        );
+        for rule in [r"(?i)^卷[^\w一]章$", r"(?i)^卷[^[:alpha:]一]章$"] {
+            assert_eq!(titles(text, rule), ["[前言]", "卷K章", "卷ſ章"]);
+        }
+        assert_eq!(
+            titles(text, r"(?i)^卷[\wK]章$"),
+            ["卷K章", "卷k章", "卷K章"]
+        );
+        assert_eq!(
+            titles(text, r"(?i)^卷[A-Z]章$"),
+            ["卷K章", "卷k章", "卷K章", "卷ſ章"]
+        );
+        let text = "卷kKk章\n卷KKk章\n卷kkk章\n卷kKK章\n卷KKk章";
+        assert_eq!(
+            titles(text, r"^卷(?i:[[:upper:]](?-i:[[:upper:]]))[[:lower:]]章$"),
+            ["卷kKk章", "卷KKk章"]
+        );
+    }
+
+    #[test]
     fn chapter_repetitions_obey_qt_bounds_and_suffixes() {
         let text = "卷1章\n卷12章\n卷1{1, 2}章";
         for rule in [
