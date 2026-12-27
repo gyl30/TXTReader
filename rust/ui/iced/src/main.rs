@@ -159,9 +159,7 @@ impl Reader {
                 modifiers,
                 repeat,
                 ..
-            }) if status == event::Status::Ignored
-                || key == keyboard::Key::Named(keyboard::key::Named::Escape) =>
-            {
+            }) => {
                 let key = match key {
                     keyboard::Key::Character(c) => c.to_lowercase(),
                     keyboard::Key::Named(keyboard::key::Named::ArrowDown) => "down".into(),
@@ -170,7 +168,13 @@ impl Reader {
                     keyboard::Key::Named(n) => format!("{n:?}").to_lowercase(),
                     _ => return None,
                 };
-                if repeat && txtreader_core::commands::toggle_shortcut(&key, modifiers.command()) {
+                if status != event::Status::Ignored
+                    && key != "escape"
+                    && !commands::window_shortcut(&key, modifiers.command())
+                {
+                    return None;
+                }
+                if repeat && commands::toggle_shortcut(&key, modifiers.command()) {
                     return None;
                 }
                 Some(Message::Key(key, modifiers.command(), modifiers.shift()))
@@ -289,7 +293,10 @@ impl Reader {
             Message::Text(s) => {
                 self.input = s;
                 self.editing = true;
-                return Task::none();
+                if self.rule_mode || !self.input.is_empty() {
+                    return Task::none();
+                }
+                self.desktop.dispatch(Action::Search(String::new()));
             }
             Message::Size(size) => {
                 let width = size.width.max(1.);

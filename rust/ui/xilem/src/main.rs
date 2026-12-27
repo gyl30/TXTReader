@@ -169,9 +169,14 @@ fn controls(s: &State, screen: &Screen, c: Controls) -> impl WidgetView<State> +
 fn search_bar(s: &State, screen: &Screen, c: Controls) -> impl WidgetView<State> + use<> {
     flex_row((
         c.input(
-            text_input(s.query.clone(), |s: &mut State, v| s.query = v)
-                .placeholder("搜索正文")
-                .on_enter(|s: &mut State, _| s.submit_search()),
+            text_input(s.query.clone(), |s: &mut State, v| {
+                if v.is_empty() && !s.query.is_empty() {
+                    s.desktop.dispatch(Action::Search(String::new()));
+                }
+                s.query = v;
+            })
+            .placeholder("搜索正文")
+            .on_enter(|s: &mut State, _| s.submit_search()),
         )
         .flex(1.),
         c.button("查找", false, true, State::submit_search),

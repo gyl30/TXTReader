@@ -493,7 +493,8 @@ class Window final : public QMainWindow
                 return true;
             }
             const bool ctrl = key->modifiers() & Qt::ControlModifier;
-            if (key->isAutoRepeat() && (key->key() == Qt::Key_F5 || key->key() == Qt::Key_F11 || (ctrl && key->key() == Qt::Key_P)))
+            const bool toggle = key->key() == Qt::Key_F5 || key->key() == Qt::Key_F11 || (ctrl && key->key() == Qt::Key_P);
+            if (key->isAutoRepeat() && toggle)
                 return true;
             if (ctrl && key->key() == Qt::Key_R)
             {
@@ -511,7 +512,7 @@ class Window final : public QMainWindow
                     send(Command::DeleteMark);
                 return true;
             }
-            if (search->hasFocus())
+            if (search->hasFocus() && !toggle)
                 return false;
             if (key->key() == Qt::Key_Slash && searchAction->isEnabled())
             {
@@ -585,7 +586,17 @@ class Window final : public QMainWindow
         clearSearch = search->addAction(QIcon(), QLineEdit::TrailingPosition);
         clearSearch->setToolTip("清除");
         clearSearch->setVisible(false);
-        connect(clearSearch, &QAction::triggered, search, &QLineEdit::clear);
+        connect(clearSearch, &QAction::triggered, this, [this]
+        {
+            search->clear();
+            send(Command::Search);
+            search->setFocus();
+        });
+        connect(search, &QLineEdit::textEdited, this, [this](const QString& value)
+        {
+            if (value.isEmpty())
+                send(Command::Search);
+        });
         connect(search, &QLineEdit::textChanged, this, [this](const QString& value) { clearSearch->setVisible(!value.isEmpty()); });
         findBar->addAction("关闭查找", this, &Window::closeFind);
         style->addAction("字体", this, &Window::chooseFont);

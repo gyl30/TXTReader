@@ -38,6 +38,7 @@ const RESET_FONT: usize = 11;
 const START: usize = 12;
 const WELCOME: usize = 13;
 const EMPTY_HINT: usize = 14;
+const QUERY: usize = 15;
 // The SDK defines TBM_GETPOS as WM_USER, which windows-rs does not re-export.
 const TBM_GETPOS: u32 = WM_USER;
 const FIRST_ACTION: usize = 100;
@@ -67,6 +68,11 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                     return LRESULT(1);
                 }
                 return DefWindowProcW(hwnd, msg, w, l);
+            }
+            WM_COMMAND if w.0 & 0xffff == QUERY && w.0 >> 16 == EN_CHANGE as usize => {
+                if GetWindowTextLengthW(HWND(l.0 as _)) == 0 {
+                    let _ = PostMessageW(Some(hwnd), WM_APP, WPARAM(QUERY), LPARAM(0));
+                }
             }
             WM_COMMAND
                 if w.0 >> 16 == 0
@@ -389,7 +395,13 @@ impl Window {
                 actions.push(action);
             }
             button(SEARCH, "搜索", 56)?;
-            let query = child(hwnd, w!("EDIT"), "", 0, ES_AUTOHSCROLL | WS_BORDER.0 as i32)?;
+            let query = child(
+                hwnd,
+                w!("EDIT"),
+                "",
+                QUERY,
+                ES_AUTOHSCROLL | WS_BORDER.0 as i32,
+            )?;
             button(APPLY, "查找", 84)?;
             for cmd in txtreader_core::commands::MATCHES {
                 button(FIRST_ACTION + actions.len(), cmd.label, 70)?;
@@ -818,6 +830,9 @@ impl Window {
                     self.reader.dispatch(Open(path));
                 }
             }
+            QUERY if self.editor == Some(Editor::Find) && get_text(self.query).is_empty() => {
+                self.reader.dispatch(Search(String::new()));
+            }
             RULE => self.focus(Editor::Rule),
             SEARCH => self.focus(Editor::Find),
             DISMISS => {
@@ -892,7 +907,10 @@ impl Window {
             }) {
                 self.reader.dispatch(DeleteMark);
             }
-        } else if focus == self.query {
+        } else if focus == self.query
+            && (self.editor != Some(Editor::Find)
+                || !(matches!(vk, 0x74 | 0x7a) || ctrl && matches!(vk, 0x4f | 0x50 | 0x52)))
+        {
             if vk != 13 {
                 return false;
             }

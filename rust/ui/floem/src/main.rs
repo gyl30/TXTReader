@@ -51,9 +51,9 @@ impl Model {
             || matches!(action, Action::Item(_))
                 && self.screen.with_untracked(|s| s.tab == Tab::Recent)
         {
-            self.input.set(String::new());
             self.searching.set(false);
             self.rule.set(false);
+            self.input.set(String::new());
         }
         self.core.update(|d| d.dispatch(action));
         self.refresh();
@@ -118,8 +118,8 @@ impl Model {
                 s.query.clone()
             }
         });
-        self.input.set(String::new());
         self.selected_input.set((!text.is_empty()).then_some(text));
+        self.input.set(String::new());
         action::exec_after(Duration::ZERO, move |_| self.edit.request_focus());
     }
     fn restore_selection(self) {
@@ -184,7 +184,11 @@ impl Model {
         if key.key.repeat && txtreader_core::commands::toggle_shortcut(&text, ctrl) {
             return EventPropagation::Stop;
         }
-        if self.typing.get_untracked() {
+        if self.typing.get_untracked()
+            && (!self.searching.get_untracked()
+                || self.rule.get_untracked()
+                || !commands::window_shortcut(&text, ctrl))
+        {
             return EventPropagation::Continue;
         }
         match (ctrl, text.as_str()) {
@@ -606,10 +610,22 @@ fn reader(core: Desktop) -> impl IntoView {
     // original value for Enter and replace it on the first edit after '/'.
     let selected = model.selected_input;
     floem::reactive::create_updater(
-        move || input.with(|s| !s.is_empty()),
-        move |typed| {
-            if typed {
+        move || {
+            (
+                input.with(|s| !s.is_empty()),
+                selected.with(Option::is_some),
+            )
+        },
+        move |(typed, pending)| {
+            if typed && pending {
                 selected.set(None);
+            } else if !typed
+                && !pending
+                && model.typing.get_untracked()
+                && model.searching.get_untracked()
+                && !model.rule.get_untracked()
+            {
+                model.dispatch(Action::Search(String::new()));
             }
         },
     );
@@ -622,8 +638,8 @@ fn reader(core: Desktop) -> impl IntoView {
         .on_event_cont(EventListener::PointerDown, move |_| {
             model.restore_selection()
         })
-        .on_event_cont(EventListener::KeyDown, move |e| {
-            let Event::KeyDown(event) = e else { return };
+        .on_event_cont(EventListener::KeyUp, move |e| {
+            let Event::KeyUp(event) = e else { return };
             if let Some(value) = selected.get_untracked() {
                 match &event.key.logical_key {
                     Key::Named(NamedKey::Delete | NamedKey::Backspace) => {

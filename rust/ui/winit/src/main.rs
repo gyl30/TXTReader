@@ -48,6 +48,19 @@ enum Field {
 struct Editor {
     field: Field,
     input: String,
+    selected: bool,
+}
+
+impl Editor {
+    fn insert(&mut self, text: &str) {
+        let mut chars = text.chars().filter(|c| !c.is_control()).peekable();
+        if chars.peek().is_some() {
+            if std::mem::take(&mut self.selected) {
+                self.input.clear();
+            }
+            self.input.extend(chars);
+        }
+    }
 }
 
 struct Reader {
@@ -124,7 +137,12 @@ impl Reader {
                         (Field::Find, self.desktop.query().to_owned())
                     }
                 };
-                self.editor = Some(Editor { field, input });
+                let selected = field == Field::Find && !input.is_empty();
+                self.editor = Some(Editor {
+                    field,
+                    input,
+                    selected,
+                });
             }
             Control::Toggle(panel) => {
                 self.panel = if self.panel == panel {
@@ -154,7 +172,9 @@ impl Reader {
         if self.menu.take().is_some() && name == "escape" {
             return;
         }
-        if let Some(edit) = self.editor.as_mut() {
+        if let Some(edit) = self.editor.as_mut()
+            && (edit.field != Field::Find || !commands::window_shortcut(&name, ctrl))
+        {
             match event.logical_key {
                 Key::Named(NamedKey::Escape) => {
                     if edit.field == Field::Find {
@@ -162,21 +182,31 @@ impl Reader {
                     }
                     self.editor = None;
                 }
+                _ if ctrl && name == "a" => edit.selected = !edit.input.is_empty(),
                 _ if ctrl && name == "v" => {
                     if self.clipboard.is_none() {
                         self.clipboard = arboard::Clipboard::new().ok();
                     }
                     if let Some(text) = self.clipboard.as_mut().and_then(|c| c.get_text().ok()) {
-                        edit.input.extend(text.chars().filter(|c| !c.is_control()));
+                        edit.insert(&text);
                     }
                 }
-                Key::Named(NamedKey::Backspace) => {
-                    edit.input.pop();
+                Key::Named(key @ (NamedKey::Backspace | NamedKey::Delete)) => {
+                    let had_input = !edit.input.is_empty();
+                    if std::mem::take(&mut edit.selected) {
+                        edit.input.clear();
+                    } else if key == NamedKey::Backspace {
+                        edit.input.pop();
+                    }
+                    if edit.field == Field::Find && had_input && edit.input.is_empty() {
+                        self.desktop.dispatch(Action::Search(String::new()));
+                    }
                 }
+                Key::Named(NamedKey::End | NamedKey::ArrowRight) => edit.selected = false,
                 Key::Named(NamedKey::Enter) => self.activate(Control::Submit),
                 _ if !ctrl => {
                     if let Some(text) = event.text {
-                        edit.input.extend(text.chars().filter(|c| !c.is_control()));
+                        edit.insert(&text);
                     }
                 }
                 _ => {}
@@ -215,7 +245,12 @@ impl Reader {
             }
             (false, "escape") if self.panel != Panel::Reading => self.panel = Panel::Reading,
             _ => {
+                let fullscreen = self.desktop.fullscreen();
                 self.desktop.key(&name, ctrl, self.modifiers.shift_key());
+                if self.desktop.fullscreen() != fullscreen {
+                    self.editor = None;
+                    self.searching = false;
+                }
             }
         }
     }
@@ -397,7 +432,7 @@ impl ApplicationHandler<AppEvent> for App {
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => ui.key(event),
             WindowEvent::Ime(Ime::Commit(text)) => {
                 if let Some(edit) = &mut ui.editor {
-                    edit.input.push_str(&text);
+                    edit.insert(&text);
                 }
             }
             WindowEvent::MouseInput {

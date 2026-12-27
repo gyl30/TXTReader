@@ -86,7 +86,7 @@ fn key_event(input: &Input, tx: Tx) -> bool {
         EventMsg::Choose
     } else if ctrl && c == Some('r') {
         EventMsg::Rule
-    } else if input.has_focus() {
+    } else if input.has_focus() && !matches!(key, Key::F5 | Key::F11) && !(ctrl && c == Some('p')) {
         match key {
             Key::Enter | Key::KPEnter => EventMsg::Find,
             Key::Escape => EventMsg::HideSearch,
@@ -188,6 +188,12 @@ impl Ui {
         find_bar.set_pad(5);
         let mut search = Input::default();
         search.set_text_size(16);
+        search.set_trigger(fltk::enums::CallbackTrigger::Changed);
+        search.set_callback(move |input| {
+            if input.value().is_empty() {
+                tx.send(Send(Action::Search(String::new())));
+            }
+        });
         button(&mut find_bar, "查找", 52, tx, Find);
         let matches = commands::MATCHES.map(|cmd| {
             let mut b = button(&mut find_bar, cmd.label, 64, tx, Send(cmd.action));
@@ -441,6 +447,7 @@ impl Ui {
         }
         if previous.is_some_and(|p| p.fullscreen != state.fullscreen) {
             self.finding = false;
+            app::set_focus(&self.body.frame);
         }
         let layout_changed = self.tools.visible() != (self.formatting && !state.fullscreen)
             || self.find_bar.visible() != self.finding
@@ -562,7 +569,9 @@ impl Ui {
             for b in &mut self.matches {
                 enabled(b, state.has_matches);
             }
-            self.search.set_value(&state.query);
+            if !self.search.has_focus() {
+                self.search.set_value(&state.query);
+            }
         }
         if !state.loaded {
             return;

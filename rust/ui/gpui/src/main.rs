@@ -229,6 +229,12 @@ impl Reader {
         cx.notify();
     }
 
+    fn clear_empty_query(&mut self, had_input: bool) {
+        if had_input && self.editor.text.is_empty() && matches!(self.editing, Some(Field::Search)) {
+            self.core.dispatch(Action::Search(String::new()));
+        }
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let key = match stroke.key.as_str() {
@@ -247,7 +253,13 @@ impl Reader {
                 return;
             }
         }
-        if self.editing.is_some() {
+        if self.editing.is_some() && self.editor.composing() {
+            return;
+        }
+        let shortcut =
+            matches!(self.editing, Some(Field::Search)) && commands::window_shortcut(key, ctrl);
+        if self.editing.is_some() && !shortcut {
+            let had_input = !self.editor.text.is_empty();
             match (ctrl, key) {
                 (_, "enter") => self.run(Command::Submit, cx),
                 (_, "escape") => self.run(Command::Cancel, cx),
@@ -269,6 +281,7 @@ impl Reader {
                 ),
                 _ => return,
             }
+            self.clear_empty_query(had_input);
             window.notify_text_input_changed(&self.focus);
         } else {
             match (ctrl, key) {
@@ -747,6 +760,7 @@ impl Render for Reader {
             self.focus.focus(window, cx);
         }
         if self.fullscreen != state.fullscreen {
+            self.editing = None;
             self.searching = false;
             self.panel = Panel::Reading;
             self.fullscreen = state.fullscreen;

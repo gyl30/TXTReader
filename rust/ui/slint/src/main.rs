@@ -286,9 +286,18 @@ slint::slint! {
                                 edit:=LineEdit{
                                     placeholder-text:root.editing-rule?"章节正则，留空恢复默认":"搜索全文   /";
                                     horizontal-stretch:1;
+                                    edited(value)=>{if !root.editing-rule && value=="" {root.search("");}}
                                     accepted(value)=>{root.apply-query();}
                                     key-pressed(e)=>{
                                         if e.text==Key.Escape {root.hide-query();return accept;}
+                                        if !root.editing-rule {
+                                            if e.modifiers.control && e.text=="o" {root.command(Command.open);return accept;}
+                                            if e.modifiers.control && e.text=="r" {root.focus-query(true);return accept;}
+                                            if e.text==Key.F5 || e.text==Key.F11 || (e.modifiers.control && e.text=="p") {
+                                                if !e.repeat {root.key(e.text,e.modifiers.control,e.modifiers.shift);}
+                                                return accept;
+                                            }
+                                        }
                                         reject
                                     }
                                 }

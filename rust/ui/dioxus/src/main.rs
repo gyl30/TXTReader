@@ -345,8 +345,11 @@ fn reader() -> Element {
                         onmounted:move |_|{let _=document::eval("document.getElementById('query').focus()");},
                         oninput:move |e| {query.set(e.value());if query.read().is_empty(){send(Action::Search(String::new()));}},
                         onkeydown:move |e| {
-                            e.stop_propagation();
-                            if e.is_composing() { return; }
+                            if e.is_composing() { e.stop_propagation(); return; }
+                            let ctrl = e.modifiers().intersects(Modifiers::CONTROL | Modifiers::META);
+                            if !txtreader_core::commands::window_shortcut(&e.key().to_string().to_lowercase(),ctrl) {
+                                e.stop_propagation();
+                            }
                             if e.key()==Key::Escape {e.prevent_default();toggle(Panel::Find);}
                         }
                     }

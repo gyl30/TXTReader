@@ -1,12 +1,12 @@
 //! libui's safe wrappers do not yet expose attributed drawing or fullscreen.
 //! Keep the native callback table and all raw handles inside this module.
 use super::Message;
-use libui::controls::{Area, Window};
+use libui::controls::{Area, Entry, SearchEntry, Window};
 use libui_ffi::*;
 use std::ops::Range;
 use std::{
     cell::{Cell, RefCell},
-    ffi::CString,
+    ffi::{CStr, CString, c_void},
     sync::mpsc::Sender,
 };
 use txtreader_core::{Action, Screen, tracking::TrackedText};
@@ -14,6 +14,27 @@ use txtreader_core::{Action, Screen, tracking::TrackedText};
 pub fn fullscreen(window: &Window, active: bool) {
     // SAFETY: The application owns a live window on libui's UI thread.
     unsafe { uiWindowSetFullscreen(window.ptr(), active.into()) }
+}
+
+// libui 0.5 omits uiFreeText in both TextEntry::value and SearchEntry::on_changed.
+unsafe fn entry_text(entry: *mut uiEntry) -> String {
+    // SAFETY: a live uiEntry returns an owned NUL-terminated UTF-8 string.
+    unsafe {
+        let text = uiEntryText(entry);
+        let value = CStr::from_ptr(text).to_string_lossy().into_owned();
+        uiFreeText(text);
+        value
+    }
+}
+
+pub fn search_text(input: &SearchEntry) -> String {
+    // SAFETY: SearchEntry wraps a live uiEntry on the UI thread.
+    unsafe { entry_text(input.ptr()) }
+}
+
+pub fn rule_text(input: &Entry) -> String {
+    // SAFETY: Entry wraps a live uiEntry on the UI thread.
+    unsafe { entry_text(input.ptr()) }
 }
 
 // libui passes the address of our first field back to each callback.
@@ -54,6 +75,25 @@ impl Page {
         // for event dispatch and reads the function pointers without modifying them.
         let handler = std::ptr::from_ref(self).cast_mut().cast::<uiAreaHandler>();
         unsafe { Area::from_ui_area(uiNewArea(handler)) }
+    }
+
+    /// # Safety
+    /// Keep this page at a stable address for the lifetime of the search entry.
+    pub unsafe fn watch_search(&self, input: &SearchEntry) {
+        extern "C" fn changed(entry: *mut uiEntry, data: *mut c_void) {
+            // SAFETY: libui supplies the live entry and the sender registered below.
+            unsafe {
+                let text = uiEntryText(entry);
+                let empty = *text == 0;
+                uiFreeText(text);
+                if empty {
+                    let _ = (&*data.cast::<Sender<Message>>()).send(Message::SearchCleared);
+                }
+            }
+        }
+        let data = std::ptr::from_ref(&self.tx).cast_mut().cast();
+        // SAFETY: libui retains the sender pointer until the entry is destroyed.
+        unsafe { uiEntryOnChanged(input.ptr(), Some(changed), data) }
     }
 
     pub fn update(&self, screen: Screen) {

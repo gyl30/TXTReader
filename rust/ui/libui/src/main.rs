@@ -28,6 +28,7 @@ enum Message {
     Open,
     Rule,
     ToggleFind,
+    SearchCleared,
     CloseSearch,
     Context(Option<std::ops::Range<usize>>, u64),
     MarkLine,
@@ -138,12 +139,12 @@ impl Ui {
         find_bar.append(query.clone(), Stretchy);
         let input = query.clone();
         let _search = button(&mut find_bar, "查找", tx, move || {
-            Message::Act(Action::Search(input.value()))
+            Message::Act(Action::Search(page::search_text(&input)))
         });
         let matches = commands::MATCHES.map(|cmd| action(&mut find_bar, tx, cmd.label, cmd.action));
         let _close = button(&mut find_bar, "关闭查找", tx, || Message::CloseSearch);
         #[cfg(target_os = "linux")]
-        gtk_style::search_actions(&query, &_search, &_find);
+        gtk_style::search_actions(&query, &_search, &_find, &_fullscreen, &auto);
         root.append(find_bar.clone(), Compact);
 
         let mut tools = VerticalBox::new();
@@ -175,7 +176,7 @@ impl Ui {
         appearance.append(rule.clone(), Stretchy);
         let pattern = rule.clone();
         let _apply = button(&mut appearance, "应用章节规则", tx, move || {
-            Message::Act(Action::Rule(pattern.value()))
+            Message::Act(Action::Rule(page::rule_text(&pattern)))
         });
         #[cfg(target_os = "linux")]
         gtk_style::rule_actions(&rule, &_apply, &_format);
@@ -527,6 +528,8 @@ fn main() {
     // SAFETY: page is boxed and drops after ui, once no callbacks can run.
     let area = unsafe { page.area() };
     let mut view = Ui::new(&ui, &tx, area);
+    // SAFETY: the boxed page and its sender outlive the UI and the entry.
+    unsafe { page.watch_search(&view.query) };
     view.render(&screen, None);
     #[cfg(all(feature = "tray", target_os = "linux"))]
     let tray = {
@@ -665,6 +668,7 @@ fn main() {
                         gtk_style::read_focus(&view.area);
                     }
                 }
+                Message::SearchCleared => model.dispatch(Action::Search(String::new())),
                 Message::ToggleFind if view.finding => view.hide_search(),
                 Message::ToggleFind => view.find(&screen),
                 Message::CloseSearch => view.close_search(&mut model),

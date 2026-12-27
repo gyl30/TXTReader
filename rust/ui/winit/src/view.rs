@@ -292,13 +292,15 @@ impl Reader {
             );
             let label = match &self.editor {
                 Some(editor) => format!(
-                    "{}    {}▏",
+                    "{}    {}{}{}▏",
                     match editor.field {
                         super::Field::Rule => "章节正则",
                         super::Field::Font => "字体（留空默认）",
                         super::Field::Find => "搜索正文",
                     },
-                    editor.input
+                    if editor.selected { "【" } else { "" },
+                    editor.input,
+                    if editor.selected { "】" } else { "" }
                 ),
                 None => format!("搜索正文    {}", state.query),
             };

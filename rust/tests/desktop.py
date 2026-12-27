@@ -123,6 +123,12 @@ def visual_check(wid, binary):
             return frame
 
     image = wait_for(highlighted, "窄窗口中未显示当前搜索高亮")
+    send("slash")
+    send("ctrl+a", "BackSpace")
+    wait_for(lambda: not highlighted(), "清空后高亮仍在")
+    subprocess.run(["xdotool", "type", "--delay", "90", "moon"], check=True)
+    send("Return")
+    wait_for(highlighted, "清空后无法重新搜索")
     if binary.name == "txtreader-iced":
         assert image.crop((260, 390, 320, 425)).convert("L").getextrema()[0] > 154, "搜索后正文覆盖底栏"
     close_window(wid)
@@ -149,6 +155,17 @@ def fullscreen_search():
         wait_for(lambda: changed_pixels() > 10000, "全屏未显示查找栏")
         send(key)
         wait_for(lambda: changed_pixels() < 1000, f"按 {key} 后未恢复全屏正文")
+    send("slash")
+    wait_for(lambda: changed_pixels() > 10000, "全屏未显示查找栏")
+    send("ctrl+p")
+    wid = wait_for(window, "从查找栏退出全屏后未找到窗口")
+    subprocess.run(["xdotool", "windowfocus", wid], check=True)
+    send("Escape")
+    wait_for(lambda: changed_pixels() > 10000, "查找栏拦截了切换全屏的快捷键")
+    send("ctrl+p")
+    wid = wait_for(window, "重新进入全屏后未找到窗口")
+    subprocess.run(["xdotool", "windowfocus", wid], check=True)
+    wait_for(lambda: changed_pixels() < 1000, "重新进入全屏后未恢复正文")
     find_moon()
     wait_for(lambda: pixels(capture(), (49, 106, 197)) > 1000, "全屏时未显示搜索高亮")
     close_window(wid)

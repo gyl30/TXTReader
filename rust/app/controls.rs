@@ -70,11 +70,7 @@ impl App {
             }
             return;
         }
-        if self.confirm_clear
-            || self.rule_edit.is_some()
-            || self.settings
-            || ctx.text_edit_focused()
-        {
+        if self.confirm_clear || self.rule_edit.is_some() || self.settings {
             self.prefix = None;
             return;
         }
@@ -105,6 +101,14 @@ impl App {
         let Some(reader) = &mut self.reader else {
             return;
         };
+        if toggle(Key::F5, Modifiers::NONE) {
+            reader.scrolling = !reader.scrolling;
+            return;
+        }
+        if ctx.text_edit_focused() {
+            self.prefix = None;
+            return;
+        }
         for (key, dir) in [(Key::D, 0.5), (Key::U, -0.5), (Key::F, 1.), (Key::B, -1.)] {
             if command(key) {
                 reader.view.scroll_pages(dir);
@@ -138,8 +142,6 @@ impl App {
             reader.view.jump(0);
         } else if pressed(Key::End) || (mods.shift && pressed(Key::G)) {
             reader.view.jump(reader.book.text.len());
-        } else if toggle(Key::F5, Modifiers::NONE) {
-            reader.scrolling = !reader.scrolling;
         } else if pressed(Key::N) {
             reader.next_match(mods.shift);
             self.reveal = true;

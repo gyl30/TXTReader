@@ -194,3 +194,7 @@ pub fn keep_search_open(fullscreen: bool, query: &str) -> bool {
 pub fn toggle_shortcut(key: &str, ctrl: bool) -> bool {
     matches!((key, ctrl), ("f5" | "f11", false) | ("p", true))
 }
+
+pub fn window_shortcut(key: &str, ctrl: bool) -> bool {
+    toggle_shortcut(key, ctrl) || matches!((key, ctrl), ("o" | "r", true))
+}

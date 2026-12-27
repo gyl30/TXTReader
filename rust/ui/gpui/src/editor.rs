@@ -16,6 +16,9 @@ impl Editor {
         self.marked = None;
         self.select_all();
     }
+    pub fn composing(&self) -> bool {
+        self.marked.is_some()
+    }
     pub fn select_all(&mut self) {
         self.selection = 0..self.text.encode_utf16().count();
     }
@@ -122,7 +125,9 @@ impl EntityInputHandler for Reader {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let had_input = !self.editor.text.is_empty();
         self.editor.replace(range, text);
+        self.clear_empty_query(had_input);
         cx.notify();
     }
     fn replace_and_mark_text_in_range(

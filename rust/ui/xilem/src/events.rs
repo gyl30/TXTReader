@@ -219,6 +219,16 @@ impl<D> Window<D> {
         let Some(root) = self.masonry.roots().next() else {
             return false;
         };
+        let ctrl = self.mods.control_key() || self.mods.super_key();
+        let key = match &event.logical_key {
+            Key::Character(text) => text.to_lowercase(),
+            Key::Named(NamedKey::Space) => " ".to_string(),
+            Key::Named(name) => format!("{name:?}")
+                .to_ascii_lowercase()
+                .trim_start_matches("arrow")
+                .to_string(),
+            _ => return false,
+        };
         if root
             .focused_widget()
             .and_then(|id| root.get_widget(id))
@@ -231,18 +241,10 @@ impl<D> Window<D> {
                     .send(Input::Key("escape".into(), false, false));
                 return true;
             }
-            return false;
+            if !txtreader_core::commands::window_shortcut(&key, ctrl) {
+                return false;
+            }
         }
-        let ctrl = self.mods.control_key() || self.mods.super_key();
-        let key = match &event.logical_key {
-            Key::Character(text) => text.to_lowercase(),
-            Key::Named(NamedKey::Space) => " ".to_string(),
-            Key::Named(name) => format!("{name:?}")
-                .to_ascii_lowercase()
-                .trim_start_matches("arrow")
-                .to_string(),
-            _ => return false,
-        };
         if event.repeat && txtreader_core::commands::toggle_shortcut(&key, ctrl) {
             return true;
         }

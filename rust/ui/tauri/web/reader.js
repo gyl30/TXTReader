@@ -237,7 +237,10 @@ document.onkeydown = event => {
     if (key === "escape" && !state?.clear_pending && (!$("#searchbar").hidden || !$("#settings").hidden)) {
         showPanel(); event.preventDefault(); return;
     }
-    if (event.target.matches("input:not([type=range])")) return;
+    if (event.target.matches("input:not([type=range])")) {
+        const shortcut = ctrl ? ["o", "r", "p"].includes(key) : key === "f5" || key === "f11";
+        if (event.target !== query || !shortcut) return;
+    }
     if (event.repeat && (ctrl ? key === "p" : key === "f5" || key === "f11")) {
         event.preventDefault();
         return;

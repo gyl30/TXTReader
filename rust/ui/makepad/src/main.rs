@@ -506,6 +506,14 @@ impl App {
             self.close_search(cx);
             return;
         }
+        if self
+            .ui
+            .text_input(id!(query))
+            .changed(a)
+            .is_some_and(|text| text.is_empty())
+        {
+            self.run(cx, Search(String::new()));
+        }
         if self.ui.button(id!(find)).clicked(a)
             || self.ui.text_input(id!(query)).returned(a).is_some()
         {
@@ -567,11 +575,19 @@ impl App {
                 return;
             }
             self.options = false;
-        } else if (self.searching && cx.has_key_focus(self.ui.text_input(id!(query)).area()))
-            || (self.options && cx.has_key_focus(self.ui.text_input(id!(rule)).area()))
-            || (self.options && cx.has_key_focus(self.ui.text_input(id!(family)).area()))
-        {
-            return;
+        } else {
+            let editing_options = self.options
+                && (cx.has_key_focus(self.ui.text_input(id!(rule)).area())
+                    || cx.has_key_focus(self.ui.text_input(id!(family)).area()));
+            let editing_query =
+                self.searching && cx.has_key_focus(self.ui.text_input(id!(query)).area());
+            let shortcut = matches!(
+                (ctrl, key.key_code),
+                (true, KeyO | KeyP | KeyR) | (false, F5 | F11)
+            );
+            if editing_options || (editing_query && !shortcut) {
+                return;
+            }
         }
         let name = match key.key_code {
             KeyO if ctrl => {

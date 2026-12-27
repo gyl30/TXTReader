@@ -140,8 +140,8 @@ pub fn welcome(window: &libui::controls::Window, title: &Label, open: &Button, r
     // SAFETY: GTK copies the names of these live widgets on the UI thread.
     unsafe {
         let window = libui_ffi::uiControlHandle(window.ptr().cast()) as Handle;
-        bind_key::<0x6f, false>(window, open);
-        bind_key::<0x72, false>(window, rule);
+        bind_key::<0x6f, true>(window, open);
+        bind_key::<0x72, true>(window, rule);
         gtk_widget_set_name(
             libui_ffi::uiControlHandle(title.ptr().cast()) as Handle,
             c"reader-heading".as_ptr(),
@@ -278,11 +278,20 @@ pub fn rule_actions(input: &Entry, apply: &Button, cancel: &Button) {
     bind_key::<0xff1b, true>(entry, cancel);
 }
 
-pub fn search_actions(input: &SearchEntry, search: &Button, toggle: &Button) {
+pub fn search_actions(
+    input: &SearchEntry,
+    search: &Button,
+    toggle: &Button,
+    fullscreen: &Button,
+    auto: &Button,
+) {
     // SAFETY: libui's Unix backend exposes a GtkSearchEntry here.
     let entry = unsafe { libui_ffi::uiControlHandle(input.ptr().cast()) as Handle };
     bind_key::<0xff0d, false>(entry, search);
     bind_key::<0xff1b, true>(entry, toggle);
+    bind_key::<0x70, true>(entry, fullscreen);
+    bind_key::<0xffc8, true>(entry, fullscreen);
+    bind_key::<0xffc2, true>(entry, auto);
 }
 
 pub fn focus_list(list: &Combobox) {

@@ -25,6 +25,7 @@ enum Message {
     ChooseFont,
     Key(String, bool, bool),
     SearchFocus,
+    SearchCleared,
     HideSearch,
     CloseSearch,
     Context(i32, i32),
@@ -153,6 +154,14 @@ impl Ui {
             .placeholder_text("搜索全文   /")
             .hexpand(true)
             .build();
+        let clear = tx.clone();
+        search.connect_changed(move |input| {
+            if input.text().is_empty()
+                && input.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN)
+            {
+                let _ = clear.send(Message::SearchCleared);
+            }
+        });
         let find = tx.clone();
         search.connect_activate(move |input| {
             let _ = find.send(Message::Act(Action::Search(input.text().to_string())));
@@ -314,7 +323,6 @@ impl Ui {
                 (_, _, _) if k == gdk::Key::Escape && find_panel.is_visible() => {
                     Message::HideSearch
                 }
-                (_, _, true) => return Propagation::Proceed,
                 (false, _, false)
                     if k == gdk::Key::Delete
                         && marks.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN) =>
@@ -324,7 +332,7 @@ impl Ui {
                     };
                     Message::DeleteSelected(row.index() as usize)
                 }
-                (false, Some('/'), _) => Message::SearchFocus,
+                (false, Some('/'), false) => Message::SearchFocus,
                 _ => {
                     let name = match k {
                         gdk::Key::Page_Down => "pagedown".into(),
@@ -347,6 +355,9 @@ impl Ui {
                             _ => return Propagation::Proceed,
                         },
                     };
+                    if focused && !commands::window_shortcut(&name, ctrl) {
+                        return Propagation::Proceed;
+                    }
                     if commands::toggle_shortcut(&name, ctrl)
                         && held.replace(Some(code)) == Some(code)
                     {
@@ -616,7 +627,13 @@ impl Ui {
             for b in &self.matches {
                 b.set_sensitive(s.has_matches);
             }
-            self.search.set_text(&s.query);
+            if !self
+                .search
+                .state_flags()
+                .contains(gtk::StateFlags::FOCUS_WITHIN)
+            {
+                self.search.set_text(&s.query);
+            }
         }
         if old.is_none_or(|p| p.items_revision != s.items_revision) {
             while let Some(row) = self.list.first_child() {
@@ -835,6 +852,7 @@ fn main() {
                         _ => {}
                     }
                 }
+                Message::SearchCleared => model.dispatch(Action::Search(String::new())),
                 Message::Act(Action::Search(query)) => {
                     ui.find_bar
                         .set_visible(commands::keep_search_open(screen.fullscreen, &query));

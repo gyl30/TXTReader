@@ -384,3 +384,18 @@ fn opening_typography_preserves_saved_values_between_steps() {
     assert_eq!(prefs.line_spacing, 1.25);
     assert!(prefs.fixed_width.is_none());
 }
+
+#[test]
+fn window_commands_are_active_while_typing_a_search() {
+    let ctx = egui::Context::default();
+    let mut app = reading("山川\n".repeat(50));
+    press(&mut app, &ctx, Key::Slash, "/");
+    press(&mut app, &ctx, Key::M, "m");
+    assert_eq!(app.input, "m");
+    assert!(app.history.current().bookmarks.is_empty());
+    press(&mut app, &ctx, Key::F5, "");
+    assert!(app.reader.as_ref().unwrap().scrolling);
+    key_down(&mut app, &ctx, Key::P, egui::Modifiers::COMMAND);
+    assert!(app.fullscreen && !app.search_open);
+    assert_eq!(app.input, "m");
+}
