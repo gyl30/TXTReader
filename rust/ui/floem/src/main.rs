@@ -312,7 +312,7 @@ impl Model {
             .style(move |st| {
                 st.width(6)
                     .height_full()
-                    .flex_shrink(0.)
+                    .flex_shrink(0_f32)
                     .cursor(floem::style::CursorStyle::ColResize)
                     .hover(|st| {
                         st.background(color(self.screen.with(|s| s.theme.palette().border)))
@@ -440,7 +440,7 @@ impl Model {
                 s.with(|s| s.sidebar_width),
                 self.window_width.get() - 12.,
             ))
-            .flex_shrink(0.)
+            .flex_shrink(0_f32)
             .background(color(
                 s.with(|a| a.theme.reader_palette(a.paper, a.ink).sidebar),
             ))
@@ -451,23 +451,29 @@ impl Model {
     }
 }
 
-fn tick(model: Model) {
-    let interval = if model.screen.with_untracked(|s| s.scrolling) {
-        24
-    } else {
-        100
-    };
-    action::exec_after(Duration::from_millis(interval), move |_| {
-        let Some(active) = model
-            .screen
-            .try_with_untracked(|s| s.map(|s| s.dynamic || s.scrolling || s.busy))
-        else {
+fn install_updates(model: Model, rows: Rows) {
+    let appearance = floem::reactive::Trigger::new();
+    model.core.with_untracked(|core| {
+        core.on_theme_change(move || floem::ext_event::register_ext_trigger(appearance));
+    });
+    let scheduled = Rc::new(std::cell::Cell::new(false));
+    floem::reactive::create_effect(move |_| {
+        appearance.track();
+        // The measured last row can require a second layout after rendering.
+        rows.track();
+        let (scrolling, active) = model.screen.with(|s| (s.scrolling, s.dynamic || s.busy));
+        if scheduled.get() || !(scrolling || active || model.core.with_untracked(Desktop::busy)) {
             return;
-        };
-        if active || model.core.with_untracked(Desktop::busy) {
-            model.dispatch(Action::Tick);
         }
-        tick(model);
+        scheduled.set(true);
+        let scheduled = scheduled.clone();
+        let interval = if scrolling { 24 } else { 100 };
+        action::exec_after(Duration::from_millis(interval), move |_| {
+            scheduled.set(false);
+            if model.screen.try_with_untracked(|s| s.is_some()) {
+                model.dispatch(Action::Tick);
+            }
+        });
     });
 }
 
@@ -920,7 +926,7 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
             .items_center()
             .apply_if(!model.chrome(), |st| st.hide())
     });
-    tick(model);
+    install_updates(model, rows);
     model.page.request_focus();
     use floem::window::ResizeDirection::*;
     v_stack((

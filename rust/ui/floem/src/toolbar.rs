@@ -86,7 +86,7 @@ impl Model {
             )
             .style(move |st| {
                 st.items_center()
-                    .flex_shrink(0.)
+                    .flex_shrink(0_f32)
                     .apply_if(settings(), |st| st.hide())
             })
         };
@@ -100,10 +100,10 @@ impl Model {
                 }
             })
             .style(move |st| st.padding_horiz(6).apply_if(!settings(), |st| st.hide())),
-            empty().style(move |st| st.flex_grow(1.).apply_if(settings(), |st| st.hide())),
+            empty().style(move |st| st.flex_grow(1_f32).apply_if(settings(), |st| st.hide())),
             search.style(move |st| {
                 st.min_width(toolbar::SEARCH_MIN as f32)
-                    .flex_grow(1.)
+                    .flex_grow(1_f32)
                     .apply_if(!settings(), |st| st.max_width(toolbar::SEARCH_MAX as f32))
             }),
             tools(true),

@@ -136,7 +136,7 @@ impl Model {
         )
         .style(move |st| {
             st.width_full()
-                .flex_shrink(0.)
+                .flex_shrink(0_f32)
                 .apply_if(!self.chrome(), |st| st.hide())
         })
     }
