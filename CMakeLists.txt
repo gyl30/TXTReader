@@ -78,6 +78,7 @@ add_library(txtreader_app STATIC
     src/ui/dialogs.cpp
     src/ui/qt_text_translator.cpp
     src/ui/reader_appearance.cpp
+    src/ui/reader_toolbar.cpp
     src/ui/reading_sidebar.cpp
     src/ui/theme_icons.cpp
     src/ui/themes/themes.qrc

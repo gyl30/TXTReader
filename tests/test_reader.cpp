@@ -796,6 +796,66 @@ class test_reader : public QObject
         QVERIFY(r.search_input->isVisible());
     }
 
+    void toolbar_switches_all_commands_together()
+    {
+        reader r;
+        r.open_and_wait(write_book("toolbar-icons.txt", 5, 40));
+        auto* bar = r.window->findChild<QToolBar*>();
+        const auto check = [&](Qt::ToolButtonStyle expected)
+        {
+            QCOMPARE(bar->toolButtonStyle(), expected);
+            QVERIFY(!bar->findChild<QToolButton*>("qt_toolbar_ext_button")->isVisible());
+            QVERIFY(r.search_input->isVisible());
+            QVERIFY(bar->rect().contains(r.search_input->geometry()));
+            int count = 0;
+            for (auto* action : bar->actions())
+            {
+                if (action->text().isEmpty())
+                {
+                    continue;
+                }
+                auto* button = qobject_cast<QToolButton*>(bar->widgetForAction(action));
+                QVERIFY2(button && button->isVisible() && bar->rect().contains(button->geometry()), qPrintable(action->text()));
+                QCOMPARE(button->toolButtonStyle(), expected);
+                QVERIFY(!button->toolTip().isEmpty());
+                const auto image = button->icon().pixmap(24).toImage();
+                QVERIFY2(!image.isNull(), qPrintable(action->text()));
+                QImage blank(image.size(), image.format());
+                blank.fill(Qt::transparent);
+                QVERIFY2(image != blank, qPrintable(action->text()));
+                ++count;
+            }
+            QCOMPARE(count, 18);
+        };
+
+        r.window->resize(1, 1);
+        reader::settle();
+        QCOMPARE(r.window->size(), r.window->minimumSize());
+        check(Qt::ToolButtonIconOnly);
+        auto* scroll = bar->widgetForAction(r.find_action("自动滚动"));
+        const auto icon = r.find_action("自动滚动")->icon();
+        QVERIFY(icon.pixmap(24, QIcon::Normal, QIcon::Off).toImage() != icon.pixmap(24, QIcon::Normal, QIcon::On).toImage());
+        QTest::mouseClick(scroll, Qt::LeftButton);
+        QVERIFY(r.find_action("停止滚动"));
+        QTest::mouseClick(scroll, Qt::LeftButton);
+        QVERIFY(r.find_action("自动滚动"));
+
+        r.search_input->setText("测试");
+        for (int i = 0; i < app_themes().size(); ++i)
+        {
+            QTest::mouseClick(bar->widgetForAction(r.find_action("切换主题")), Qt::LeftButton);
+            reader::settle();
+            check(Qt::ToolButtonIconOnly);
+        }
+        r.click_action("搜索");
+        QCOMPARE(r.window->focusWidget(), r.search_input);
+        r.window->resize(2000, 600);
+        reader::settle();
+        check(Qt::ToolButtonTextOnly);
+        QCOMPARE(r.window->focusWidget(), r.search_input);
+        QCOMPARE(r.search_input->text(), QString("测试"));
+    }
+
     void theme_switch_keeps_toolbar_button_geometry()
     {
         reader r;

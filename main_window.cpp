@@ -14,7 +14,6 @@
 #include <QSplitter>
 #include <QVBoxLayout>
 #include <QTimer>
-#include <QToolBar>
 #include <QToolButton>
 
 #include "log.h"
@@ -26,11 +25,11 @@
 #include "src/ui/dialogs.h"
 #include "src/ui/plain_text.h"
 #include "src/ui/reader_appearance.h"
+#include "src/ui/reader_toolbar.h"
 #include "src/ui/reading_sidebar.h"
 #include "src/ui/reading_splitter.h"
 #include "src/ui/reading_status_bar.h"
 #include "src/ui/theme_icons.h"
-#include "src/ui/toolbar_viewport.h"
 #include "src/ui/window_chrome.h"
 
 static constexpr int kMinimumReadingWidth = 160;
@@ -57,7 +56,7 @@ main_window::main_window(app_state* app_state, settings_manager* settings_manage
     window_chrome::install(this);
     apply_theme();
     tray_icon_->show();
-    setMinimumSize(720, 430);
+    setMinimumHeight(430);
     resize(1024, 768);
     setWindowTitle(kApplicationTitle);
     set_reading_actions_enabled(false);
@@ -142,49 +141,48 @@ void main_window::setup_shortcuts()
 
 void main_window::setup_tool_bar()
 {
-    auto* bar = new QToolBar("主工具栏");
-    bar->setMovable(false);
-    bar->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    tools_ = new reader_toolbar();
+    const auto add_command = [this](const QString& text, const QString& icon, auto callback)
+    {
+        connect(tools_->add_command(text, icon), &QAction::triggered, this, callback);
+    };
     open_file_action_ = add_window_action("打开", QKeySequence::Open);
-    bar->addAction(open_file_action_);
+    tools_->add_command(open_file_action_, "open");
     recent_files_menu_ = new QMenu(this);
     recent_files_menu_->setToolTipsVisible(true);
-    auto* recent = bar->addAction("最近");
+    auto* recent = tools_->add_command("最近", "recent");
     recent->setMenu(recent_files_menu_);
-    auto* recent_button = qobject_cast<QToolButton*>(bar->widgetForAction(recent));
+    auto* recent_button = qobject_cast<QToolButton*>(tools_->widgetForAction(recent));
     recent_button->setPopupMode(QToolButton::InstantPopup);
-    toggle_list_action_ = bar->addAction("目录");
-    bar->addSeparator();
+    toggle_list_action_ = tools_->add_command("目录", "contents");
+    tools_->addSeparator();
 
-    bar->addAction("设置字体", this, &main_window::on_select_font_dialog);
-    bar->addAction("字体+", this, [this]() { change_font_size(2.0); });
-    bar->addAction("字体-", this, [this]() { change_font_size(-2.0); });
-    bar->addAction("行距+", this, [this]() { change_line_spacing(0.1); });
-    bar->addAction("行距-", this, [this]() { change_line_spacing(-0.1); });
-    bar->addAction("字距+", this, [this]() { change_letter_spacing(0.5); });
-    bar->addAction("字距-", this, [this]() { change_letter_spacing(-0.5); });
-    bar->addSeparator();
+    add_command("设置字体", "font", &main_window::on_select_font_dialog);
+    add_command("字体+", "font-larger", [this]() { change_font_size(2.0); });
+    add_command("字体-", "font-smaller", [this]() { change_font_size(-2.0); });
+    add_command("行距+", "line-taller", [this]() { change_line_spacing(0.1); });
+    add_command("行距-", "line-shorter", [this]() { change_line_spacing(-0.1); });
+    add_command("字距+", "spacing-wider", [this]() { change_letter_spacing(0.5); });
+    add_command("字距-", "spacing-narrower", [this]() { change_letter_spacing(-0.5); });
+    tools_->addSeparator();
 
     scroll_action_ = add_window_action("自动滚动", Qt::Key_F5);
     scroll_action_->setAutoRepeat(false);
     scroll_action_->setCheckable(true);
-    bar->addAction(scroll_action_);
+    tools_->add_command(scroll_action_, "scroll", "stop");
     // 设置保存的是滚动一像素的间隔，间隔越小速度越快。
-    bar->addAction("加速", this, [this]() { settings_manager_->set_auto_scroll_speed(settings_manager_->get_auto_scroll_speed() - 1); });
-    bar->addAction("减速", this, [this]() { settings_manager_->set_auto_scroll_speed(settings_manager_->get_auto_scroll_speed() + 1); });
-    bar->addSeparator();
-    dynamic_background_action_ = bar->addAction("动态背景");
+    add_command("加速", "faster", [this]() { settings_manager_->set_auto_scroll_speed(settings_manager_->get_auto_scroll_speed() - 1); });
+    add_command("减速", "slower", [this]() { settings_manager_->set_auto_scroll_speed(settings_manager_->get_auto_scroll_speed() + 1); });
+    tools_->addSeparator();
+    dynamic_background_action_ = tools_->add_command("动态背景", "animate");
     dynamic_background_action_->setCheckable(true);
     dynamic_background_action_->setToolTip("开启动态背景");
-    bar->widgetForAction(dynamic_background_action_)->setStyleSheet("QToolButton:checked { background: rgba(76, 145, 210, 0.16); }");
-    switch_background_action_ = bar->addAction("切换背景");
+    tools_->widgetForAction(dynamic_background_action_)->setStyleSheet("QToolButton:checked { background: rgba(76, 145, 210, 0.16); }");
+    switch_background_action_ = tools_->add_command("切换背景", "background");
     auto* theme = add_window_action("切换主题", QKeySequence("Ctrl+T"));
-    bar->addAction(theme);
+    tools_->add_command(theme, "theme");
     connect(theme, &QAction::triggered, this, &main_window::switch_to_next_theme);
 
-    auto* spacer = new QWidget();
-    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    bar->addWidget(spacer);
     search_input_ = new QLineEdit();
     search_input_->setObjectName("searchInput");
     search_input_->setPlaceholderText("搜索...");
@@ -194,13 +192,11 @@ void main_window::setup_tool_bar()
     clear_search_action_->setToolTip("清除");
     clear_search_action_->setVisible(false);
     connect(clear_search_action_, &QAction::triggered, search_input_, &QLineEdit::clear);
-    search_input_->setMinimumWidth(60);
-    search_input_->setMaximumWidth(150);
-    bar->addWidget(search_input_);
+    tools_->add_search_field(search_input_);
     find_prev_action_ = add_window_action("上一个", QKeySequence("Shift+N"));
     find_next_action_ = add_window_action("下一个", QKeySequence("N"));
-    bar->addActions({find_prev_action_, find_next_action_});
-    tools_ = new toolbar_viewport(bar, search_input_);
+    tools_->add_command(find_prev_action_, "previous");
+    tools_->add_command(find_next_action_, "next");
 }
 
 void main_window::change_font_size(qreal delta)
@@ -329,7 +325,6 @@ void main_window::toggle_full_screen() { setWindowState(windowState() ^ Qt::Wind
 void main_window::focus_search()
 {
     tools_->show();
-    tools_->ensureWidgetVisible(search_input_, 160, 0);
     search_input_->setFocus(Qt::ShortcutFocusReason);
     search_input_->selectAll();
 }
@@ -410,6 +405,7 @@ void main_window::perform_auto_scroll()
 void main_window::on_auto_scroll_toggled(bool enabled)
 {
     scroll_action_->setText(enabled ? "停止滚动" : "自动滚动");
+    scroll_action_->setToolTip(enabled ? "停止滚动（F5）" : "自动滚动（F5）");
     if (enabled)
     {
         auto_scroll_timer_->start();
@@ -475,6 +471,7 @@ void main_window::apply_theme()
     clear_search_action_->setIcon(load_theme_icon(theme_icon::clear));
     apply_background();
     tools_->update_metrics();
+    setMinimumWidth(qMax(720, tools_->minimumSizeHint().width() + contentsMargins().left() + contentsMargins().right()));
 }
 
 void main_window::apply_background()

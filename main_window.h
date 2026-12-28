@@ -17,9 +17,9 @@ class QElapsedTimer;
 class QLineEdit;
 class QMenu;
 class QSplitter;
-class toolbar_viewport;
 class QTimer;
 class novel_view;
+class reader_toolbar;
 class reading_sidebar;
 class reading_status_bar;
 
@@ -137,7 +137,7 @@ class main_window : public QMainWindow
     reading_sidebar* sidebar_;
     novel_view* novel_view_;
 
-    toolbar_viewport* tools_;
+    reader_toolbar* tools_;
     QAction* search_action_;
     QAction* toggle_list_action_;
     QAction* open_file_action_;

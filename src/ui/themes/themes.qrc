@@ -10,6 +10,25 @@
         <file>icons/macos/app.svg</file>
         <file>icons/macos/warning.svg</file>
         <file>icons/macos/clear.svg</file>
+        <file>icons/toolbar/animate.svg</file>
+        <file>icons/toolbar/background.svg</file>
+        <file>icons/toolbar/contents.svg</file>
+        <file>icons/toolbar/faster.svg</file>
+        <file>icons/toolbar/font.svg</file>
+        <file>icons/toolbar/font-larger.svg</file>
+        <file>icons/toolbar/font-smaller.svg</file>
+        <file>icons/toolbar/line-shorter.svg</file>
+        <file>icons/toolbar/line-taller.svg</file>
+        <file>icons/toolbar/next.svg</file>
+        <file>icons/toolbar/open.svg</file>
+        <file>icons/toolbar/previous.svg</file>
+        <file>icons/toolbar/recent.svg</file>
+        <file>icons/toolbar/scroll.svg</file>
+        <file>icons/toolbar/slower.svg</file>
+        <file>icons/toolbar/spacing-narrower.svg</file>
+        <file>icons/toolbar/spacing-wider.svg</file>
+        <file>icons/toolbar/stop.svg</file>
+        <file>icons/toolbar/theme.svg</file>
         <file>xp.qss</file>
         <file>xp_arrow_down.xpm</file>
         <file>xp_arrow_up.xpm</file>

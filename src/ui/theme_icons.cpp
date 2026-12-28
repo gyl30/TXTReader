@@ -22,6 +22,20 @@ static QString file_name(theme_icon icon)
     return {};
 }
 
+static void add_svg(QIcon& result, const QByteArray& svg, QIcon::State state)
+{
+    QSvgRenderer renderer(svg);
+    for (const int size : {16, 18, 24, 32, 36, 48, 64, 128})
+    {
+        QPixmap pixmap(size, size);
+        pixmap.fill(Qt::transparent);
+        QPainter painter(&pixmap);
+        renderer.render(&painter);
+        painter.end();
+        result.addPixmap(pixmap, QIcon::Normal, state);
+    }
+}
+
 QIcon load_theme_icon(theme_icon icon)
 {
     const app_theme& theme = current_theme();
@@ -38,16 +52,30 @@ QIcon load_theme_icon(theme_icon icon)
     svg.replace("@on_accent", theme.accent_text.name().toLatin1());
     svg.replace("@muted", theme.muted_text.name().toLatin1());
 
-    QSvgRenderer renderer(svg);
     QIcon result;
-    for (const int size : {16, 24, 32, 48, 64, 128})
+    add_svg(result, svg, QIcon::Off);
+    return result;
+}
+
+QIcon load_toolbar_icon(const QString& name, const QString& checked_name, const QColor& color)
+{
+    QIcon result;
+    const auto add = [&](const QString& file_name, QIcon::State state)
     {
-        QPixmap pixmap(size, size);
-        pixmap.fill(Qt::transparent);
-        QPainter painter(&pixmap);
-        renderer.render(&painter);
-        painter.end();
-        result.addPixmap(pixmap);
+        QFile file(QString(":/themes/icons/toolbar/%1.svg").arg(file_name));
+        if (!file.open(QIODevice::ReadOnly))
+        {
+            LOG_ERROR("open toolbar icon {} failed", file.fileName().toStdString());
+            return;
+        }
+        QByteArray svg = file.readAll();
+        svg.replace("currentColor", color.name().toLatin1());
+        add_svg(result, svg, state);
+    };
+    add(name, QIcon::Off);
+    if (!checked_name.isEmpty())
+    {
+        add(checked_name, QIcon::On);
     }
     return result;
 }
