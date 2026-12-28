@@ -136,13 +136,11 @@ void app_controller::on_file_loaded(quint64 request_id, const novel_load_result&
     }
     if (!result.error.isEmpty())
     {
-        main_window_->show_welcome_page();
         main_window_->set_status_message("打开失败: " + result.error, "");
         return;
     }
     if (result.chapters.isEmpty())
     {
-        main_window_->show_welcome_page();
         main_window_->set_status_message("文件为空", "");
         return;
     }

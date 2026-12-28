@@ -96,6 +96,7 @@ reading_sidebar::reading_sidebar(QWidget* parent)
     search_list_->setModel(search_model_);
 
     tabs_->setObjectName("sidebarTabs");
+    tabs_->hide();
     tabs_->setDrawBase(false);
     tabs_->setExpanding(true);
     tabs_->setFocusPolicy(Qt::NoFocus);
@@ -118,7 +119,12 @@ reading_sidebar::reading_sidebar(QWidget* parent)
     bookmark_list_->addAction(remove_bookmark);
     bookmark_list_->setContextMenuPolicy(Qt::ActionsContextMenu);
 
-    connect(tabs_, &QTabBar::currentChanged, pages_, &QStackedWidget::setCurrentIndex);
+    connect(tabs_, &QTabBar::currentChanged, this, [this](int index)
+    {
+        pages_->setCurrentIndex(index);
+        // 普通阅读时目录直接顶到工具栏，查看书签或搜索结果时才需要切页。
+        tabs_->setVisible(current_page() != page::chapters || search_model_->rowCount() > 0);
+    });
     connect(chapter_list_, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) { emit chapter_selected(chapter_list_->row(item)); });
     connect(bookmark_list_, &QListView::clicked, this, [this](const QModelIndex& index) { emit bookmark_selected(index.row()); });
     connect(search_list_, &QListView::clicked, this, [this](const QModelIndex& index) { emit search_result_selected(index.row()); });
@@ -150,7 +156,11 @@ void reading_sidebar::set_current_chapter(int index)
 
 void reading_sidebar::set_bookmarks(int count, const entry_source& source) { bookmark_model_->reset(count, source); }
 
-void reading_sidebar::set_search_results(int count, const entry_source& source) { search_model_->reset(count, source); }
+void reading_sidebar::set_search_results(int count, const entry_source& source)
+{
+    search_model_->reset(count, source);
+    tabs_->setVisible(current_page() != page::chapters || count > 0);
+}
 
 void reading_sidebar::set_current_search_result(int index)
 {

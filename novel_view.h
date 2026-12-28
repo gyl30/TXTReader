@@ -121,6 +121,7 @@ class novel_view : public QAbstractScrollArea
     int pending_scroll_up_ = 0;
 
     reading_style style_;
+    QFont heading_font_;
     reading_background background_ = reading_backgrounds().first();
     qreal column_left_ = 0.0;
     qreal column_width_ = 0.0;

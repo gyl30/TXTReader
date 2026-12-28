@@ -17,13 +17,11 @@ class QElapsedTimer;
 class QLineEdit;
 class QMenu;
 class QSplitter;
-class QStackedWidget;
+class toolbar_viewport;
 class QTimer;
-class QToolBar;
 class novel_view;
 class reading_sidebar;
 class reading_status_bar;
-class welcome_page;
 
 class main_window : public QMainWindow
 {
@@ -35,7 +33,6 @@ class main_window : public QMainWindow
 
     void set_status_message(const QString& chapter_text, const QString& progress_text);
     void show_transient_status_message(const QString& message, int timeout = 0);
-    void show_welcome_page();
     void clear_novel_view();
     void append_chapter_to_view(int chapter_index, const QString& content);
     void prepend_chapter_to_view(int chapter_index, const QString& content);
@@ -119,7 +116,6 @@ class main_window : public QMainWindow
     void apply_reading_style();
     void apply_theme();
     void apply_background();
-    void show_reading_page();
     void show_bookmarks();
     void show_reading_menu(const QPoint& global_position, const txtreader::parser::TextLine& line);
     [[nodiscard]] QString progress_text(qsizetype text_offset) const;
@@ -132,27 +128,17 @@ class main_window : public QMainWindow
     QElapsedTimer* transition_start_time_;
     QTimer* color_change_timer_;
     QTimer* background_animation_timer_;
-    bool is_dynamic_background_ = false;
 
     QTimer* auto_scroll_timer_;
     QTimer* auto_save_timer_;
     QTimer* sidebar_save_timer_;
 
-    QStackedWidget* pages_;
-    welcome_page* welcome_page_;
     QSplitter* splitter_;
     reading_sidebar* sidebar_;
     novel_view* novel_view_;
 
-    QToolBar* main_tool_bar_;
-    QToolBar* search_bar_;
-    QAction* next_chapter_;
-    QAction* previous_chapter_;
-    QAction* bookmark_action_;
+    toolbar_viewport* tools_;
     QAction* search_action_;
-    QAction* rule_action_;
-    QAction* full_screen_action_;
-    QList<QAction*> speed_actions_;
     QAction* toggle_list_action_;
     QAction* open_file_action_;
     QMenu* recent_files_menu_;
@@ -162,7 +148,6 @@ class main_window : public QMainWindow
     QAction* find_next_action_;
     QAction* scroll_action_;
     QAction* dynamic_background_action_;
-    QAction* switch_theme_action_;
     QAction* switch_background_action_;
     QList<QAction*> motion_actions_;
 

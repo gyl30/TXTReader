@@ -54,7 +54,12 @@ novel_view::novel_view(QWidget* parent) : QAbstractScrollArea(parent)
 void novel_view::set_reading_style(const reading_style& style)
 {
     style_ = style;
+    // 字体对话框返回的样式名（如 Bold）会优先于字重，排版时只覆盖副本。
+    style_.font.setStyleName({});
+    style_.font.setWeight(QFont::Light);
     style_.font.setLetterSpacing(QFont::AbsoluteSpacing, style.letter_spacing);
+    heading_font_ = style_.font;
+    heading_font_.setWeight(QFont::Normal);
     relayout_and_redraw();
 }
 
@@ -66,6 +71,12 @@ void novel_view::set_background(const reading_background& background)
 
 void novel_view::update_column()
 {
+    if (style_.max_chars_per_line <= 0)
+    {
+        column_left_ = 0;
+        column_width_ = qMax(1, viewport()->width());
+        return;
+    }
     const qreal available = qMax(1.0, viewport()->width() - (2 * kMinimumMargin));
     const qreal char_width = QFontMetricsF(style_.font).horizontalAdvance("国");
     // 取整数个字宽，否则不足一个字的余量会全部留在右侧，看起来偏左
@@ -483,8 +494,8 @@ void novel_view::layout_chapter(chapter_layout& chapter, const QString& content,
             paragraph_layout para;
             const QString text = line.trimmed().toString();
             para.is_heading = has_heading && chapter.paragraphs.isEmpty() && text.size() <= kMaxHeadingLength;
-            para.indent_length = para.is_heading ? 0 : static_cast<int>(kIndent.size());
-            para.text_layout = std::make_shared<QTextLayout>(para.is_heading ? text : kIndent + text);
+            para.indent_length = static_cast<int>(kIndent.size());
+            para.text_layout = std::make_shared<QTextLayout>(kIndent + text);
             para.source_offset = line_start + std::distance(line.begin(), text_start);
             QTextOption option;
             option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
@@ -498,13 +509,12 @@ void novel_view::layout_chapter(chapter_layout& chapter, const QString& content,
 
 void novel_view::layout_paragraphs(chapter_layout& chapter) const
 {
-    const QFont& font = style_.font;
-    const qreal paragraph_spacing = font.pointSizeF();
+    const qreal paragraph_spacing = style_.font.pointSizeF();
 
-    chapter.height = chapter.paragraphs.isEmpty() ? 0 : QFontMetricsF(font).height();
+    chapter.height = 0;
     for (auto& para : chapter.paragraphs)
     {
-        para.text_layout->setFont(font);
+        para.text_layout->setFont(para.is_heading ? heading_font_ : style_.font);
         para.text_layout->beginLayout();
         para.height = 0;
         while (true)

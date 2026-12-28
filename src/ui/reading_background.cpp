@@ -4,7 +4,7 @@
 
 static reading_background light_background(const QString& id, const QString& name, const QColor& color)
 {
-    const QColor text("#2B2622");
+    const QColor text(Qt::black);
     return {id, name, color, text, text, QColor("#7A5230"), QColor("#FFFFFF")};
 }
 

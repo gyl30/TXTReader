@@ -12,7 +12,7 @@
 #include <QMimeData>
 #include <QScrollBar>
 #include <QSplitter>
-#include <QStackedWidget>
+#include <QVBoxLayout>
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
@@ -22,14 +22,16 @@
 #include "novel_view.h"
 #include "src/encoding/file_name_repair.h"
 #include "src/parser/excerpt.h"
-#include "src/ui/current_theme.h"
+#include "src/ui/app_theme.h"
 #include "src/ui/dialogs.h"
 #include "src/ui/plain_text.h"
+#include "src/ui/reader_appearance.h"
 #include "src/ui/reading_sidebar.h"
+#include "src/ui/reading_splitter.h"
 #include "src/ui/reading_status_bar.h"
 #include "src/ui/theme_icons.h"
+#include "src/ui/toolbar_viewport.h"
 #include "src/ui/window_chrome.h"
-#include "src/ui/welcome_page.h"
 
 static constexpr int kMinimumReadingWidth = 160;
 static constexpr int kSwitchNoticeDuration = 1500;
@@ -52,12 +54,14 @@ main_window::main_window(app_state* app_state, settings_manager* settings_manage
     setup_timers();
     setup_connections();
     apply_reading_style();
+    window_chrome::install(this);
     apply_theme();
     tray_icon_->show();
-    window_chrome::install(this);
     setMinimumSize(720, 430);
-    resize(1100, 768);
-    show_welcome_page();
+    resize(1024, 768);
+    setWindowTitle(kApplicationTitle);
+    set_reading_actions_enabled(false);
+    set_status_message("就绪", "进度: --%");
 }
 
 main_window::~main_window() { delete transition_start_time_; }
@@ -74,26 +78,22 @@ void main_window::setup_ui()
     novel_view_->setObjectName("novelView");
     novel_view_->setMinimumWidth(kMinimumReadingWidth);
 
-    splitter_ = new QSplitter(Qt::Horizontal);
-    splitter_->setObjectName("readingSplitter");
-    splitter_->setHandleWidth(1);
-    splitter_->setChildrenCollapsible(false);
+    splitter_ = new reading_splitter();
     splitter_->addWidget(sidebar_);
     splitter_->addWidget(novel_view_);
     splitter_->setStretchFactor(1, 1);
     const int sidebar_width = settings_manager_->get_sidebar_width();
     splitter_->setSizes({sidebar_width, 1024 - sidebar_width});
 
-    welcome_page_ = new welcome_page();
-    welcome_page_->set_recent_files(settings_manager_->get_recent_files());
-
-    pages_ = new QStackedWidget(this);
-    pages_->addWidget(welcome_page_);
-    pages_->addWidget(splitter_);
-    setCentralWidget(pages_);
-
     setup_shortcuts();
     setup_tool_bar();
+    auto* content = new QWidget();
+    auto* layout = new QVBoxLayout(content);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    layout->addWidget(tools_);
+    layout->addWidget(splitter_, 1);
+    setCentralWidget(content);
     setup_status_bar();
     on_app_state_search_results_changed();
 }
@@ -109,11 +109,12 @@ QAction* main_window::add_window_action(const QString& text, const QKeySequence&
 
 void main_window::setup_shortcuts()
 {
-    full_screen_action_ = add_window_action("全屏", QKeySequence("Ctrl+P"));
-    full_screen_action_->setAutoRepeat(false);
-    connect(full_screen_action_, &QAction::triggered, this, &main_window::toggle_full_screen);
-    rule_action_ = add_window_action("章节规则", QKeySequence("Ctrl+R"));
-    connect(rule_action_, &QAction::triggered, this, [this]() { emit regex_dialog_triggered(); });
+    auto* full_screen = add_window_action("全屏", QKeySequence("Ctrl+P"));
+    full_screen->setAutoRepeat(false);
+    connect(full_screen, &QAction::triggered, this, &main_window::toggle_full_screen);
+    auto* rule = add_window_action("章节规则", QKeySequence("Ctrl+R"));
+    rule->setAutoRepeat(false);
+    connect(rule, &QAction::triggered, this, &main_window::regex_dialog_triggered);
     search_action_ = add_window_action("搜索", QKeySequence("/"));
     connect(search_action_, &QAction::triggered, this, &main_window::focus_search);
     connect(add_window_action("退出", Qt::Key_Escape), &QAction::triggered, this, &main_window::on_escape);
@@ -124,7 +125,6 @@ void main_window::setup_shortcuts()
         QAction* action = add_window_action(text, QKeySequence(keys));
         connect(action, &QAction::triggered, this, move);
         motion_actions_.append(action);
-        return action;
     };
     add_motion("向下一行", "J", [this]() { novel_view_->scroll_by_lines(1); });
     add_motion("向上一行", "K", [this]() { novel_view_->scroll_by_lines(-1); });
@@ -134,77 +134,57 @@ void main_window::setup_shortcuts()
     add_motion("向上一页", "Ctrl+B", [this]() { novel_view_->scroll_by_pages(-1); });
     add_motion("全书开头", "G,G", [this]() { emit book_start_triggered(); });
     add_motion("全书末尾", "Shift+G", [this]() { emit book_end_triggered(); });
-    next_chapter_ = add_motion("下一章", "],]", [this]() { on_load_next_chapter_action(); });
-    bookmark_action_ = add_motion("添加或删除书签", "M", [this]() { emit bookmark_toggled(novel_view_->top_line()); });
+    add_motion("下一章", "],]", [this]() { on_load_next_chapter_action(); });
+    add_motion("添加或删除书签", "M", [this]() { emit bookmark_toggled(novel_view_->top_line()); });
     add_motion("书签列表", "'", [this]() { show_bookmarks(); });
-    previous_chapter_ = add_motion("上一章", "[,[", [this]() { on_load_previous_chapter_action(); });
+    add_motion("上一章", "[,[", [this]() { on_load_previous_chapter_action(); });
 }
 
 void main_window::setup_tool_bar()
 {
-    main_tool_bar_ = addToolBar("主工具栏");
-    main_tool_bar_->setMovable(false);
-
+    auto* bar = new QToolBar("主工具栏");
+    bar->setMovable(false);
+    bar->setToolButtonStyle(Qt::ToolButtonTextOnly);
     open_file_action_ = add_window_action("打开", QKeySequence::Open);
-    main_tool_bar_->addAction(open_file_action_);
-    const auto menu_button = [this](const QString& text)
-    {
-        auto* action = main_tool_bar_->addAction(text);
-        auto* menu = new QMenu(this);
-        action->setMenu(menu);
-        auto* button = qobject_cast<QToolButton*>(main_tool_bar_->widgetForAction(action));
-        button->setPopupMode(QToolButton::InstantPopup);
-        return menu;
-    };
-    recent_files_menu_ = menu_button("最近");
+    bar->addAction(open_file_action_);
+    recent_files_menu_ = new QMenu(this);
     recent_files_menu_->setToolTipsVisible(true);
-    toggle_list_action_ = main_tool_bar_->addAction("目录");
-    toggle_list_action_->setCheckable(true);
-    toggle_list_action_->setChecked(true);
-    main_tool_bar_->addSeparator();
-    previous_chapter_->setIconText("上章");
-    next_chapter_->setIconText("下章");
-    bookmark_action_->setIconText("书签");
-    main_tool_bar_->addActions({previous_chapter_, next_chapter_, bookmark_action_});
-    main_tool_bar_->addSeparator();
+    auto* recent = bar->addAction("最近");
+    recent->setMenu(recent_files_menu_);
+    auto* recent_button = qobject_cast<QToolButton*>(bar->widgetForAction(recent));
+    recent_button->setPopupMode(QToolButton::InstantPopup);
+    toggle_list_action_ = bar->addAction("目录");
+    bar->addSeparator();
+
+    bar->addAction("设置字体", this, &main_window::on_select_font_dialog);
+    bar->addAction("字体+", this, [this]() { change_font_size(2.0); });
+    bar->addAction("字体-", this, [this]() { change_font_size(-2.0); });
+    bar->addAction("行距+", this, [this]() { change_line_spacing(0.1); });
+    bar->addAction("行距-", this, [this]() { change_line_spacing(-0.1); });
+    bar->addAction("字距+", this, [this]() { change_letter_spacing(0.5); });
+    bar->addAction("字距-", this, [this]() { change_letter_spacing(-0.5); });
+    bar->addSeparator();
+
+    scroll_action_ = add_window_action("自动滚动", Qt::Key_F5);
+    scroll_action_->setAutoRepeat(false);
+    scroll_action_->setCheckable(true);
+    bar->addAction(scroll_action_);
+    // 设置保存的是滚动一像素的间隔，间隔越小速度越快。
+    bar->addAction("加速", this, [this]() { settings_manager_->set_auto_scroll_speed(settings_manager_->get_auto_scroll_speed() - 1); });
+    bar->addAction("减速", this, [this]() { settings_manager_->set_auto_scroll_speed(settings_manager_->get_auto_scroll_speed() + 1); });
+    bar->addSeparator();
+    dynamic_background_action_ = bar->addAction("动态背景");
+    dynamic_background_action_->setCheckable(true);
+    dynamic_background_action_->setToolTip("开启动态背景");
+    bar->widgetForAction(dynamic_background_action_)->setStyleSheet("QToolButton:checked { background: rgba(76, 145, 210, 0.16); }");
+    switch_background_action_ = bar->addAction("切换背景");
+    auto* theme = add_window_action("切换主题", QKeySequence("Ctrl+T"));
+    bar->addAction(theme);
+    connect(theme, &QAction::triggered, this, &main_window::switch_to_next_theme);
 
     auto* spacer = new QWidget();
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    main_tool_bar_->addWidget(spacer);
-    main_tool_bar_->addAction(search_action_);
-    auto* style = menu_button("排版");
-    style->addAction("设置字体", this, &main_window::on_select_font_dialog);
-    style->addAction("字体+", this, [this]() { change_font_size(2.0); });
-    style->addAction("字体-", this, [this]() { change_font_size(-2.0); });
-    style->addAction("行距+", this, [this]() { change_line_spacing(0.1); });
-    style->addAction("行距-", this, [this]() { change_line_spacing(-0.1); });
-    style->addAction("字距+", this, [this]() { change_letter_spacing(0.5); });
-    style->addAction("字距-", this, [this]() { change_letter_spacing(-0.5); });
-    style->addSeparator();
-    switch_theme_action_ = style->addAction("切换主题");
-    switch_background_action_ = style->addAction("切换背景");
-    dynamic_background_action_ = style->addAction("开启动态背景");
-    dynamic_background_action_->setCheckable(true);
-
-    scroll_action_ = add_window_action("自动滚动", Qt::Key_F5);
-    scroll_action_->setCheckable(true);
-    scroll_action_->setAutoRepeat(false);
-    scroll_action_->setIconText("滚动");
-    main_tool_bar_->addAction(scroll_action_);
-    // 设置保存的是滚动一像素的间隔，间隔越小速度越快。
-    speed_actions_ = {
-        main_tool_bar_->addAction("减速", this, [this]() { settings_manager_->set_auto_scroll_speed(settings_manager_->get_auto_scroll_speed() + 1); }),
-        main_tool_bar_->addAction("加速", this, [this]() { settings_manager_->set_auto_scroll_speed(settings_manager_->get_auto_scroll_speed() - 1); })};
-    for (auto* speed : std::as_const(speed_actions_))
-    {
-        speed->setVisible(false);
-    }
-    menu_button("更多")->addActions({rule_action_, full_screen_action_});
-
-    addToolBarBreak();
-    search_bar_ = addToolBar("查找");
-    search_bar_->setMovable(false);
-    search_bar_->hide();
+    bar->addWidget(spacer);
     search_input_ = new QLineEdit();
     search_input_->setObjectName("searchInput");
     search_input_->setPlaceholderText("搜索...");
@@ -214,19 +194,13 @@ void main_window::setup_tool_bar()
     clear_search_action_->setToolTip("清除");
     clear_search_action_->setVisible(false);
     connect(clear_search_action_, &QAction::triggered, search_input_, &QLineEdit::clear);
-    search_input_->setMinimumWidth(100);
-    search_input_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    search_bar_->addWidget(search_input_);
-    search_bar_->addAction("查找", this, &main_window::submit_search);
+    search_input_->setMinimumWidth(60);
+    search_input_->setMaximumWidth(150);
+    bar->addWidget(search_input_);
     find_prev_action_ = add_window_action("上一个", QKeySequence("Shift+N"));
     find_next_action_ = add_window_action("下一个", QKeySequence("N"));
-    search_bar_->addActions({find_prev_action_, find_next_action_});
-    search_bar_->addAction("关闭查找", this, [this]()
-    {
-        search_input_->clear();
-        leave_search();
-        search_bar_->hide();
-    });
+    bar->addActions({find_prev_action_, find_next_action_});
+    tools_ = new toolbar_viewport(bar, search_input_);
 }
 
 void main_window::change_font_size(qreal delta)
@@ -269,11 +243,8 @@ void main_window::setup_timers()
 void main_window::setup_connections()
 {
     connect(open_file_action_, &QAction::triggered, this, [this]() { emit open_file_triggered(); });
-    connect(welcome_page_, &welcome_page::open_requested, this, [this]() { emit open_file_triggered(); });
-    // 打开文件会重建最近列表，等列表自己的点击处理结束后再执行
-    connect(welcome_page_, &welcome_page::recent_file_requested, this, &main_window::open_recent_file_triggered, Qt::QueuedConnection);
     connect(scroll_action_, &QAction::toggled, this, &main_window::on_auto_scroll_toggled);
-    connect(toggle_list_action_, &QAction::toggled, sidebar_, &QWidget::setVisible);
+    connect(toggle_list_action_, &QAction::triggered, this, [this]() { sidebar_->setVisible(sidebar_->isHidden()); });
     connect(sidebar_, &reading_sidebar::chapter_selected, this, &main_window::chapter_selected);
     connect(sidebar_, &reading_sidebar::bookmark_selected, this, &main_window::bookmark_selected);
     connect(sidebar_, &reading_sidebar::bookmark_removal_requested, this, &main_window::bookmark_removal_requested);
@@ -308,7 +279,6 @@ void main_window::setup_connections()
 
     connect(recent_files_menu_, &QMenu::aboutToShow, this, &main_window::populate_recent_files_menu);
     connect(dynamic_background_action_, &QAction::toggled, this, &main_window::on_dynamic_background_toggled);
-    connect(switch_theme_action_, &QAction::triggered, this, &main_window::switch_to_next_theme);
     connect(switch_background_action_, &QAction::triggered, this, &main_window::switch_to_next_background);
 
     connect(app_state_, &app_state::cleared, this, &main_window::on_app_state_cleared);
@@ -322,10 +292,6 @@ void main_window::setup_connections()
     connect(settings_manager_, &settings_manager::theme_changed, this, &main_window::apply_theme);
     connect(settings_manager_, &settings_manager::background_changed, this, &main_window::apply_background);
     connect(settings_manager_, &settings_manager::auto_scroll_speed_changed, auto_scroll_timer_, qOverload<int>(&QTimer::setInterval));
-    connect(settings_manager_,
-            &settings_manager::recent_files_changed,
-            this,
-            [this]() { welcome_page_->set_recent_files(settings_manager_->get_recent_files()); });
 }
 
 void main_window::closeEvent(QCloseEvent* event)
@@ -348,9 +314,12 @@ void main_window::changeEvent(QEvent* event)
     if (event->type() == QEvent::WindowStateChange)
     {
         const bool full_screen = isFullScreen();
-        main_tool_bar_->setVisible(!full_screen);
+        tools_->setVisible(!full_screen);
         status_bar_->setVisible(!full_screen);
-        search_bar_->hide();
+        if (search_input_->hasFocus())
+        {
+            novel_view_->setFocus();
+        }
     }
     QMainWindow::changeEvent(event);
 }
@@ -359,7 +328,8 @@ void main_window::toggle_full_screen() { setWindowState(windowState() ^ Qt::Wind
 
 void main_window::focus_search()
 {
-    search_bar_->show();
+    tools_->show();
+    tools_->ensureWidgetVisible(search_input_, 160, 0);
     search_input_->setFocus(Qt::ShortcutFocusReason);
     search_input_->selectAll();
 }
@@ -372,7 +342,7 @@ void main_window::submit_search()
 
 void main_window::leave_search()
 {
-    search_bar_->setVisible(!isFullScreen() && !search_input_->text().isEmpty());
+    tools_->setVisible(!isFullScreen());
     // 焦点离开输入框，单键快捷键才能生效
     search_input_->clearFocus();
     novel_view_->setFocus();
@@ -380,10 +350,9 @@ void main_window::leave_search()
 
 void main_window::on_escape()
 {
-    if (search_bar_->isVisible())
+    if (search_input_->hasFocus() || (isFullScreen() && tools_->isVisible()))
     {
         leave_search();
-        search_bar_->hide();
     }
     else if (isFullScreen())
     {
@@ -440,12 +409,7 @@ void main_window::perform_auto_scroll()
 
 void main_window::on_auto_scroll_toggled(bool enabled)
 {
-    for (auto* speed : std::as_const(speed_actions_))
-    {
-        speed->setVisible(enabled);
-    }
     scroll_action_->setText(enabled ? "停止滚动" : "自动滚动");
-    scroll_action_->setIconText(enabled ? "停止" : "滚动");
     if (enabled)
     {
         auto_scroll_timer_->start();
@@ -464,8 +428,7 @@ void main_window::change_to_next_color_scheme()
 
 void main_window::on_dynamic_background_toggled(bool enabled)
 {
-    is_dynamic_background_ = enabled;
-    dynamic_background_action_->setText(enabled ? "关闭动态背景" : "开启动态背景");
+    dynamic_background_action_->setToolTip(enabled ? "关闭动态背景" : "开启动态背景");
     switch_background_action_->setEnabled(!enabled);
     if (enabled)
     {
@@ -505,29 +468,29 @@ void main_window::switch_to_next_background()
 
 void main_window::apply_theme()
 {
-    set_current_theme(find_app_theme(settings_manager_->get_theme_id()));
+    apply_reader_theme(this, find_app_theme(settings_manager_->get_theme_id()));
     const QIcon icon = load_theme_icon(theme_icon::app);
     QApplication::setWindowIcon(icon);
     tray_icon_->set_icon(icon);
     clear_search_action_->setIcon(load_theme_icon(theme_icon::clear));
     apply_background();
+    tools_->update_metrics();
 }
 
 void main_window::apply_background()
 {
-    const reading_background selected = find_reading_background(settings_manager_->get_background_id());
-    if (!is_dynamic_background_)
+    reading_background paper = find_reading_background(settings_manager_->get_background_id());
+    if (dynamic_background_action_->isChecked())
     {
-        novel_view_->set_background(selected);
-        return;
+        constexpr int transition_duration_ms = 5000;
+        const qreal progress = qMin(static_cast<qreal>(transition_start_time_->elapsed()) / transition_duration_ms, 1.0);
+        const bool dark = paper.is_dark();
+        const QList<QColor>& colors = dynamic_background_colors(dark);
+        paper = find_reading_background(dark ? "charcoal" : "cream");
+        paper.color = interpolate_color(colors[scheme_index_ % colors.size()], colors[(scheme_index_ + 1) % colors.size()], progress);
     }
-    constexpr int transition_duration_ms = 5000;
-    const qreal progress = qMin(static_cast<qreal>(transition_start_time_->elapsed()) / transition_duration_ms, 1.0);
-    const bool dark = selected.is_dark();
-    const QList<QColor>& colors = dynamic_background_colors(dark);
-    reading_background background = find_reading_background(dark ? "charcoal" : "cream");    // 只沿用文字颜色
-    background.color = interpolate_color(colors[scheme_index_ % colors.size()], colors[(scheme_index_ + 1) % colors.size()], progress);
-    novel_view_->set_background(background);
+    apply_reader_paper(this, paper);
+    novel_view_->set_background(paper);
 }
 
 void main_window::populate_recent_files_menu()
@@ -568,33 +531,14 @@ void main_window::on_select_font_dialog()
 
 void main_window::apply_reading_style() { novel_view_->set_reading_style(settings_manager_->get_reading_style()); }
 
-void main_window::show_welcome_page()
-{
-    pages_->setCurrentWidget(welcome_page_);
-    setWindowTitle(kApplicationTitle);
-    scroll_action_->setChecked(false);
-    set_reading_actions_enabled(false);
-    set_status_message("", "");
-}
-
-void main_window::show_reading_page()
-{
-    pages_->setCurrentWidget(splitter_);
-    set_reading_actions_enabled(true);
-    novel_view_->setFocus();
-}
-
 void main_window::set_reading_actions_enabled(bool enabled)
 {
     toggle_list_action_->setEnabled(enabled);
     search_action_->setEnabled(enabled);
-    if (!enabled)
-    {
-        search_bar_->hide();
-    }
+    search_input_->setEnabled(enabled);
     scroll_action_->setEnabled(enabled);
     dynamic_background_action_->setEnabled(enabled);
-    switch_background_action_->setEnabled(enabled && !is_dynamic_background_);
+    switch_background_action_->setEnabled(enabled && !dynamic_background_action_->isChecked());
     for (QAction* action : std::as_const(motion_actions_))
     {
         action->setEnabled(enabled);
@@ -650,7 +594,7 @@ void main_window::on_app_state_cleared()
     search_input_->clear();
     scroll_action_->setChecked(false);
     setWindowTitle(kApplicationTitle);    // 解析成功后才换成新书名
-    show_reading_page();
+    set_reading_actions_enabled(false);
 }
 
 void main_window::on_app_state_chapters_loaded()
@@ -662,6 +606,8 @@ void main_window::on_app_state_chapters_loaded()
         titles.append(chapter.title);
     }
     sidebar_->set_chapters(titles);
+    set_reading_actions_enabled(true);
+    novel_view_->setFocus();
 }
 
 void main_window::on_app_state_current_chapter_index_changed(int index) { sidebar_->set_current_chapter(index); }
@@ -749,7 +695,7 @@ void main_window::show_reading_menu(const QPoint& global_position, const txtread
 
 void main_window::show_bookmarks()
 {
-    toggle_list_action_->setChecked(true);
+    sidebar_->show();
     sidebar_->show_page(reading_sidebar::page::bookmarks);
 }
 

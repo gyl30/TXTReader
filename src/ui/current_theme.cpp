@@ -28,32 +28,56 @@ static QString load_extra_style_sheet(const QString& path)
     return QString::fromUtf8(file.readAll());
 }
 
-static QString build_style_sheet(const app_theme& theme)
+static QString apply_theme_colors(QString sheet, const app_theme& theme)
 {
-    QString sheet = R"(
-        #titleBar, QToolBar, QStatusBar, #readingSidebar { background: @chrome; border: none; }
-        #readingSidebar QAbstractItemView { background: transparent; border: none; }
-        #sidebarTabs::tab { color: @muted; background: transparent; border: none; border-bottom: 2px solid transparent; padding: 6px 0; }
-        #sidebarTabs::tab:hover { color: @text; background: @hover; }
-        #sidebarTabs::tab:selected { color: @text; border-bottom-color: @accent; }
-        QToolBar { border-bottom: 1px solid @line; padding: 0 6px; spacing: 0; }
-        QStatusBar { border-top: 1px solid @line; }
-        QStatusBar::item { border: none; }
-        QStatusBar QLabel { color: @muted; border: 1px solid transparent; padding: 3px 6px; }
-        #statusSearch, #statusProgress { border-left-color: @line; padding-left: 10px; }
-        #statusSearch { padding-right: 10px; }
-        QToolBar::separator { background: @line; width: 1px; margin: 6px 4px; }
-        QToolBar > QToolButton { color: @text; background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 3px 0; }
-        QToolBar > QToolButton:hover { background: @hover; }
-        QToolBar > QToolButton:focus { border-color: @accent; }
-        QToolBar > QToolButton:disabled { color: @muted; }
-        QToolBar > QToolButton::menu-indicator { image: none; }
+    sheet.replace("@text", theme.text.name());
+    sheet.replace("@muted", theme.muted_text.name());
+    sheet.replace("@accent", theme.accent.name());
+    sheet.replace("@on_accent", theme.accent_text.name());
+    sheet.replace("@hover", translucent(theme.text, 0.07));
+    sheet.replace("@selected", translucent(theme.accent, 0.20));
+    sheet.replace("@line", translucent(theme.text, 0.22));
+    sheet.replace("@chrome", translucent(theme.text, 0.05));    // 正文以外的区域略深一点
+    return sheet;
+}
+
+QString window_bars_style_sheet(const app_theme& theme)
+{
+    return apply_theme_colors(R"(
+        #titleBar { background: @chrome; border: none; }
         #windowTitle { color: @text; }
         #titleBar QToolButton { color: @text; background: transparent; border: none; border-radius: 0; }
         #titleBar QToolButton:hover { background: @hover; }
         #titleBar QToolButton:pressed { background: @selected; }
         #titleBar QToolButton#windowClose:hover { background: #C42B1C; }
         #titleBar QToolButton#windowClose:pressed { background: #A32318; }
+
+        QToolBar { background: transparent; border: none; border-bottom: 1px solid transparent; padding: 0 6px; spacing: 0; }
+        QToolBar::separator { background: @line; width: 1px; margin: 6px 4px; }
+        QToolBar > QToolButton { background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 3px 0; }
+        QToolBar > QToolButton:hover { background: @hover; }
+        QToolBar > QToolButton::menu-indicator { image: none; }
+        #searchInput { margin: 2px 4px; padding: 0 6px; }
+    )", theme);
+}
+
+static QString build_style_sheet(const app_theme& theme)
+{
+    QString sheet = R"(
+        QStatusBar, #readingSidebar { background: @chrome; border: none; }
+        #readingSidebar QAbstractItemView { background: transparent; border: none; }
+        #sidebarTabs::tab { color: @muted; background: transparent; border: none; border-bottom: 2px solid transparent; padding: 6px 0; }
+        #sidebarTabs::tab:hover { color: @text; background: @hover; }
+        #sidebarTabs::tab:selected { color: @text; border-bottom-color: @accent; }
+        QToolBar { background: @chrome; border-bottom-color: @line; }
+        QStatusBar { border-top: 1px solid @line; }
+        QStatusBar::item { border: none; }
+        QStatusBar QLabel { color: @muted; border: 1px solid transparent; padding: 3px 6px; }
+        #statusSearch, #statusProgress { border-left-color: @line; padding-left: 10px; }
+        #statusSearch { padding-right: 10px; }
+        QToolBar > QToolButton { color: @text; }
+        QToolBar > QToolButton:focus { border-color: @accent; }
+        QToolBar > QToolButton:disabled { color: @muted; }
 
         #novelView, #welcomeRecentList { background: transparent; border: none; }
         #readingSidebar QAbstractItemView::item, #welcomeRecentList::item { color: @text; padding: 6px; border-left: 3px solid transparent; }
@@ -74,7 +98,6 @@ static QString build_style_sheet(const app_theme& theme)
 
         QLineEdit { color: @text; background: @hover; border: 1px solid @line; border-radius: 4px; padding: 3px 6px; }
         QLineEdit:focus { border-color: @accent; }
-        #searchInput { margin: 2px 4px; padding: 0 6px; }
         QPushButton { color: @text; background: @hover; border: 1px solid @line; border-radius: 4px; padding: 5px 18px; }
         QPushButton:hover { background: @selected; }
         QPushButton:focus { border-color: @accent; }
@@ -91,15 +114,7 @@ static QString build_style_sheet(const app_theme& theme)
         #welcomeOpenButton { color: @on_accent; background: @accent; border: 2px solid transparent; border-radius: 4px; padding: 8px 20px; }
         #welcomeOpenButton:hover, #welcomeOpenButton:focus { border-color: @text; }
     )";
-    sheet.replace("@text", theme.text.name());
-    sheet.replace("@muted", theme.muted_text.name());
-    sheet.replace("@accent", theme.accent.name());
-    sheet.replace("@on_accent", theme.accent_text.name());
-    sheet.replace("@hover", translucent(theme.text, 0.07));
-    sheet.replace("@selected", translucent(theme.accent, 0.20));
-    sheet.replace("@line", translucent(theme.text, 0.22));
-    sheet.replace("@chrome", translucent(theme.text, 0.05));    // 正文以外的区域略深一点
-    return sheet + load_extra_style_sheet(theme.extra_style_sheet);
+    return window_bars_style_sheet(theme) + apply_theme_colors(sheet, theme) + load_extra_style_sheet(theme.extra_style_sheet);
 }
 
 static app_theme& stored_theme()
