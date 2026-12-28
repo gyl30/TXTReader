@@ -31,11 +31,6 @@ pub(super) fn caption(s: &Screen, width: f32, window: &Window) -> Div {
                 .bg(gradient(top, bottom)),
         );
     }
-    let title = s
-        .title
-        .trim_end_matches(" · TXTReader")
-        .trim_end_matches(".txt")
-        .to_owned();
     bar = bar.child(
         div()
             .absolute()
@@ -46,7 +41,7 @@ pub(super) fn caption(s: &Screen, width: f32, window: &Window) -> Div {
             .items_center()
             .when(mac, |v| v.justify_center())
             .text_color(rgb(p.title_text))
-            .child(div().truncate().child(title)),
+            .child(div().truncate().child(s.title.clone())),
     );
     for (button, x) in layout.buttons {
         let (label, glyph) = match button {

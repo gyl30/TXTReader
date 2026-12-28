@@ -17,7 +17,7 @@ use txtreader_core::{
 
 fn main() {
     let window = WindowBuilder::new()
-        .with_title("TXTReader")
+        .with_title(txtreader_core::APPLICATION_TITLE)
         .with_decorations(false)
         .with_inner_size(LogicalSize::new(1024., 768.))
         .with_min_inner_size(LogicalSize::new(720., 430.));
@@ -363,12 +363,6 @@ fn reader() -> Element {
     );
     let scrolling = s.scrolling;
     let frame_style = frame::style(&s);
-    let caption = s
-        .title
-        .strip_suffix(" · TXTReader")
-        .unwrap_or(&s.title)
-        .trim_end_matches(".txt")
-        .to_owned();
     let clear_label = s.clear_label();
     rsx! {
         style { {include_str!("../../tauri/web/reader.css")} }
@@ -382,7 +376,7 @@ fn reader() -> Element {
                 if let Some(file)=e.data_transfer().files().first(){send(Action::DropFile(file.path()));}
             },
             if !fullscreen {
-                frame::TitleBar {title:caption,theme}
+                frame::TitleBar {title:s.title.clone(),theme}
             }
             div {class:"toolbar",
                 if !fullscreen || panel()==Panel::Find {

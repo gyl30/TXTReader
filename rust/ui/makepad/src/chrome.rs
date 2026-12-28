@@ -15,6 +15,21 @@ fn decorate(window: u32) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn set_title(window: u32, title: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let (conn, _) = x11rb::connect(None)?;
+    let name = conn.intern_atom(false, b"_NET_WM_NAME")?;
+    let utf8 = conn.intern_atom(false, b"UTF8_STRING")?;
+    conn.change_property8(
+        PropMode::REPLACE,
+        window,
+        name.reply()?.atom,
+        utf8.reply()?.atom,
+        title.as_bytes(),
+    )?
+    .check()?;
+    Ok(())
+}
+
 fn toggle_maximized(window: u32) -> Result<(), Box<dyn std::error::Error>> {
     let (conn, screen) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen].root;
@@ -46,6 +61,7 @@ impl App {
             Ok(()) => {
                 self.chrome = Some(Ok(xid));
                 if let Some(s) = self.snapshot.as_ref() {
+                    self.sync_title(&s.title);
                     self.update_caption(cx, s);
                 }
             }
@@ -53,6 +69,14 @@ impl App {
                 self.chrome = Some(Err(()));
                 eprintln!("使用系统标题栏，{error}");
             }
+        }
+    }
+
+    pub(super) fn sync_title(&self, title: &str) {
+        if let Some(Ok(window)) = self.chrome
+            && let Err(err) = set_title(window, title)
+        {
+            eprintln!("无法设置窗口标题，{err}");
         }
     }
 
@@ -83,12 +107,7 @@ impl App {
             live! {height:(height), draw_bg:{color:(top),middle:(mid),bottom:(bottom)}},
         );
         let title = self.ui.label(id!(book_title));
-        title.set_text(
-            cx,
-            s.title
-                .trim_end_matches(" · TXTReader")
-                .trim_end_matches(".txt"),
-        );
+        title.set_text(cx, &s.title);
         self.ui.view(id!(title_space)).apply_over(
             cx,
             live! {padding:{left:(left),right:(right)},align:{x:(align),y:0.5}},

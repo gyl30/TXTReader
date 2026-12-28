@@ -459,7 +459,12 @@ impl ApplicationHandler<AppEvent> for App {
                 ui.modifiers = m.state();
                 return;
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => ui.key(event),
+            // Focus gain can replay a key held in another window.
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if event.state.is_pressed() => ui.key(event),
             WindowEvent::Ime(Ime::Commit(text)) => {
                 if let Some(edit) = &mut ui.editor {
                     edit.insert(&text);

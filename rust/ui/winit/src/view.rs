@@ -327,11 +327,7 @@ impl Reader {
         let p = self.theme.reader_palette(state.paper, state.ink);
         self.canvas.fill(Bounds(0., 0., width, height), p.window);
         if tools {
-            let title = state
-                .title
-                .strip_suffix(" · TXTReader")
-                .unwrap_or(&state.title);
-            self.caption(width, title.trim_end_matches(".txt"), &p);
+            self.caption(width, &state.title, &p);
         }
         let hint = if tools || self.editor.is_some() {
             self.command_row(&state, width, top - 35.)

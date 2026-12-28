@@ -113,13 +113,9 @@ impl App {
                     ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
                 }
                 let title = if self.reader.is_some() {
-                    self.history
-                        .current()
-                        .display_name()
-                        .trim_end_matches(".txt")
-                        .to_owned()
+                    self.history.current().book_title()
                 } else {
-                    "TXT 小说阅读器".to_owned()
+                    txtreader_core::APPLICATION_TITLE
                 };
                 let text_rect = if mac {
                     rect.shrink2(vec2(84., 0.))

@@ -21,11 +21,35 @@ def wait_for(test, message):
 
 
 def window():
+    from Xlib import display, error
     result = subprocess.run(
-        ["xdotool", "search", "--onlyvisible", "--name", "TXTReader"],
+        ["xdotool", "search", "--onlyvisible", "--name", "."],
         capture_output=True, text=True,
     )
-    return next(iter(result.stdout.splitlines()), None)
+    # The private desktop also contains a small tray and a drag source.
+    server = display.Display()
+    try:
+        for wid in result.stdout.splitlines():
+            try:
+                geometry = server.create_resource_object("window", int(wid)).get_geometry()
+            except (error.BadDrawable, error.BadWindow):
+                continue
+            if geometry.width >= 400 and geometry.height >= 300:
+                return wid
+    finally:
+        server.close()
+
+
+def wait_for_title(wid, binary, expected):
+    # CXX-Qt appends its own suffix in the native window bridge.
+    if binary.name == "txtreader-cxx-qt":
+        expected += " · CXX-Qt"
+
+    def matches():
+        title = subprocess.check_output(["xdotool", "getwindowname", wid], text=True)
+        return title.rstrip("\n") == expected
+
+    wait_for(matches, f"窗口标题未更新为「{expected}」")
 
 
 def close_window(wid):
@@ -43,6 +67,23 @@ def close_window(wid):
 def send(*keys):
     subprocess.run(["xdotool", "key", "--delay", "130", *keys], check=True)
     time.sleep(0.35)
+
+
+def focus_with_held_key(wid):
+    # winit synthesizes a key press for keys already held on focus gain.
+    from Xlib import X, display
+    server = display.Display()
+    try:
+        server.screen().root.set_input_focus(X.RevertToParent, X.CurrentTime)
+        server.sync()
+        subprocess.run(["xdotool", "keydown", "m"], check=True)
+        try:
+            subprocess.run(["xdotool", "windowfocus", "--sync", wid], check=True)
+            time.sleep(0.2)
+        finally:
+            subprocess.run(["xdotool", "keyup", "m"], check=True)
+    finally:
+        server.close()
 
 
 def capture():
@@ -247,7 +288,7 @@ def fullscreen_search():
     close_window(wid)
 
 
-def drop_check(wid, root, history):
+def drop_check(wid, root, history, binary):
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
@@ -298,24 +339,27 @@ def drop_check(wid, root, history):
     initial = root / "欢迎页.txt"
     drag(initial)
     wait_for(lambda: current() == str(initial), "欢迎页未打开拖入的书籍")
+    wait_for_title(wid, binary, initial.stem)
     drag(root / "不支持.txt.md")
     assert current() == str(initial), "错误后缀覆盖了原书"
     book = root / "拖放 50% #新书.TXT"
     drag(book)
     wait_for(lambda: current() == str(book), "拖入本地 TXT 后未打开对应路径")
+    wait_for_title(wid, binary, book.stem)
     subprocess.run(["xdotool", "windowfocus", wid], check=True)
     send("ctrl+r", "ctrl+a", "1", "Return")
     wait_for(lambda: json.loads(history.read_text())["recent"][0]["rule"] == "1",
              "第二本书未保存新规则")
     drag(initial)
     wait_for(lambda: current() == str(initial), "再次拖入原书时未打开")
+    wait_for_title(wid, binary, initial.stem)
     assert json.loads(history.read_text())["recent"][0]["rule"] == "1", "拖放错误恢复了旧规则"
     source.destroy()
     close_window(wid)
 
 
 def run_reader(binary, root, check_tray, scenario):
-    sample = root / "阅读测试.txt"
+    sample = root / ("三体.第一部.txt.TXT" if scenario == "title" else "阅读测试.txt")
     gap = "　\t\n\n" * 1024
     text = "".join(
         f"第{n}章 远山\n" + gap + "山色空濛 🌉 moonlight\n" * 80 for n in (1, 2)
@@ -354,7 +398,11 @@ def run_reader(binary, root, check_tray, scenario):
         wid = wait_for(window, "没有找到阅读窗口")
         subprocess.run(["xdotool", "windowfocus", wid], check=True)
         time.sleep(1.2)
-        if scenario == "welcome":
+        if scenario == "title":
+            wait_for_title(wid, binary, "三体.第一部.txt")
+            close_window(wid)
+        elif scenario == "welcome":
+            wait_for_title(wid, binary, "TXT 小说阅读器")
             send("ctrl+r", "ctrl+a")
             subprocess.run(["xdotool", "type", "--delay", "75", "abc"], check=True)
             send("Return")
@@ -374,8 +422,13 @@ def run_reader(binary, root, check_tray, scenario):
                 entry = json.loads(path.read_text())["recent"][0]
                 return entry if entry["digest"] != original["digest"] else None
             saved = wait_for(reopened, "未载入修订后的文件")
+            wait_for_title(wid, binary, sample.stem)
             assert saved["position"] == expected and saved["bookmarks"] == [expected], saved
-            subprocess.run(["xdotool", "windowfocus", wid], check=True)
+            if binary.name in ("txtreader-winit", "txtreader-xilem"):
+                focus_with_held_key(wid)
+                assert bookmarks() == [expected], "切回窗口时误触了书签快捷键"
+            else:
+                subprocess.run(["xdotool", "windowfocus", wid], check=True)
             send("m")
             wait_for(lambda: not bookmarks(), "正文未恢复到第二章的书签位置")
             close_window(wid)
@@ -401,7 +454,7 @@ def run_reader(binary, root, check_tray, scenario):
         elif scenario == "fullscreen":
             fullscreen_search()
         elif scenario == "drop":
-            drop_check(wid, root, path)
+            drop_check(wid, root, path, binary)
         elif scenario == "visual":
             visual_check(wid, binary)
         elif check_tray:
@@ -582,7 +635,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tray", action="store_true")
     mode.add_argument("--tray-loss", action="store_true")
-    for scenario in ("visual", "welcome", "rule", "fullscreen", "drop", "dynamic", "trimmed", "revision"):
+    for scenario in ("visual", "welcome", "rule", "fullscreen", "drop", "dynamic", "trimmed", "revision", "title"):
         mode.add_argument("--" + scenario, dest="scenario", action="store_const", const=scenario)
     args = parser.parse_args()
     if not os.environ.get("TXTREADER_TEST_DESKTOP"):

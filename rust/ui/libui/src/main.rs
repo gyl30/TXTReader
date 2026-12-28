@@ -129,7 +129,7 @@ impl Ui {
     fn new(ui: &UI, tx: &Sender<Message>, area: Area) -> Self {
         let mut window = Window::new(
             ui,
-            "TXTReader · libui",
+            txtreader_core::APPLICATION_TITLE,
             DEFAULT_WIDTH as i32,
             768,
             WindowType::NoMenubar,
@@ -369,8 +369,7 @@ impl Ui {
             self.rule.set_value(&s.rule.replace('\0', " "));
         }
         if old.is_none_or(|o| o.title != s.title) {
-            self.window
-                .set_title(&format!("{} · libui", s.title.replace('\0', " ")));
+            self.window.set_title(&s.title.replace('\0', " "));
         }
         if old.is_none_or(|o| o.status != s.status) {
             self.search_status.set_text(&s.search_label);

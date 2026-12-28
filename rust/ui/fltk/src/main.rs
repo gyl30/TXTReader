@@ -163,7 +163,13 @@ struct Ui {
 impl Ui {
     fn new(tx: Tx) -> Self {
         use EventMsg::*;
-        let mut win = Window::new(80, 40, DEFAULT_WIDTH as i32, 768, "TXTReader · FLTK");
+        let mut win = Window::new(
+            80,
+            40,
+            DEFAULT_WIDTH as i32,
+            768,
+            txtreader_core::APPLICATION_TITLE,
+        );
         win.set_border(false);
         let mut root = Flex::default_fill().column();
         root.set_margin(2);
@@ -486,7 +492,7 @@ impl Ui {
         }
         self.toolbar.update(state, previous);
         if previous.is_none_or(|p| p.title != state.title || p.fullscreen != state.fullscreen) {
-            self.win.set_label(&format!("{} · FLTK", state.title));
+            self.win.set_label(&state.title);
         }
         if previous.is_none_or(|p| p.status != state.status) {
             self.status

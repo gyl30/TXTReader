@@ -14,6 +14,7 @@ fn main() -> eframe::Result {
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_title(txtreader_core::APPLICATION_TITLE)
             .with_decorations(false)
             .with_inner_size([toolbar::DEFAULT_WIDTH as f32, 768.0])
             .with_min_inner_size([toolbar::MIN_WIDTH as f32, toolbar::MIN_HEIGHT as f32]),

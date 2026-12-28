@@ -102,7 +102,7 @@ impl Ui {
             .default_height(768)
             .width_request(MIN_WIDTH as i32)
             .height_request(MIN_HEIGHT as i32)
-            .title("TXTReader · GTK4")
+            .title(txtreader_core::APPLICATION_TITLE)
             .build();
         window.add_css_class("reader");
         let header = gtk::HeaderBar::new();
@@ -462,7 +462,7 @@ impl Ui {
 
     fn render(&self, s: &Screen, old: Option<&Screen>) {
         if old.is_none_or(|p| p.title != s.title) {
-            self.window.set_title(Some(&format!("{} · GTK4", s.title)));
+            self.window.set_title(Some(&s.title));
         }
         if old.is_none_or(|p| p.fullscreen != s.fullscreen) {
             if s.fullscreen {

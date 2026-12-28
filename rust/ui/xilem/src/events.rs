@@ -60,6 +60,7 @@ struct Connection {
     fullscreen: AtomicBool,
     field: Mutex<Option<usize>>,
     theme: Mutex<Theme>,
+    pending_title: Mutex<Option<String>>,
     frame: Mutex<Option<Frame>>,
     #[cfg(all(feature = "tray", target_os = "linux"))]
     pending: Mutex<Option<TrayEvent>>,
@@ -83,6 +84,9 @@ impl Events {
     }
     pub fn caption(&self, button: CaptionButton) {
         *self.0.frame.lock().unwrap() = Some(Frame::Button(button));
+    }
+    pub fn title(&self, title: &str) {
+        *self.0.pending_title.lock().unwrap() = Some(title.to_owned());
     }
     pub fn theme(&self, value: Theme) {
         *self.0.theme.lock().unwrap() = value;
@@ -224,6 +228,9 @@ impl<D: AppDriver> AppDriver for Driver<D> {
             }
         }
         let window = ctx.window(id).handle();
+        if let Some(title) = self.events.0.pending_title.lock().unwrap().take() {
+            window.set_title(&title);
+        }
         let theme = *self.events.0.theme.lock().unwrap();
         if self.theme != theme {
             window.set_window_icon(icon(theme));
@@ -428,7 +435,15 @@ impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for Window<D> {
                 self.driver.events.send(Input::Blur);
                 self.driver.events.send(Input::DismissRecent);
             }
-            WindowEvent::KeyboardInput { event: key, .. } if key.state.is_pressed() => {
+            WindowEvent::KeyboardInput {
+                event: key,
+                is_synthetic,
+                ..
+            } if key.state.is_pressed() => {
+                // Focus gain replays held keys. Don't send them to shortcuts or text fields.
+                if *is_synthetic {
+                    return;
+                }
                 if key.logical_key == Key::Named(NamedKey::Tab) {
                     self.driver.events.send(Input::Blur);
                 }

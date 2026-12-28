@@ -846,7 +846,7 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
         .book
         .replace(Some(s.book_revision))
         .is_some_and(|book| book != s.book_revision);
-    ui.set_title_text(format!("{} · Slint", s.title).into());
+    ui.set_title_text(s.title.as_str().into());
     ui.set_show_tabs(s.show_tabs());
     ui.set_show_clear(s.enabled(&Action::ClearRecent));
     ui.set_clear_label(s.clear_label().into());

@@ -1106,7 +1106,7 @@ impl Desktop {
         let colors = background::highlights(prefs, paper);
         let items = self.list_items(end);
         let mut screen = Screen {
-            title: "TXTReader".into(),
+            title: crate::APPLICATION_TITLE.into(),
             body: String::new(),
             visible: self.cache.visible.clone(),
             indent: false,
@@ -1183,7 +1183,7 @@ impl Desktop {
             let record = self.history.current();
             let text = &r.book.text;
             let chapter = r.chapter();
-            screen.title = format!("{} · TXTReader", record.display_name());
+            screen.title = record.book_title().to_owned();
             screen.query = r.search.query.clone();
             screen.has_matches = !r.search.hits.is_empty();
             screen.marked = self.current_bookmark().is_some();

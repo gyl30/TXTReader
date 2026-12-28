@@ -93,6 +93,7 @@ CXX-Qt 的工具栏和查找框由 Qt 桥接层创建。libui 的图标模式仅
 - egui 按正文区实际高度和排版行高翻页。若页尾只显示了一行的一部分，下一页从这一行开始。滚轮、触摸和自动滚动按像素移动。
 - 翻页和回翻使用相同的 UTF-8 分段边界。改变窗口宽度或字号时，原来定位的文字会保留在顶部行内。按 `End` 到末尾后，调整窗口大小仍能看到书尾。手动向上滚动后解除书尾定位。
 - 搜索跳转会尽量将当前匹配放在阅读区中间。分页界面先按行高和字宽定位。实际换行遮住命中时，会重新定位到命中处。调整字号或窗口大小后，切换书签会检查整行内已有的书签。
+- 欢迎页标题为「TXT 小说阅读器」。打开书籍后，标题只去掉最后一个扩展名，例如「三体.第一部.TXT」显示为「三体.第一部」。最近阅读保留完整文件名。CXX-Qt 的原生窗口仍会追加「 · CXX-Qt」。
 - 窗口标题和最近阅读尝试还原因 Latin-1、Windows-1252、CP437、CP850 或 GB18030 误读而显示乱码的中文书名。文件读取、进度和书签始终使用原路径。已经丢失的字符无法还原。
 - 进度百分比保留两位小数，按顶行之前的 UTF-16 代码单元数计算。翻至末页后百分比仍反映顶行的位置。
 - 打开文件在后台解码和分章。正文达到 256 KiB 时，全文查找也在后台执行。连续提交只采用最后一次请求的结果。按 `Esc` 返回正文后仍可用 `n` 和 `Shift+N` 前后跳转，清空搜索框可清除结果。浏览其他查找结果组时，正文翻页和切章会保留正在浏览的组。按 `n` 或 `Shift+N` 后，列表跟随新的匹配位置。
@@ -131,13 +132,14 @@ cargo +stable test --locked -p txtreader-gpui
 
 ### Linux 桌面回归
 
-`tests/desktop.py` 需要 Xvfb、xdotool、dbus-run-session，以及安装了 Xlib、dbus 和 PyGObject 的 Python 3。每次使用独立的显示环境、会话总线和临时阅读记录。普通模式检查双键跳转被打断、组合键、跨空白段的书签位置、章节边界、切换全屏后防误删、主动聚焦后在全屏内外删除书签和无托盘时退出。`--welcome` 检查未打开书籍时设置并保存章节规则。`--rule` 在阅读中追加章节，验证改规则后能读入新内容，并检查留空提交时原规则保持不变。`--drop` 需要 GTK 3 的 PyGObject 绑定，用真实的文件拖放检查欢迎页打开、拒绝错误后缀、正文换书和再次拖入原书时使用的分章规则。`--revision` 会修改第一章的两个字，重开后检查第二章的进度和书签。托盘模式检查图标显隐、关闭后恢复、继续查找、原书书签操作、菜单退出以及托盘服务消失后的恢复。CXX-Qt 使用原生 X11 托盘，测试时需要额外安装 twm 和 stalonetray。其他前端默认启用 `tray`，测试会模拟 StatusNotifierWatcher。
+`tests/desktop.py` 需要 Xvfb、xdotool、dbus-run-session，以及安装了 Xlib、dbus 和 PyGObject 的 Python 3。每次使用独立的显示环境、会话总线和临时阅读记录。普通模式检查双键跳转被打断、组合键、跨空白段的书签位置、章节边界、切换全屏后防误删、主动聚焦后在全屏内外删除书签和无托盘时退出。`--title` 从窗口系统读取标题，检查多段文件名只去掉最后一个扩展名。`--welcome` 检查欢迎页标题和未打开书籍时设置并保存章节规则。`--rule` 在阅读中追加章节，验证改规则后能读入新内容，并检查留空提交时原规则保持不变。`--drop` 需要 GTK 3 的 PyGObject 绑定，用真实的文件拖放检查欢迎页打开、拒绝错误后缀、正文换书后的标题和再次拖入原书时使用的分章规则。`--revision` 会修改第一章的两个字，重开后检查第二章的进度和书签。对 Xilem 和 winit 还会检查按住 `M` 切回窗口时是否误触书签。托盘模式检查图标显隐、关闭后恢复、继续查找、原书书签操作、菜单退出以及托盘服务消失后的恢复。CXX-Qt 使用原生 X11 托盘，测试时需要额外安装 twm 和 stalonetray。其他前端默认启用 `tray`，测试会模拟 StatusNotifierWatcher。
 
 `--visual`、`--trimmed`、`--dynamic`、`--fullscreen`、`--tray` 和 `--tray-loss` 还需要支持 XCB 的 Pillow、中文字体和 100% 显示缩放。`--trimmed` 验证段首被裁掉的空白仍计入搜索结果，正文只高亮完整匹配。`--dynamic` 检查动态背景下的当前匹配、其他匹配和渐变后的高亮配色。`--fullscreen` 检查聚焦搜索框时正文是否保持原位、查找栏内切换全屏、全屏搜索高亮，以及提交空搜索或按 `Esc` 收起查找栏后是否恢复原画面。`--visual` 检查 XP 主题的章标题色、正文色、短段间距、自动滚动、暂停位置、窄窗搜索高亮和清空后重新查找。对 Iced 还会检查正文是否覆盖底栏。可将下方命令中的可执行文件换成其他 Rust 前端。
 
 ```sh
 cargo build --locked -p txtreader
 python3 rust/tests/desktop.py target/debug/txtreader
+python3 rust/tests/desktop.py target/debug/txtreader --title
 python3 rust/tests/desktop.py target/debug/txtreader --welcome
 python3 rust/tests/desktop.py target/debug/txtreader --rule
 python3 rust/tests/desktop.py target/debug/txtreader --revision

@@ -786,7 +786,7 @@ impl Render for Reader {
         }
         self.ticking = s.dynamic || s.scrolling;
         self.scrolling = s.scrolling;
-        window.set_window_title(&format!("{} · GPUI", s.title));
+        window.set_window_title(&s.title);
         let p = s.theme.reader_palette(s.paper, s.ink);
         let mut ui = div()
             .track_focus(&self.focus)

@@ -248,6 +248,14 @@ impl Record {
             .get_or_init(|| crate::display_name(&self.path))
     }
 
+    pub fn book_title(&self) -> &str {
+        let name = self.display_name();
+        match name.rsplit_once('.') {
+            Some((base, _)) if !base.is_empty() => base,
+            _ => name,
+        }
+    }
+
     pub fn bookmark_on_line(&self, line: Range<usize>) -> Option<usize> {
         bookmark_slot(&self.bookmarks, line).ok()
     }

@@ -590,13 +590,35 @@ fn search_centers_the_hit_and_resizing_stops_following_after_manual_navigation()
 }
 
 #[test]
+fn title_omits_only_the_final_extension_and_recent_keeps_the_file_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    assert_eq!(d.screen().title, "TXT 小说阅读器");
+    for (file, title) in [
+        ("三体.第一部.TXT", "三体.第一部"),
+        ("风声.txt.txt", "风声.txt"),
+        ("A&B #50%.txt", "A&B #50%"),
+        ("无后缀", "无后缀"),
+        ("夏夜.卷一.md", "夏夜.卷一"),
+    ] {
+        let path = dir.path().join(file);
+        std::fs::write(&path, "正文").unwrap();
+        d.dispatch(Open(path.clone()));
+        let screen = d.screen();
+        assert_eq!(screen.title, title);
+        assert_eq!(screen.recent_files[0].name, file);
+        assert_eq!(d.recent()[0].path(), path);
+    }
+}
+
+#[test]
 fn repaired_title_reopens_original_path_with_bookmarks() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ÈýÌå.txt");
     std::fs::rename(novel(dir.path()), &path).unwrap();
     let mut d = session(dir.path());
     d.dispatch(Open(path.clone()));
-    assert_eq!(d.screen().title, "三体.txt · TXTReader");
+    assert_eq!(d.screen().title, "三体");
     d.dispatch(Chapter(2));
     d.dispatch(ToggleMark);
     let page = d.screen().body;

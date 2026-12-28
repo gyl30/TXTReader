@@ -15,6 +15,8 @@ pub mod tracking;
 #[cfg(all(target_os = "linux", feature = "x11"))]
 pub mod x11;
 
+pub const APPLICATION_TITLE: &str = "TXT 小说阅读器";
+
 pub use desktop::Desktop;
 pub use filename::display_name;
 pub use layout::{Anchor, block_starts, paragraph_ranges};

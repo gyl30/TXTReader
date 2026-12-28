@@ -240,6 +240,7 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
     if state.book_revision != screen.book_revision {
         state.dismiss_recent();
         state.book_revision = screen.book_revision;
+        state.events.title(&screen.title);
         state.editor = None;
         state.query.clear();
         state.searching = false;
@@ -523,7 +524,7 @@ fn main() -> Result<(), xilem::winit::error::EventLoopError> {
         editor: None,
         searching: false,
     };
-    let window = WindowOptions::new("TXTReader · Xilem")
+    let window = WindowOptions::new(txtreader_core::APPLICATION_TITLE)
         .with_decorations(false)
         .with_initial_window_icon(events::icon(theme))
         .with_initial_inner_size(LogicalSize::new(1024., 768.))

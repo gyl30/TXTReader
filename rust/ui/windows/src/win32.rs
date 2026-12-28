@@ -400,7 +400,7 @@ impl Window {
             let hwnd = CreateWindowExW(
                 WS_EX_ACCEPTFILES,
                 class.lpszClassName,
-                w!("TXTReader"),
+                w!("TXT 小说阅读器"),
                 FRAME | WS_CLIPCHILDREN,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,

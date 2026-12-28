@@ -16,7 +16,7 @@ use txtreader_core::{Action, Desktop, Screen, Tab, commands};
 
 fn main() -> iced::Result {
     iced::application(Reader::new, Reader::update, Reader::view)
-        .title(|r: &Reader| format!("{} · Iced · {}", r.screen.title, r.screen.theme.name()))
+        .title(|r: &Reader| r.screen.title.clone())
         .window(window::Settings {
             size: Size::new(1024., 768.),
             decorations: false,

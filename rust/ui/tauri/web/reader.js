@@ -51,7 +51,7 @@ function render(screen) {
     }
     document.body.classList.toggle("full", screen.fullscreen);
     if (screen.theme !== old?.theme || screen.paper !== old?.paper) setTheme(screen,screen.theme !== old?.theme);
-    if (screen.title !== old?.title) $(".caption strong").textContent = screen.title.replace(/(?:\.txt)? · TXTReader$/i, "");
+    if (screen.title !== old?.title) $(".caption strong").textContent = screen.title;
     if (screen.fullscreen !== old?.fullscreen && old) focusSearch();
     if (screen.loaded !== old?.loaded) {
         query.disabled = !screen.loaded;

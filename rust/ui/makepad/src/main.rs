@@ -62,7 +62,7 @@ live_design! {
     App = {{App}} {
         ui: <Root> {
             main = <Window> {
-                window:{inner_size:vec2(1024,768),title:"TXTReader · Makepad"}
+                window:{inner_size:vec2(1024,768),title:"TXT 小说阅读器"}
                 body = <SolidView>{
                     flow:Overlay,
                     <View>{
@@ -449,14 +449,17 @@ impl App {
                 || (state.theme == AppTheme::Light && (s.paper, s.ink) != (state.paper, state.ink))
         });
         #[cfg(target_os = "linux")]
-        if palette_changed
-            || fullscreen_changed
-            || self
+        {
+            let title_changed = self
                 .snapshot
                 .as_ref()
-                .is_none_or(|s| s.title != state.title)
-        {
-            self.update_caption(cx, &state);
+                .is_none_or(|s| s.title != state.title);
+            if title_changed {
+                self.sync_title(&state.title);
+            }
+            if palette_changed || fullscreen_changed || title_changed {
+                self.update_caption(cx, &state);
+            }
         }
         if palette_changed {
             self.apply_theme(cx, &state);

@@ -140,13 +140,13 @@ impl App {
             Ok(book) => {
                 let record = self.history.current();
                 self.reader = Some(Reader::new(book, record.position));
-                let title = format!("{} · TXTReader", record.display_name());
+                let title = record.book_title().to_owned();
                 self.changed();
                 (title, None)
             }
             Err(OpenFailure::Welcome(err)) => {
                 self.reader = None;
-                ("TXTReader".into(), Some(err))
+                (txtreader_core::APPLICATION_TITLE.into(), Some(err))
             }
             Err(OpenFailure::KeepReading(err)) => {
                 self.notice = Some(err);

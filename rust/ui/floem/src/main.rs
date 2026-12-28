@@ -957,7 +957,7 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
             _id.set_content_size((w, h).into());
         }
     })
-    .window_title(move || format!("{} · Floem", s.with(|a| a.title.clone())))
+    .window_title(move || s.with(|a| a.title.clone()))
     .on_event(EventListener::DroppedFile, move |event| {
         if let Event::DroppedFile(file) = event {
             model.dispatch(Action::DropFile(file.path.clone()));
