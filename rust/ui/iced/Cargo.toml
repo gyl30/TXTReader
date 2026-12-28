@@ -9,6 +9,6 @@ publish.workspace = true
 tray = ["txtreader-core/tray"]
 
 [dependencies]
-txtreader-core.workspace = true
-iced = { version = "0.14", default-features = false, features = ["advanced", "tiny-skia", "tokio", "x11", "wayland"] }
+txtreader-core = { workspace = true, features = ["toolbar-raster"] }
+iced = { version = "0.14", default-features = false, features = ["advanced", "image-without-codecs", "tiny-skia", "tokio", "x11", "wayland"] }
 rfd.workspace = true

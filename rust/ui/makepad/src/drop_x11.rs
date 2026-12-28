@@ -85,6 +85,14 @@ fn receive(
     tx: mpsc::SyncSender<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (conn, _) = x11rb::connect(None)?;
+    let mut hints = x11rb::properties::WmSizeHints::get_normal_hints(&conn, window)?
+        .reply()?
+        .unwrap_or_default();
+    hints.min_size = Some((
+        txtreader_core::toolbar::MIN_WIDTH as i32,
+        txtreader_core::toolbar::MIN_HEIGHT as i32,
+    ));
+    hints.set_normal_hints(&conn, window)?;
     let a = Atoms::new(&conn)?.reply()?;
     let proxy = conn.generate_id()?;
     let attrs = CreateWindowAux::new().event_mask(EventMask::STRUCTURE_NOTIFY);

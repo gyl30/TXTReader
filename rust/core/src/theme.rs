@@ -63,6 +63,27 @@ impl Theme {
             Self::MacOs => 7,
         }
     }
+    /// Classic mode follows the paper. Other themes keep their own window decorations.
+    pub fn reader_palette(self, paper: u32, ink: u32) -> Palette {
+        if self != Self::Light {
+            return *self.palette();
+        }
+        // Match QColor::lightnessF() < 0.5, including intermediate animated colors.
+        let [_, r, g, b] = paper.to_be_bytes();
+        let dark = u16::from(r.max(g).max(b)) + u16::from(r.min(g).min(b)) < 255;
+        let mut p = *if dark {
+            Self::Dark.palette()
+        } else {
+            self.palette()
+        };
+        p.window = paper;
+        p.sidebar = paper;
+        p.title = paper;
+        p.text = ink;
+        p.title_text = ink;
+        p
+    }
+
     pub const fn palette(self) -> &'static Palette {
         match self {
             Self::Light => &Palette {

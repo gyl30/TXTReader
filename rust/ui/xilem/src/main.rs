@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod events;
 mod page;
+mod toolbar;
 use std::time::Duration;
 use txtreader_core::{Action, Desktop, Screen, Tab, commands, theme::Theme};
 use xilem::{
@@ -9,14 +10,18 @@ use xilem::{
     dpi::LogicalSize,
     masonry::properties::{
         LineBreaking, Padding, PlaceholderColor, SelectionColor,
-        types::{AsUnit, CrossAxisAlignment, MainAxisAlignment},
+        types::{AsUnit, CrossAxisAlignment, UnitPoint},
     },
     style::Style,
-    view::{FlexExt, button, flex_col, flex_row, label, portal, sized_box, task, text_input},
+    view::{
+        FlexExt, button, flex_col, flex_row, label, portal, sized_box, task, text_input, zstack,
+    },
 };
 
 struct State {
     desktop: Desktop,
+    icons: toolbar::Icons,
+    hint: Option<(txtreader_core::toolbar::Tool, f64)>,
     query: String,
     rule: String,
     family: String,
@@ -24,7 +29,7 @@ struct State {
     menu: Option<(u64, std::ops::Range<usize>, bool)>,
     copy: bool,
     mark_focus: bool,
-    settings: bool,
+    editor: Option<Editor>,
     searching: bool,
     size: (f32, f32),
     events: events::Events,
@@ -36,10 +41,24 @@ impl State {
         self.desktop.dispatch(Action::Search(self.query.clone()));
     }
 
-    fn close_search(&mut self) {
+    fn edit(&mut self, mode: Editor) {
         self.searching = false;
-        self.query.clear();
-        self.desktop.dispatch(Action::Search(String::new()));
+        self.editor = Some(mode);
+        self.hint = None;
+        let screen = self.desktop.screen();
+        self.family = screen.font_family;
+        self.rule = screen.rule;
+        self.events.focus_field();
+    }
+
+    fn apply(&mut self) {
+        match self.editor.take() {
+            Some(Editor::Rule) => self.desktop.dispatch(Action::Rule(self.rule.clone())),
+            Some(Editor::Font) => self
+                .desktop
+                .dispatch(Action::FontFamily(self.family.trim().to_owned())),
+            None => {}
+        }
     }
 
     fn choose(&mut self) {
@@ -53,7 +72,7 @@ impl State {
 }
 
 #[derive(Clone, Copy)]
-struct Controls(Theme);
+struct Controls(Theme, txtreader_core::theme::Palette);
 
 impl Controls {
     fn button(
@@ -63,7 +82,7 @@ impl Controls {
         enabled: bool,
         callback: impl Fn(&mut State) + Send + Sync + 'static,
     ) -> impl WidgetView<State> {
-        let p = self.0.palette();
+        let p = self.1;
         let text = if selected { p.accent_text } else { p.text };
         let fill = if selected { p.accent } else { p.base };
         let radius = match self.0 {
@@ -73,12 +92,13 @@ impl Controls {
         };
         button(
             label(title.into())
+                .text_size(13.)
                 .prop(LineBreaking::WordWrap)
                 .color(color(text)),
             callback,
         )
         .disabled(!enabled)
-        .padding(6.)
+        .padding(3.)
         .background_color(color(fill))
         .disabled_background_color(color(p.window))
         .active_background_color(color(if selected { p.accent } else { p.selected }))
@@ -88,7 +108,7 @@ impl Controls {
     }
 
     fn input(self, field: xilem::view::TextInput<State, ()>) -> impl WidgetView<State> {
-        let p = self.0.palette();
+        let p = self.1;
         let input = field
             .text_color(color(p.text))
             .caret_color(color(p.text))
@@ -114,8 +134,7 @@ impl Controls {
         title: T,
         action: Action,
     ) -> impl WidgetView<State> + use<T> {
-        let selected = matches!(action, Action::Tab(tab) if tab == screen.tab)
-            || matches!(action, Action::Dynamic) && screen.dynamic;
+        let selected = matches!(action, Action::Tab(tab) if tab == screen.tab);
         self.button(title, selected, screen.enabled(&action), move |s| {
             s.desktop.dispatch(action.clone())
         })
@@ -129,16 +148,10 @@ impl Controls {
         flex_row(
             commands
                 .iter()
-                .map(|cmd| {
-                    let label = if matches!(cmd.action, Action::ToggleMark) {
-                        screen.mark_label()
-                    } else {
-                        cmd.label
-                    };
-                    self.command(screen, label, cmd.action.clone())
-                })
+                .map(|cmd| self.command(screen, cmd.label, cmd.action.clone()))
                 .collect::<Vec<_>>(),
         )
+        .gap(2.px())
     }
 }
 
@@ -146,83 +159,30 @@ fn color(rgb: u32) -> Color {
     Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-fn controls(s: &State, screen: &Screen, c: Controls) -> impl WidgetView<State> + use<> {
-    flex_row((
-        c.button("打开", false, true, State::choose),
-        c.command(screen, "最近", Action::Tab(Tab::Recent)),
-        c.group(screen, &commands::READING),
-        sized_box(label("")).flex(1.),
-        c.button("搜索", s.searching, screen.loaded, |s| {
-            events::handle(s, events::Input::Search)
-        }),
-        c.button("排版", s.settings, true, |s| s.settings = !s.settings),
-        c.command(
-            screen,
-            if screen.scrolling { "暂停" } else { "滚动" },
-            Action::Auto,
-        ),
-        c.command(screen, "全屏", Action::Fullscreen),
-    ))
-    .gap(3.px())
+#[derive(Clone, Copy, PartialEq)]
+enum Editor {
+    Rule,
+    Font,
 }
 
-fn search_bar(s: &State, screen: &Screen, c: Controls) -> impl WidgetView<State> + use<> {
-    flex_row((
-        c.input(
-            text_input(s.query.clone(), |s: &mut State, v| {
-                if v.is_empty() && !s.query.is_empty() {
-                    s.desktop.dispatch(Action::Search(String::new()));
-                }
-                s.query = v;
-            })
-            .placeholder("搜索正文")
-            .on_enter(|s: &mut State, _| s.submit_search()),
-        )
-        .flex(1.),
-        c.button("查找", false, true, State::submit_search),
-        c.group(screen, &commands::MATCHES),
-        c.button("关闭", false, true, State::close_search),
-    ))
-}
-
-fn options(s: &State, screen: &Screen, c: Controls) -> impl WidgetView<State> + use<> {
-    flex_col((
-        flex_row((
-            c.group(screen, &commands::APPEARANCE[..4]),
-            c.group(screen, &commands::APPEARANCE[4..8]),
-        ))
-        .gap(3.px()),
-        flex_row((
-            c.group(screen, &commands::APPEARANCE[8..]),
-            c.input(
-                text_input(s.rule.clone(), |s: &mut State, v| s.rule = v)
-                    .placeholder("章节正则，留空恢复默认")
-                    .on_enter(|s: &mut State, v| s.desktop.dispatch(Action::Rule(v))),
-            )
-            .flex(1.),
-            c.button("应用规则", false, true, |s| {
-                s.desktop.dispatch(Action::Rule(s.rule.clone()))
-            }),
-        )),
-        flex_row((
-            c.input(
-                text_input(s.family.clone(), |s: &mut State, v| s.family = v)
-                    .placeholder("系统字体名称")
-                    .on_enter(|s: &mut State, v| {
-                        s.desktop.dispatch(Action::FontFamily(v.trim().to_owned()))
-                    }),
-            )
-            .flex(1.),
-            c.button("应用字体", false, true, |s| {
-                s.desktop
-                    .dispatch(Action::FontFamily(s.family.trim().to_owned()))
-            }),
-            c.button("自动选择", false, true, |s| {
-                s.family.clear();
-                s.desktop.dispatch(Action::FontFamily(String::new()));
-            }),
-        )),
-    ))
+fn editor(s: &State, mode: Editor, c: Controls) -> impl WidgetView<State> + use<> {
+    let (name, value, hint) = match mode {
+        Editor::Font => ("设置字体", s.family.clone(), "系统字体名称，留空恢复默认"),
+        Editor::Rule => ("章节规则", s.rule.clone(), "章节正则，留空恢复默认"),
+    };
+    let field = text_input(value, move |s: &mut State, v| match mode {
+        Editor::Font => s.family = v,
+        Editor::Rule => s.rule = v,
+    })
+    .placeholder(hint)
+    .on_enter(|s: &mut State, _| s.apply());
+    sized_box(flex_row((
+        label(name).text_size(13.).color(color(c.1.text)),
+        c.input(field).flex(1.),
+        c.button("应用", false, true, State::apply),
+        c.button("取消", false, true, |s| s.editor = None),
+    )))
+    .height(41.px())
 }
 
 fn view(state: &mut State) -> impl WidgetView<State> + use<> {
@@ -237,9 +197,12 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
     } else {
         0.
     };
-    let bars = if state.desktop.fullscreen() { 20. } else { 90. }
-        + if state.settings { 123. } else { 0. }
-        + if state.searching { 42. } else { 0. };
+    let bars = if state.desktop.fullscreen() { 0. } else { 71. }
+        + if state.desktop.fullscreen() && (state.searching || state.editor.is_some()) {
+            42.
+        } else {
+            0.
+        };
     state.desktop.dispatch(Action::Resize {
         width: state.size.0 - side - 30. - 2. * margin,
         height: state.size.1 - bars,
@@ -250,6 +213,7 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
     }
     if state.book_revision != screen.book_revision {
         state.book_revision = screen.book_revision;
+        state.editor = None;
         state.query.clear();
         state.searching = false;
         state.rule.clone_from(&screen.rule);
@@ -263,29 +227,52 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
     }
     state.events.fullscreen(screen.fullscreen);
     state.events.theme(screen.theme);
-    let c = Controls(screen.theme);
-    let p = screen.theme.palette();
+    let p = screen.theme.reader_palette(screen.paper, screen.ink);
+    let c = Controls(screen.theme, p);
     let items = screen
         .items
         .iter()
         .enumerate()
         .map(|(i, title)| {
-            c.button(
-                title.clone(),
-                screen.selected == Some(i),
-                true,
+            let selected = screen.selected == Some(i);
+            let ink = if selected {
+                p.accent_text
+            } else if screen.theme == Theme::Xp {
+                0x1c4ba0
+            } else {
+                p.text
+            };
+            button(
+                sized_box(
+                    label(title.clone())
+                        .text_size(14.)
+                        .color(color(ink))
+                        .prop(LineBreaking::WordWrap),
+                )
+                .expand_width(),
                 move |s: &mut State| {
                     s.desktop.dispatch(Action::Item(i));
                     s.mark_focus = s.desktop.tab() == Tab::Marks;
                 },
             )
+            .padding(Padding::from_vh(5., 8.))
+            .border_width(0.)
+            .active_background_color(color(p.selected))
+            .background_color(color(if selected { p.accent } else { p.sidebar }))
         })
         .collect::<Vec<_>>();
     let sidebar = screen.sidebar.then(|| {
         sized_box(flex_col((
-            c.group(&screen, &commands::TABS),
+            screen
+                .show_tabs()
+                .then(|| c.group(&screen, &commands::TABS)),
             (!screen.empty_hint.is_empty()).then(|| label(screen.empty_hint).color(color(p.muted))),
-            portal(flex_col(items).cross_axis_alignment(CrossAxisAlignment::Fill)).flex(1.),
+            portal(
+                flex_col(items)
+                    .gap(0.px())
+                    .cross_axis_alignment(CrossAxisAlignment::Fill),
+            )
+            .flex(1.),
             screen.paged().then(|| {
                 flex_row((
                     c.command(&screen, "上组", Action::ListPage(-1)),
@@ -322,72 +309,71 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
             c.button("取消", false, true, |s| s.menu = None),
         ))
     });
-    let body = page::Page::take(&mut screen, state.events.clone());
+    // Parley uses a synthetic one-byte line for empty text. Keep the empty
+    // paper free of text layout, selection and accessibility ranges.
+    let body =
+        (!screen.body.is_empty()).then(|| page::Page::take(&mut screen, state.events.clone()));
     let width = screen
         .width
         .min((state.size.0 - side - 30. - 2. * margin).max(32.));
-    let paper = sized_box(sized_box(body).width(f64::from(width).px()))
+    let surface = zstack((body,)).alignment(UnitPoint::TOP_LEFT);
+    let paper = sized_box(sized_box(surface).width(f64::from(width).px()))
         .expand()
         .padding(Padding::from_vh(0., f64::from(margin)))
         .background_color(color(screen.paper));
-    let welcome = sized_box(
-        flex_col((
-            label("开始阅读").text_size(32.).color(color(p.text)),
-            label("选择一本 txt 小说，或者把文件拖进窗口。").color(color(p.muted)),
-            c.button("打开文件", true, true, State::choose),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Start)
-        .gap(12.px()),
-    )
-    .width(440.px());
-    let content = flex_row((
-        sidebar,
-        screen.loaded.then(|| paper.flex(1.)),
-        (!screen.loaded).then(|| {
-            flex_col((flex_row((welcome,))
-                .main_axis_alignment(MainAxisAlignment::Center)
-                .must_fill_major_axis(true),))
-            .main_axis_alignment(MainAxisAlignment::Center)
-            .must_fill_major_axis(true)
-            .flex(1.)
-        }),
-    ))
-    .cross_axis_alignment(CrossAxisAlignment::Fill);
-    let line_buttons = state.size.0 >= if screen.scrolling { 820. } else { 690. };
+    let content =
+        flex_row((sidebar, paper.flex(1.))).cross_axis_alignment(CrossAxisAlignment::Fill);
     let main = flex_col((
-        (!screen.fullscreen).then(|| controls(state, &screen, c)),
-        state.searching.then(|| search_bar(state, &screen, c)),
-        state.settings.then(|| options(state, &screen, c)),
+        (state.editor.is_none() && (!screen.fullscreen || state.searching))
+            .then(|| toolbar::view(state, &screen, c)),
+        state.editor.map(|mode| editor(state, mode, c)),
         menu,
         content.flex(1.),
-        (!screen.fullscreen && !screen.loaded && !screen.status.is_empty())
-            .then(|| label(screen.status.clone()).color(color(p.muted))),
-        (!screen.fullscreen && screen.loaded).then(|| {
+        (!screen.fullscreen).then(|| {
+            let title = if screen.chapter_label.is_empty() {
+                "就绪".to_owned()
+            } else {
+                screen.chapter_label.clone()
+            };
+            let progress = if screen.loaded {
+                screen.progress_label.clone()
+            } else {
+                "进度: --%".to_owned()
+            };
             flex_row((
-                label(screen.chapter_label.clone())
+                sized_box(
+                    label(title)
+                        .text_size(13.)
+                        .color(color(p.muted))
+                        .prop(LineBreaking::Clip),
+                )
+                .expand_width()
+                .flex(1.),
+                label(screen.search_label.clone())
                     .text_size(13.)
-                    .color(color(p.muted))
-                    .prop(LineBreaking::Clip)
-                    .flex(1.),
-                line_buttons.then(|| c.command(&screen, "卷首", Action::Home)),
-                c.command(&screen, "上页", Action::Page(-1)),
-                line_buttons.then(|| c.command(&screen, "上行", Action::Lines(-1))),
-                screen.scrolling.then(|| c.group(&screen, &commands::SPEED)),
-                line_buttons.then(|| c.command(&screen, "下行", Action::Lines(1))),
-                c.command(&screen, "下页", Action::Page(1)),
-                line_buttons.then(|| c.command(&screen, "卷尾", Action::End)),
-                label(format!(
-                    "{}    {}",
-                    screen.search_label, screen.progress_label
-                ))
-                .text_size(13.)
-                .color(color(p.muted)),
+                    .color(color(p.muted)),
+                label(progress).text_size(13.).color(color(p.muted)),
             ))
-            .gap(4.px())
+            .gap(12.px())
+            .padding(Padding::from_vh(4., 8.))
         }),
     ))
+    .gap(0.px())
     .cross_axis_alignment(CrossAxisAlignment::Fill)
-    .padding(4.);
+    .padding(Padding::horizontal(4.));
+    let hint = state.hint.filter(|_| !screen.fullscreen).map(|(tool, x)| {
+        let tip = sized_box(toolbar::caption(tool.hint(screen.scrolling), p.text))
+            .padding(5.)
+            .background_color(color(p.base))
+            .border_color(color(p.border))
+            .border_width(1.);
+        let anchor = UnitPoint::new(
+            (x / f64::from(state.size.0).max(1.)).clamp(0., 1.),
+            (42. / (f64::from(state.size.1) - 28.).max(1.)).min(1.),
+        );
+        xilem::view::zstack_item(tip, anchor)
+    });
+    let main = zstack((main, hint)).alignment(UnitPoint::TOP_LEFT);
     let main = sized_box(main)
         .expand()
         .background_color(color(p.window))
@@ -425,7 +411,9 @@ fn main() -> Result<(), xilem::winit::error::EventLoopError> {
     let events = events::Events::default();
     let theme = desktop.screen().theme;
     let state = State {
-        size: (1100., 780.),
+        size: (1024., 768.),
+        icons: toolbar::Icons::default(),
+        hint: None,
         events: events.clone(),
         rule: desktop.screen().rule,
         family: desktop.screen().font_family,
@@ -435,12 +423,13 @@ fn main() -> Result<(), xilem::winit::error::EventLoopError> {
         mark_focus: false,
         desktop,
         query: String::new(),
-        settings: false,
+        editor: None,
         searching: false,
     };
     let window = WindowOptions::new("TXTReader · Xilem")
         .with_initial_window_icon(events::icon(theme))
-        .with_initial_inner_size(LogicalSize::new(1100., 780.));
+        .with_initial_inner_size(LogicalSize::new(1024., 768.))
+        .with_min_inner_size(LogicalSize::new(720., 430.));
     let event_loop = EventLoop::with_user_event().build()?;
     let proxy = event_loop.create_proxy();
     let (inner, windows) = Xilem::new_simple(state, view, window)
@@ -461,5 +450,6 @@ fn main() -> Result<(), xilem::winit::error::EventLoopError> {
         },
         mods: Default::default(),
         scale: 1.,
+        hover: None,
     })
 }

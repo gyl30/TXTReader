@@ -1,8 +1,9 @@
 use cosmic_text::{
     Attrs, Buffer, Color, Family, FontSystem, LineIter, Metrics, Scroll, Shaping, SwashCache, Wrap,
 };
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 use tiny_skia::{Paint, Pixmap, Rect, Transform};
+use txtreader_core::toolbar::Tool;
 use txtreader_core::{Screen, tracking::TrackedText};
 
 #[derive(Clone, Copy)]
@@ -68,18 +69,37 @@ pub struct Canvas {
     pub pixels: Pixmap,
     pub scale: f32,
     fonts: FontSystem,
+    ui_family: Option<&'static str>,
     cache: SwashCache,
+    icons: HashMap<Tool, (bool, u32, Pixmap)>,
 }
 
 impl Canvas {
     pub fn new() -> Self {
+        let fonts = FontSystem::new();
+        // Shape CJK labels with one face rather than mixing platform fallback runs.
+        let ui_family = [
+            "Microsoft YaHei UI",
+            "PingFang SC",
+            "Noto Sans CJK SC",
+            "Source Han Sans SC",
+        ]
+        .into_iter()
+        .find(|name| {
+            fonts
+                .db()
+                .faces()
+                .any(|face| face.families.iter().any(|(family, _)| family == name))
+        });
         Self {
             page: None,
             selection: 0..0,
             pixels: Pixmap::new(1, 1).unwrap(),
             scale: 1.,
-            fonts: FontSystem::new(),
+            fonts,
+            ui_family,
             cache: SwashCache::new(),
+            icons: HashMap::new(),
         }
     }
     pub fn fill(&mut self, Bounds(x, y, w, h): Bounds, color: u32) {
@@ -93,6 +113,51 @@ impl Canvas {
         self.pixels
             .fill_rect(rect, &paint, Transform::identity(), None);
     }
+    pub fn icon(&mut self, Bounds(x, y, w, h): Bounds, tool: Tool, scrolling: bool, color: u32) {
+        let size = (18. * self.scale).round().clamp(1., 144.) as u32;
+        let stop = tool == Tool::Scroll && scrolling;
+        if self.icons.get(&tool).is_none_or(|(active, ink, pix)| {
+            *active != stop || *ink != color || pix.width() != size
+        }) {
+            let mut pixmap = Pixmap::new(size, size).unwrap();
+            let bytes = tool.rgba(stop, color, size);
+            for (pixel, rgba) in pixmap.pixels_mut().iter_mut().zip(bytes.as_chunks::<4>().0) {
+                let [r, g, b, a] = *rgba;
+                *pixel = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply();
+            }
+            self.icons.insert(tool, (stop, color, pixmap));
+        }
+        self.pixels.draw_pixmap(
+            ((x + (w - 18.) / 2.) * self.scale).round() as i32,
+            ((y + (h - 18.) / 2.) * self.scale).round() as i32,
+            self.icons[&tool].2.as_ref(),
+            &Default::default(),
+            Transform::identity(),
+            None,
+        );
+    }
+
+    /// The built-in command labels contain only full-width CJK characters and +/-.
+    /// Keep advances fixed even on systems where a font supplies a ligature for 背景.
+    pub fn command_label(&mut self, Bounds(x, y, w, h): Bounds, label: &str, ink: u32) {
+        let advance = |c: char| if c.is_ascii() { 9. } else { 13. };
+        let mut left = x + (w - label.chars().map(advance).sum::<f32>()) / 2.;
+        for ch in label.chars() {
+            self.text(
+                Bounds(left, y, 14., h),
+                ch.encode_utf8(&mut [0; 4]),
+                TextStyle {
+                    size: 13.,
+                    stride: h,
+                    tracking: 0.,
+                    ink,
+                },
+                None,
+            );
+            left += advance(ch);
+        }
+    }
+
     pub fn label(&mut self, area: Bounds, text: &str, ink: u32) {
         self.text(
             area,
@@ -145,6 +210,8 @@ impl Canvas {
         let mut attrs = Attrs::new().letter_spacing(tracking / size);
         if let Some(p) = page.filter(|p| !p.font_family.is_empty()) {
             attrs = attrs.family(Family::Name(&p.font_family));
+        } else if let Some(family) = self.ui_family {
+            attrs = attrs.family(Family::Name(family));
         }
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size * s, stride * s));
         let layout_height = if page.is_some() { h + stride } else { h };
@@ -157,21 +224,39 @@ impl Canvas {
                 Wrap::None
             },
         );
-        if let Some(page) = page.filter(|p| !p.highlights.is_empty()) {
-            let mut spans = Vec::new();
-            let mut start = 0;
-            for hit in &page.highlights {
-                let range = tracked.display(hit.clone());
-                spans.push((&text[start..range.start], attrs.clone()));
-                let style = if page.active_hit == Some(hit.start) {
-                    attrs.clone().metadata(2).color(rgb(page.match_fg))
-                } else {
-                    attrs.clone().metadata(1)
-                };
-                spans.push((&text[range.clone()], style));
-                start = range.end;
+        if let Some(page) = page {
+            let headings: Vec<_> = page
+                .heading_ranges()
+                .map(|range| tracked.display(range))
+                .collect();
+            let hits: Vec<_> = page
+                .highlights
+                .iter()
+                .map(|range| tracked.display(range.clone()))
+                .collect();
+            let mut edges = vec![0, text.len()];
+            for range in headings.iter().chain(&hits) {
+                edges.extend([range.start, range.end]);
             }
-            spans.push((&text[start..], attrs.clone()));
+            edges.sort_unstable();
+            edges.dedup();
+            let spans = edges.windows(2).map(|pair| {
+                let start = pair[0];
+                let mut style = attrs.clone();
+                let heading = headings.partition_point(|r| r.end <= start);
+                if !headings.get(heading).is_some_and(|r| r.contains(&start)) {
+                    style = style.weight(cosmic_text::Weight::LIGHT);
+                }
+                let hit = hits.partition_point(|r| r.end <= start);
+                if hits.get(hit).is_some_and(|r| r.contains(&start)) {
+                    style = if page.active_hit == Some(page.highlights[hit].start) {
+                        style.metadata(2).color(rgb(page.match_fg))
+                    } else {
+                        style.metadata(1)
+                    };
+                }
+                (&text[start..pair[1]], style)
+            });
             buffer.set_rich_text(&mut self.fonts, spans, &attrs, Shaping::Advanced, None);
         } else {
             buffer.set_text(&mut self.fonts, text, &attrs, Shaping::Advanced, None);

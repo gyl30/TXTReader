@@ -16,20 +16,6 @@ document.addEventListener("keydown", event => {
     next?.focus();
 }, true);
 
-document.addEventListener("click", event => {
-    const more = document.querySelector("#more[open]");
-    if (more && !event.target.closest("summary")) more.open = false;
-}, true);
-document.addEventListener("keydown", event => {
-    const more = document.querySelector("#more[open]");
-    if (more && event.key === "Escape") {
-        more.open = false;
-        more.querySelector("summary").focus();
-        event.preventDefault();
-        event.stopPropagation();
-    }
-}, true);
-
 function watchSidebarWidth(save) {
     document.addEventListener("mousedown", event => {
         const side = event.target.closest("aside");

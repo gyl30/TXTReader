@@ -9,6 +9,6 @@ publish.workspace = true
 tray = ["txtreader-core/tray"]
 
 [dependencies]
-txtreader-core = { workspace = true, features = ["file-drop"] }
+txtreader-core = { workspace = true, features = ["file-drop", "toolbar-raster"] }
 libui = "0.5"
 libui-ffi = "0.5"

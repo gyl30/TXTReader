@@ -2,6 +2,8 @@
 
 mod reading_menu;
 mod theme;
+mod toolbar;
+use txtreader_core::toolbar::{DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH};
 
 use gtk4::{
     self as gtk, Box as Row, Button, Entry, Label,
@@ -67,18 +69,9 @@ struct Ui {
     window: Window,
     header: gtk::HeaderBar,
     icon: gtk::Image,
-    theme: Button,
-    background: Button,
     chrome: gtk::CssProvider,
-    bar: Row,
-    format: gtk::ToggleButton,
-    style: Row,
-    navigation: [Button; 3],
-    matches: [Button; 2],
-    mark: Button,
-    auto: Button,
-    speed: Row,
-    find_bar: Row,
+    toolbar: toolbar::Toolbar,
+    tabs: Row,
     previous: Button,
     next: Button,
     footer: Row,
@@ -90,11 +83,8 @@ struct Ui {
     sidebar: Row,
     list: gtk::ListBox,
     bottom: Row,
-    page: gtk::ScrolledWindow,
-    welcome: Row,
     paragraph: gtk::TextTag,
     status: Label,
-    progress: gtk::Scale,
     search_status: Label,
     progress_status: Label,
     heading: gtk::TextTag,
@@ -106,8 +96,10 @@ struct Ui {
 impl Ui {
     fn new(tx: &Sender<Message>, sidebar_width: f32) -> Self {
         let window = Window::builder()
-            .default_width(1120)
-            .default_height(740)
+            .default_width(DEFAULT_WIDTH as i32)
+            .default_height(768)
+            .width_request(MIN_WIDTH as i32)
+            .height_request(MIN_HEIGHT as i32)
             .title("TXTReader · GTK4")
             .build();
         window.add_css_class("reader");
@@ -115,47 +107,27 @@ impl Ui {
         let icon = gtk::Image::new();
         icon.set_pixel_size(20);
         header.pack_start(&icon);
-        let theme = Button::with_label("主题");
-        theme.add_css_class("theme");
-        let cycle = tx.clone();
-        theme.connect_clicked(move |_| {
-            let _ = cycle.send(Message::Act(Action::Theme));
-        });
-        header.pack_end(&theme);
         window.set_titlebar(Some(&header));
         let root = Row::new(Vertical, 0);
         window.set_child(Some(&root));
-        let bar = row();
-        bar.add_css_class("tools");
-        let open = tx.clone();
-        button(&bar, "打开", move || {
-            let _ = open.send(Message::Open);
-        });
-        action(&bar, tx, "最近", Action::Tab(Tab::Recent));
-        let [toggle_sidebar, prev_chapter, next_chapter, mark] =
-            commands::READING.map(|cmd| command(&bar, tx, cmd));
-        let spacer = row();
-        spacer.set_hexpand(true);
-        bar.append(&spacer);
-        let start = tx.clone();
-        button(&bar, "搜索", move || {
-            let _ = start.send(Message::SearchFocus);
-        })
-        .set_tooltip_text(Some("搜索全文（/）"));
-        let format = gtk::ToggleButton::with_label("排版");
-        bar.append(&format);
-        let auto = action(&bar, tx, "滚动", Action::Auto);
-        action(&bar, tx, "全屏", Action::Fullscreen);
-        root.append(&bar);
-        let find_bar = row();
-        find_bar.add_css_class("tools");
-        find_bar.set_visible(false);
         let search = Entry::builder()
-            .placeholder_text("搜索全文   /")
-            .hexpand(true)
+            .placeholder_text("搜索...")
+            .tooltip_text("搜索全文（/）")
+            .width_chars(1)
+            .max_width_chars(1)
+            .valign(gtk::Align::Center)
             .build();
+        let toolbar = toolbar::Toolbar::new(tx, &search);
+        root.append(&toolbar.view);
+        let end = tx.clone();
+        search.connect_icon_release(move |_, _| {
+            let _ = end.send(Message::CloseSearch);
+        });
         let clear = tx.clone();
         search.connect_changed(move |input| {
+            input.set_secondary_icon_name(
+                (!input.text().is_empty()).then_some("edit-clear-symbolic"),
+            );
             if input.text().is_empty()
                 && input.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN)
             {
@@ -166,43 +138,6 @@ impl Ui {
         search.connect_activate(move |input| {
             let _ = find.send(Message::Act(Action::Search(input.text().to_string())));
         });
-        find_bar.append(&search);
-        let query = search.clone();
-        button(&find_bar, "查找", move || query.emit_activate());
-        let matches = commands::MATCHES.map(|cmd| command(&find_bar, tx, cmd));
-        let end = tx.clone();
-        button(&find_bar, "关闭查找", move || {
-            let _ = end.send(Message::CloseSearch);
-        });
-        root.append(&find_bar);
-
-        let style = Row::new(Vertical, 5);
-        style.set_visible(false);
-        let panel = style.clone();
-        format.connect_toggled(move |b| panel.set_visible(b.is_active()));
-        let layout = row();
-        for cmd in commands::APPEARANCE {
-            if matches!(
-                cmd.action,
-                Action::Font(_) | Action::Spacing(_) | Action::LetterSpacing(_) | Action::Width(_)
-            ) {
-                command(&layout, tx, cmd);
-            }
-        }
-        style.append(&layout);
-        let appearance = row();
-        let font = tx.clone();
-        button(&appearance, "字体", move || {
-            let _ = font.send(Message::ChooseFont);
-        });
-        let background = action(&appearance, tx, "阅读背景", Action::Background);
-        action(&appearance, tx, "动态背景", Action::Dynamic);
-        let rule = tx.clone();
-        button(&appearance, "章节规则", move || {
-            let _ = rule.send(Message::Rule);
-        });
-        style.append(&appearance);
-        root.append(&style);
         let middle = gtk::Paned::new(Horizontal);
         middle.set_vexpand(true);
         middle.set_position(sidebar_width.round() as i32);
@@ -250,6 +185,7 @@ impl Ui {
         body.add_css_class("paper");
         let marker = gtk::TextTag::new(None);
         let heading = gtk::TextTag::new(None);
+        heading.set_weight(400);
         body.buffer().tag_table().add(&heading);
         let active = gtk::TextTag::new(None);
         body.buffer().tag_table().add(&active);
@@ -264,29 +200,7 @@ impl Ui {
             .hexpand(true)
             .vexpand(true)
             .build();
-        let column = Row::new(Vertical, 0);
-        let welcome = Row::new(Vertical, 12);
-        welcome.set_halign(gtk::Align::Center);
-        welcome.set_valign(gtk::Align::Center);
-        welcome.set_vexpand(true);
-        welcome.set_width_request(440);
-        let title = Label::new(Some("开始阅读"));
-        title.add_css_class("welcome-title");
-        title.set_xalign(0.);
-        welcome.append(&title);
-        let hint = Label::new(Some("选择一本 txt 小说，或者把文件拖进窗口。"));
-        hint.set_xalign(0.);
-        welcome.append(&hint);
-        let open = tx.clone();
-        let choose = button(&welcome, "打开文件", move || {
-            let _ = open.send(Message::Open);
-        });
-        choose.set_halign(gtk::Align::Start);
-        choose.add_css_class("theme");
-        choose.set_tooltip_text(Some("Ctrl+O"));
-        column.append(&welcome);
-        column.append(&page);
-        middle.set_end_child(Some(&column));
+        middle.set_end_child(Some(&page));
         let scroll = gtk::EventControllerScroll::new(
             gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
         );
@@ -302,7 +216,6 @@ impl Ui {
         let marks = list.clone();
         let keys = tx.clone();
         let input = search.clone();
-        let find_panel = find_bar.clone();
         let held = std::rc::Rc::new(std::cell::Cell::new(None));
         let released = held.clone();
         key.connect_key_released(move |_, _, code, _| {
@@ -320,9 +233,7 @@ impl Ui {
             let msg = match (ctrl, c, focused) {
                 (true, Some('o'), _) => Message::Open,
                 (true, Some('r'), _) => Message::Rule,
-                (_, _, _) if k == gdk::Key::Escape && find_panel.is_visible() => {
-                    Message::HideSearch
-                }
+                (_, _, _) if k == gdk::Key::Escape && focused => Message::HideSearch,
                 (false, _, false)
                     if k == gdk::Key::Delete
                         && marks.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN) =>
@@ -347,7 +258,7 @@ impl Ui {
                         | gdk::Key::Escape => k.name().unwrap_or_default().to_lowercase(),
                         _ => match c {
                             Some(c)
-                                if (ctrl && "pdufb".contains(c))
+                                if (ctrl && "ptdufb".contains(c))
                                     || (!ctrl && "jkg[]mn' ".contains(c)) =>
                             {
                                 c.to_string()
@@ -379,24 +290,9 @@ impl Ui {
         search_status.add_css_class("status");
         progress_status.add_css_class("status");
         status.add_css_class("status");
-        let progress = gtk::Scale::with_range(Horizontal, 0., 1., 0.001);
-        progress.set_width_request(144);
-        let jump = tx.clone();
-        progress.connect_change_value(move |_, _, v| {
-            let _ = jump.send(Message::Act(Action::Jump(v.clamp(0., 1.) as f32)));
-            Propagation::Proceed
-        });
         let bottom = row();
         bottom.add_css_class("bottom");
         bottom.append(&status);
-        let speed = row();
-        for cmd in commands::SPEED {
-            command(&speed, tx, cmd);
-        }
-        bottom.append(&speed);
-        action(&bottom, tx, "上页", Action::Page(-1));
-        bottom.append(&progress);
-        action(&bottom, tx, "下页", Action::Page(1));
         bottom.append(&search_status);
         bottom.append(&progress_status);
         root.append(&bottom);
@@ -428,18 +324,9 @@ impl Ui {
             window,
             header,
             icon,
-            theme,
-            background,
             chrome,
-            bar,
-            format,
-            style,
-            matches,
-            navigation: [toggle_sidebar, prev_chapter, next_chapter],
-            mark,
-            auto,
-            speed,
-            find_bar,
+            toolbar,
+            tabs,
             previous,
             next,
             footer,
@@ -450,12 +337,9 @@ impl Ui {
             body,
             sidebar,
             list,
-            page,
-            welcome,
             bottom,
             paragraph,
             status,
-            progress,
             search_status,
             progress_status,
             heading,
@@ -576,27 +460,14 @@ impl Ui {
                 self.window.unfullscreen();
             }
         }
-        self.bar.set_visible(!s.fullscreen);
         self.header.set_visible(!s.fullscreen);
-        self.bottom
-            .set_visible(!s.fullscreen && (s.loaded || !s.status.is_empty()));
-        self.welcome.set_visible(!s.loaded);
-        self.page.set_visible(s.loaded);
-        if old.is_some_and(|p| p.fullscreen != s.fullscreen) {
-            self.find_bar.set_visible(false);
+        self.bottom.set_visible(!s.fullscreen);
+        self.tabs.set_visible(s.show_tabs());
+        if old.is_none_or(|p| p.fullscreen != s.fullscreen || p.book_revision != s.book_revision) {
+            self.toolbar.view.set_visible(!s.fullscreen);
             self.body.grab_focus();
         }
-        self.style
-            .set_visible(!s.fullscreen && self.format.is_active());
-        self.mark.set_label(s.mark_label());
-        if old.is_none_or(|p| p.loaded != s.loaded) {
-            for button in self.navigation.iter().chain([&self.mark, &self.auto]) {
-                button.set_sensitive(s.loaded);
-            }
-        }
-        self.speed.set_visible(s.scrolling);
-        self.auto
-            .set_label(if s.scrolling { "暂停" } else { "滚动" });
+        self.toolbar.update(s, old, &self.search);
         self.clear.set_visible(s.enabled(&Action::ClearRecent));
         self.clear.set_label(&s.clear_label());
         self.delete.set_visible(s.tab == Tab::Marks);
@@ -614,26 +485,16 @@ impl Ui {
             self.search_status.set_text(&s.search_label);
             self.status.set_tooltip_text(Some(&s.status));
         }
-        self.progress.set_value(s.progress as f64);
-        if old.is_some_and(|p| p.book_revision != s.book_revision) {
-            self.find_bar.set_visible(false);
-            self.body.grab_focus();
-        }
         if old.is_none_or(|p| {
             p.query != s.query
                 || p.book_revision != s.book_revision
                 || p.has_matches != s.has_matches
-        }) {
-            for b in &self.matches {
-                b.set_sensitive(s.has_matches);
-            }
-            if !self
-                .search
-                .state_flags()
-                .contains(gtk::StateFlags::FOCUS_WITHIN)
-            {
-                self.search.set_text(&s.query);
-            }
+        }) && !self
+            .search
+            .state_flags()
+            .contains(gtk::StateFlags::FOCUS_WITHIN)
+        {
+            self.search.set_text(&s.query);
         }
         if old.is_none_or(|p| p.items_revision != s.items_revision) {
             while let Some(row) = self.list.first_child() {
@@ -702,7 +563,8 @@ impl Ui {
                 b.forward_line();
                 if s.headings.binary_search(&offset).is_ok() {
                     buffer.apply_tag(&self.heading, &a, &b);
-                } else if offset > 0 || s.indent {
+                }
+                if (offset > 0 || s.indent) && !line.starts_with(char::is_whitespace) {
                     buffer.apply_tag(&self.paragraph, &a, &b);
                 }
                 a = b;
@@ -742,7 +604,7 @@ impl Ui {
         self.body
             .set_pixels_below_lines(gap + s.paragraph_gap().round() as i32);
         self.body.set_pixels_inside_wrap(gap);
-        self.background.set_sensitive(!s.dynamic);
+
         if old.is_none_or(|p| p.theme != s.theme) {
             self.header.set_decoration_layout(Some(
                 if s.theme == txtreader_core::theme::Theme::MacOs {
@@ -764,13 +626,16 @@ impl Ui {
             if let Some(toplevel) = self.window.surface().and_downcast::<gdk::Toplevel>() {
                 toplevel.set_icon_list(&[icon.upcast()]);
             }
-            self.theme.set_label(&format!("主题 · {}", s.theme.name()));
-            self.theme
-                .set_tooltip_text(Some(&format!("切换到{}", s.theme.next().name())));
-            self.chrome.load_from_data(&theme::stylesheet(s.theme));
+        }
+        if old.is_none_or(|p| {
+            p.theme != s.theme
+                || (s.theme == txtreader_core::theme::Theme::Light
+                    && (p.paper != s.paper || p.ink != s.ink))
+        }) {
+            self.chrome.load_from_data(&theme::stylesheet(s));
         }
         if old.is_none_or(|p| p.paper != s.paper || p.ink != s.ink || p.font_size != s.font_size) {
-            self.css.load_from_data(&format!(".paper, .paper text {{ background-color: #{:06x}; color: #{:06x}; font-size: {}px; }}",s.paper,s.ink,s.font_size));
+            self.css.load_from_data(&format!(".paper, .paper text {{ background-color: #{:06x}; color: #{:06x}; font-size: {}px; font-weight: 300; }}",s.paper,s.ink,s.font_size));
         }
     }
 }
@@ -854,8 +719,7 @@ fn main() {
                 }
                 Message::SearchCleared => model.dispatch(Action::Search(String::new())),
                 Message::Act(Action::Search(query)) => {
-                    ui.find_bar
-                        .set_visible(commands::keep_search_open(screen.fullscreen, &query));
+                    ui.toolbar.view.set_visible(!screen.fullscreen);
                     ui.body.grab_focus();
                     model.dispatch(Action::Search(query));
                 }
@@ -868,12 +732,12 @@ fn main() {
                 Message::Rule => ui.edit_rule(&screen.rule, tx.clone()),
                 Message::ChooseFont => ui.choose_font(font_family(&screen), tx.clone()),
                 Message::SearchFocus => {
-                    ui.find_bar.set_visible(true);
+                    ui.toolbar.view.set_visible(true);
                     ui.search.grab_focus();
                     ui.search.select_region(0, -1);
                 }
                 Message::HideSearch | Message::CloseSearch => {
-                    ui.find_bar.set_visible(false);
+                    ui.toolbar.view.set_visible(!screen.fullscreen);
                     if matches!(msg, Message::CloseSearch) {
                         ui.search.set_text("");
                         model.dispatch(Action::Search(String::new()));
@@ -900,6 +764,9 @@ fn main() {
             model.dispatch(Action::Tick);
             last = Instant::now();
             changed = true;
+        }
+        if !changed && ui.toolbar.view.is_visible() {
+            ui.toolbar.update(&screen, Some(&screen), &ui.search);
         }
         let new_size = (ui.body.width(), ui.body.height());
         if size != new_size && new_size.0 > 48 && new_size.1 > 32 {

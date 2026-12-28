@@ -72,12 +72,16 @@ impl Paragraphs {
                 div()
                     .w_full()
                     .flex_none()
+                    .font_weight(gpui::FontWeight::LIGHT)
                     .when(
                         screen
                             .headings
                             .binary_search(&page.source(start..start).start)
                             .is_ok(),
-                        |div| div.text_color(rgb(screen.heading_ink)),
+                        |div| {
+                            div.text_color(rgb(screen.heading_ink))
+                                .font_weight(gpui::FontWeight::NORMAL)
+                        },
                     )
                     .min_h(px(screen.line_height()))
                     .child(text),
@@ -132,7 +136,7 @@ impl Menu {
         copy: bool,
         cx: &mut Context<Reader>,
     ) -> impl IntoElement + use<> {
-        let p = s.theme.palette();
+        let p = s.theme.reader_palette(s.paper, s.ink);
         let size = window.viewport_size();
         let popup = div()
             .id("reading-menu")

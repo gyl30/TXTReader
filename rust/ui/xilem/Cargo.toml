@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-txtreader-core.workspace = true
+txtreader-core = { workspace = true, features = ["toolbar-raster"] }
 rfd.workspace = true
 xilem = "0.4"
 masonry_winit = "0.4"

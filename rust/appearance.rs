@@ -22,9 +22,10 @@ pub fn font_names() -> &'static [String] {
     &FAMILIES
 }
 
-fn load(families: &[Family<'_>]) -> Option<FontData> {
+fn load(families: &[Family<'_>], weight: fontdb::Weight) -> Option<FontData> {
     let id = DATABASE.query(&Query {
         families,
+        weight,
         ..Default::default()
     })?;
     DATABASE.with_face_data(id, |data, index| {
@@ -51,19 +52,37 @@ pub fn install_fonts(ctx: &egui::Context, selected: &str) {
     ];
     let families = names.map(Family::Name);
     let mut fonts = FontDefinitions::default();
-    if let Some(font) = load(&families) {
+    if let Some(font) = load(&families, fontdb::Weight::NORMAL) {
         fonts.font_data.insert("CJK".into(), font.into());
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             fonts.families.entry(family).or_default().push("CJK".into());
         }
     }
-    let mut reading = fonts.families[&FontFamily::Proportional].clone();
+    let mut heading = fonts.families[&FontFamily::Proportional].clone();
+    // Use the same primary family for both weights so their ascent and baselines agree.
+    if let Some(index) = heading.iter().position(|face| face == "CJK") {
+        heading.rotate_left(index);
+    }
     if !selected.is_empty()
-        && let Some(font) = load(&[Family::Name(selected)])
+        && let Some(font) = load(&[Family::Name(selected)], fontdb::Weight::NORMAL)
     {
         fonts.font_data.insert("Selected".into(), font.into());
-        reading.insert(0, "Selected".into());
+        heading.insert(0, "Selected".into());
     }
+    let mut reading = heading.clone();
+    let requested = [Family::Name(selected)];
+    let choices = if selected.is_empty() {
+        families.as_slice()
+    } else {
+        &requested
+    };
+    if let Some(light) = load(choices, fontdb::Weight::LIGHT) {
+        fonts.font_data.insert("Light".into(), light.into());
+        reading.insert(0, "Light".into());
+    }
+    fonts
+        .families
+        .insert(FontFamily::Name("Heading".into()), heading);
     fonts
         .families
         .insert(FontFamily::Name("Reading".into()), reading);

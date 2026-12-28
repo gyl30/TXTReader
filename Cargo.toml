@@ -27,7 +27,7 @@ name = "txtreader"
 path = "rust/main.rs"
 
 [dependencies]
-txtreader-core.workspace = true
+txtreader-core = { workspace = true, features = ["toolbar-raster"] }
 encoding_rs.workspace = true
 eframe = { version = "0.35", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 fontdb = "0.23"

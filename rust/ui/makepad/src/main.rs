@@ -4,12 +4,14 @@ mod drop_x11;
 mod fonts;
 mod menu;
 mod page;
+mod toolbar;
 use makepad_widgets::*;
 use page::ReadingText;
 use txtreader_core::{
-    Action as Command, Desktop, Screen, commands as shared, theme::Theme as AppTheme,
+    Action as Command, Desktop, Screen, commands as shared, theme::Theme as AppTheme, toolbar::Tool,
 };
 app_main!(App);
+type IconState = std::cell::Cell<Option<(AppTheme, u32, bool, bool, bool, bool)>>;
 
 live_design! {
     use link::theme::*;
@@ -22,76 +24,83 @@ live_design! {
         mark:{color:#0000}
     }
 
+    ToolCell = <View> {
+        width:28,height:30,flow:Overlay,align:{x:0.5,y:0.5}
+        command=<Button>{
+            width:Fill,height:Fill,margin:0,padding:0,spacing:0
+            draw_bg:{border_size:0.0,border_radius:3.0}
+            draw_text:{text_style:{font_size:9.75}}
+        }
+        glyph=<Image>{width:18,height:18,fit:Stretch,visible:false}
+    }
+    Divider=<SolidView>{width:1,height:17,margin:{left:3,right:4}}
+
     App = {{App}} {
         ui: <Root> {
             main = <Window> {
-                window:{inner_size:vec2(1120,780),title:"TXTReader · Makepad"}
+                window:{inner_size:vec2(1024,768),title:"TXTReader · Makepad"}
                 body = <SolidView>{
                     flow:Overlay,
                     <View>{
-                        flow:Down, padding:12, spacing:10,
-                        tools = <View>{
-                            height:Fit, spacing:6, align:{y:0.5}
-                            open_book=<Button>{text:"打开"}
-                            recent=<Button>{text:"最近"}
-                            sidebar=<Button>{text:"目录"}
-                            prev=<Button>{text:"上章"}
-                            next=<Button>{text:"下章"}
-                            mark=<Button>{text:"书签"}
-                            <View>{width:Fill,height:1}
-                            search=<Button>{text:"搜索"}
-                            settings=<Button>{text:"排版"}
-                            play=<Button>{text:"滚动"}
-                            focus=<Button>{text:"全屏"}
+                        flow:Down
+                        strip=<View>{
+                            height:41,padding:{left:6,right:6},align:{y:0.5}
+                            tools=<View>{
+                                width:Fit,height:Fit,align:{y:0.5}
+                                open_book=<ToolCell>{}
+                                recent=<ToolCell>{}
+                                sidebar=<ToolCell>{}
+                                font_divider=<Divider>{}
+                                font_picker=<ToolCell>{}
+                                larger=<ToolCell>{}
+                                smaller=<ToolCell>{}
+                                loose=<ToolCell>{}
+                                tight=<ToolCell>{}
+                                spread=<ToolCell>{}
+                                compact=<ToolCell>{}
+                                scroll_divider=<Divider>{}
+                                play=<ToolCell>{}
+                                faster=<ToolCell>{}
+                                slower=<ToolCell>{}
+                                background_divider=<Divider>{}
+                                dynamic=<ToolCell>{}
+                                paper=<ToolCell>{}
+                                theme_switch=<ToolCell>{}
+                            }
+                            <View>{width:Fill}
+                            query=<TextInput>{width:112,height:26,margin:0,padding:{left:6,right:6},empty_text:"搜索..."}
+                            navigation=<View>{
+                                width:Fit,height:Fit
+                                back=<ToolCell>{}
+                                onward=<ToolCell>{}
+                            }
                         }
-                        find_bar=<View>{
-                            visible:false, height:Fit, spacing:6, align:{y:0.5}
-                            query=<TextInput>{width:Fill, empty_text:"搜索全文"}
-                            find=<Button>{text:"查找"}
-                            back=<Button>{text:"上一个"}
-                            onward=<Button>{text:"下一个"}
-                            close_search=<Button>{text:"关闭查找"}
+                        font_editor=<View>{
+                            visible:false,height:Fit,spacing:6
+                            family=<TextInput>{width:Fill,empty_text:"字体名称，留空恢复默认"}
+                            apply_font=<Button>{text:"设置字体"}
+                            cancel_font=<Button>{text:"取消"}
                         }
-                        options = <View>{
-                            visible:false,height:Fit, flow:Down, spacing:6,
-                            <View>{
-                                height:Fit, spacing:5,
-                                smaller=<Button>{text:"字号 −"} larger=<Button>{text:"字号 +"}
-                                tight=<Button>{text:"行距 −"} loose=<Button>{text:"行距 +"}
-                                compact=<Button>{text:"字距 −"} spread=<Button>{text:"字距 +"}
-                                narrow=<Button>{text:"收窄"} wide=<Button>{text:"加宽"}
-                            }
-                            <View>{
-                                height:Fit, spacing:6,
-                                family=<TextInput>{width:Fill,empty_text:"系统字体名称，留空恢复默认"}
-                                apply_font=<Button>{text:"应用字体"}
-                            }
-                            <View>{
-                                height:Fit, spacing:6,
-                                theme_switch=<Button>{text:"主题"}
-                                paper=<Button>{text:"纸色"} dynamic=<Button>{text:"动态背景"}
-                                rule=<TextInput>{width:Fill,empty_text:"章节正则，留空使用默认规则"}
-                                apply=<Button>{text:"应用规则"}
-                            }
+                        rule_editor=<View>{
+                            visible:false,height:Fit,spacing:6,
+                            rule=<TextInput>{width:Fill,empty_text:"章节正则，留空使用默认规则"}
+                            apply=<Button>{text:"应用规则"}
+                            cancel_rule=<Button>{text:"取消"}
                         }
                         <View>{
-                            spacing:12,align:{x:0.5}
+                            spacing:1,align:{x:0.5}
                             side=<SolidView>{
-                                width:245, flow:Down, spacing:8,align:{y:0.5}
-                                welcome=<View>{
-                                    height:Fit,flow:Down,spacing:12,margin:{top:36,bottom:12},
-                                    welcome_title=<Label>{text:"开始阅读",draw_text:{text_style:{font_size:24.0}}}
-                                    welcome_hint=<Label>{text:"选择一本 txt 小说开始阅读。"}
-                                    welcome_open=<Button>{text:"打开文件"}
-                                }
+                                width:245, flow:Down, spacing:2
                                 tabs=<View>{
                                     height:Fit,spacing:3,
                                     chapters=<Button>{text:"目录"} marks=<Button>{text:"书签"} matches=<Button>{text:"搜索"}
                                 }
                                 entries=<View>{
-                                    flow:Down,spacing:8,
-                                    recent_header=<View>{height:Fit,welcome_recent=<Label>{text:"最近阅读"}}
-                                    empty_hint=<Label>{width:Fill, height:Fit, draw_text:{wrap:Word}}
+                                    flow:Down,spacing:2,
+                                    empty_panel=<View>{
+                                        height:Fit
+                                        empty_hint=<Label>{width:Fill, height:Fit, draw_text:{wrap:Word}}
+                                    }
                                     list=<PortalList>{
                                         Row=<View>{height:Fit,padding:2,entry=<Button>{width:Fill, height:Fit,flow:RightWrap,label_walk:{width:Fill,height:Fit}}}
                                     }
@@ -111,13 +120,15 @@ live_design! {
                             }
                         }
                         footer=<View>{
-                            height:Fit,spacing:6,align:{y:0.5}
+                            height:31,spacing:6,align:{y:0.5},padding:{left:8,right:8}
                             status=<Label>{width:Fill,draw_text:{wrap:Ellipsis}}
-                            first=<Button>{text:"卷首"} page_up=<Button>{text:"上页"}
-                            slower=<Button>{text:"减速"} faster=<Button>{text:"加速"} page_down=<Button>{text:"下页"} last=<Button>{text:"卷尾"}
                             result=<Label>{}
                             progress=<Label>{}
                         }
+                    }
+                    toolbar_hint=<SolidView>{
+                        visible:false,abs_pos:vec2(0,0),width:Fit,height:Fit,padding:6
+                        tip=<Label>{}
                     }
                     reading_menu=<SolidView>{
                         visible:false, abs_pos:vec2(0,0), width:144, height:Fit,
@@ -143,7 +154,15 @@ pub struct App {
     #[rust]
     timer: Timer,
     #[rust]
-    options: bool,
+    editing_rule: bool,
+    #[rust]
+    editing_font: bool,
+    #[rust]
+    toolbar_width: u32,
+    #[rust]
+    toolbar_icons: IconState,
+    #[rust]
+    hovered: Option<Tool>,
     #[rust]
     focus_input: Option<LiveId>,
     #[rust]
@@ -176,26 +195,6 @@ fn color(value: u32) -> Vec4 {
 fn commands() -> impl IntoIterator<Item = (&'static [LiveId; 1], Command)> {
     use Command::*;
     [
-        (id!(theme_switch), Theme),
-        (id!(sidebar), ToggleSidebar),
-        (id!(recent), Tab(txtreader_core::Tab::Recent)),
-        (id!(prev), Chapter(-1)),
-        (id!(next), Chapter(1)),
-        (id!(mark), ToggleMark),
-        (id!(back), shared::MATCHES[0].action.clone()),
-        (id!(onward), shared::MATCHES[1].action.clone()),
-        (id!(smaller), Font(-1)),
-        (id!(larger), Font(1)),
-        (id!(tight), Spacing(-1)),
-        (id!(loose), Spacing(1)),
-        (id!(compact), LetterSpacing(-1)),
-        (id!(spread), LetterSpacing(1)),
-        (id!(narrow), Width(-1)),
-        (id!(wide), Width(1)),
-        (id!(paper), Background),
-        (id!(dynamic), Dynamic),
-        (id!(slower), Speed(-1)),
-        (id!(faster), Speed(1)),
         (id!(clear), ClearRecent),
         (id!(chapters), Tab(txtreader_core::Tab::Chapters)),
         (id!(marks), Tab(txtreader_core::Tab::Marks)),
@@ -203,31 +202,52 @@ fn commands() -> impl IntoIterator<Item = (&'static [LiveId; 1], Command)> {
         (id!(up), ListPage(-1)),
         (id!(down), ListPage(1)),
         (id!(remove), DeleteMark),
-        (id!(first), Home),
-        (id!(page_up), Page(-1)),
-        (id!(play), Auto),
-        (id!(page_down), Page(1)),
-        (id!(last), End),
-        (id!(focus), Fullscreen),
     ]
 }
 
-fn style_button(cx: &mut Cx, button: &ButtonRef, theme: AppTheme, selected: bool) {
-    let p = theme.palette();
-    let base = color(if selected { p.accent } else { p.base });
-    let text = color(if selected { p.accent_text } else { p.text });
-    let hover = if selected { base } else { color(p.hover) };
-    let down = if selected { base } else { color(p.selected) };
+fn style_entry(cx: &mut Cx, button: &ButtonRef, state: &Screen, selected: bool) {
+    let p = state.theme.reader_palette(state.paper, state.ink);
+
+    let classic = matches!(state.theme, AppTheme::MacOs | AppTheme::Xp);
+    let bg = color(if selected && classic {
+        p.accent
+    } else if selected {
+        p.selected
+    } else {
+        p.sidebar
+    });
+    let ink = color(if selected && classic {
+        p.accent_text
+    } else if selected {
+        p.accent
+    } else {
+        p.text
+    });
+    let hover = color(p.hover);
+    button.apply_over(cx,live!{
+        padding:{top:7,bottom:7,left:5,right:5}
+        draw_bg:{border_size:0.0,border_radius:3.0,color:(bg),color_hover:(hover),color_focus:(bg),color_down:(hover)}
+        draw_text:{color:(ink),color_hover:(ink),color_focus:(ink),color_down:(ink)}
+    });
+}
+
+fn style_button(cx: &mut Cx, button: &ButtonRef, state: &Screen) {
+    let p = state.theme.reader_palette(state.paper, state.ink);
+    let base = color(p.base);
+    let text = color(p.text);
+    let hover = color(p.hover);
+    let down = color(p.selected);
     let border = color(p.border);
     let accent = color(p.accent);
     let muted = color(p.muted);
     let disabled = color(p.window);
-    let radius: f32 = match theme {
+    let radius: f32 = match state.theme {
         AppTheme::MacOs => 8.,
         AppTheme::Xp => 2.,
         _ => 4.,
     };
     button.apply_over(cx,live!{
+        padding:{top:7,bottom:7,left:4,right:4},
         draw_bg:{
             color:(base),color_hover:(hover),color_focus:(base),color_down:(down),color_disabled:(disabled),
             border_radius:(radius),border_color_1:(border),border_color_2:(border),
@@ -239,8 +259,8 @@ fn style_button(cx: &mut Cx, button: &ButtonRef, theme: AppTheme, selected: bool
 }
 
 impl App {
-    fn apply_theme(&self, cx: &mut Cx, theme: AppTheme, loaded: bool, width: f32) {
-        let p = theme.palette();
+    fn apply_theme(&self, cx: &mut Cx, state: &Screen) {
+        let p = state.theme.reader_palette(state.paper, state.ink);
         let window = color(p.window);
         let sidebar = color(p.sidebar);
         let text = color(p.text);
@@ -252,8 +272,8 @@ impl App {
         self.ui
             .view(id!(body))
             .apply_over(cx, live! {draw_bg:{color:(window)}});
-        let side_width = if loaded { f64::from(width) } else { 440. };
-        let side_color = if loaded { sidebar } else { window };
+        let side_width = f64::from(state.sidebar_width);
+        let side_color = if state.loaded { sidebar } else { window };
         self.ui
             .view(id!(side))
             .apply_over(cx, live! {width:(side_width),draw_bg:{color:(side_color)}});
@@ -265,40 +285,19 @@ impl App {
                 .label(id)
                 .apply_over(cx, live! {draw_text:{color:(muted)}});
         }
-        self.ui
-            .button(id!(theme_switch))
-            .set_text(cx, &format!("主题 · {}", theme.name()));
-        self.ui
-            .label(id!(welcome_title))
-            .apply_over(cx, live! {draw_text:{color:(text)}});
-        self.ui
-            .label(id!(welcome_hint))
-            .apply_over(cx, live! {draw_text:{color:(muted)}});
-        self.ui
-            .label(id!(welcome_recent))
-            .apply_over(cx, live! {draw_text:{color:(text)}});
-        style_button(cx, &self.ui.button(id!(welcome_open)), theme, true);
-        for (id, action) in commands() {
-            style_button(
-                cx,
-                &self.ui.button(id),
-                theme,
-                matches!(action, Command::Theme),
-            );
+        for (id, _) in commands() {
+            style_button(cx, &self.ui.button(id), state);
         }
         for id in [
-            id!(open_book),
-            id!(settings),
-            id!(find),
-            id!(search),
-            id!(close_search),
+            id!(cancel_font),
+            id!(cancel_rule),
             id!(apply),
             id!(apply_font),
             id!(menu_mark),
             id!(menu_list),
             id!(menu_copy),
         ] {
-            style_button(cx, &self.ui.button(id), theme, false);
+            style_button(cx, &self.ui.button(id), state);
         }
         for id in [id!(query), id!(rule), id!(family)] {
             self.ui.text_input(id).apply_over(cx,live!{
@@ -325,7 +324,8 @@ impl App {
             .is_some_and(|s| s.fullscreen != state.fullscreen);
         if fullscreen_changed {
             self.searching = false;
-            self.options = false;
+            self.editing_rule = false;
+            self.editing_font = false;
             self.ui.view(id!(sheet)).set_key_focus(cx);
         }
         #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
@@ -369,20 +369,28 @@ impl App {
                 self.ui.view(id!(sheet)).set_key_focus(cx);
             }
         }
-        if self
-            .snapshot
-            .as_ref()
-            .is_none_or(|s| s.theme != state.theme || s.loaded != state.loaded)
-        {
-            self.apply_theme(cx, state.theme, state.loaded, state.sidebar_width);
+        let palette_changed = self.snapshot.as_ref().is_none_or(|s| {
+            s.theme != state.theme
+                || s.loaded != state.loaded
+                || (state.theme == AppTheme::Light && (s.paper, s.ink) != (state.paper, state.ink))
+        });
+        if palette_changed {
+            self.apply_theme(cx, &state);
         }
         for (id, action) in commands() {
             self.ui.button(id).set_enabled(cx, state.enabled(&action));
         }
-        self.ui.button(id!(search)).set_enabled(cx, state.loaded);
-        self.ui.button(id!(sidebar)).set_enabled(cx, state.loaded);
-        self.ui.button(id!(recent)).set_visible(cx, state.loaded);
-        self.ui.button(id!(mark)).set_text(cx, state.mark_label());
+        if palette_changed
+            || self.snapshot.as_ref().is_none_or(|s| {
+                s.loaded != state.loaded
+                    || s.has_matches != state.has_matches
+                    || s.dynamic != state.dynamic
+                    || s.scrolling != state.scrolling
+                    || fullscreen_changed
+            })
+        {
+            self.update_toolbar(cx, &state);
+        }
         self.ui
             .button(id!(clear))
             .set_text(cx, &state.clear_label());
@@ -395,31 +403,34 @@ impl App {
         for id in [id!(up), id!(down)] {
             self.ui.button(id).set_visible(cx, state.paged());
         }
-        for id in [id!(slower), id!(faster)] {
-            self.ui.button(id).set_visible(cx, state.scrolling);
-        }
-        self.ui.view(id!(find_bar)).set_visible(cx, self.searching);
         self.ui
-            .view(id!(side))
-            .set_visible(cx, !state.loaded || state.sidebar);
-        self.ui.view(id!(tabs)).set_visible(cx, state.loaded);
+            .view(id!(strip))
+            .set_visible(cx, !state.fullscreen || self.searching);
+        self.ui.view(id!(side)).set_visible(cx, state.sidebar);
+        self.ui
+            .view(id!(tabs))
+            .set_visible(cx, state.loaded && state.show_tabs());
         self.ui
             .label(id!(empty_hint))
             .set_text(cx, state.empty_hint);
         self.ui
-            .label(id!(empty_hint))
+            .view(id!(empty_panel))
             .set_visible(cx, !state.empty_hint.is_empty());
         self.ui.view(id!(entries)).set_visible(cx, state.sidebar);
         self.ui.view(id!(tools)).set_visible(cx, !state.fullscreen);
-        for id in [id!(welcome), id!(recent_header)] {
-            self.ui.view(id).set_visible(cx, !state.loaded);
-        }
-        self.ui.view(id!(sheet)).set_visible(cx, state.loaded);
+        self.ui
+            .view(id!(navigation))
+            .set_visible(cx, !state.fullscreen);
+        self.ui
+            .view(id!(font_editor))
+            .set_visible(cx, self.editing_font);
         self.ui.view(id!(footer)).set_visible(
             cx,
             !state.fullscreen && (state.loaded || !state.status.is_empty()),
         );
-        self.ui.view(id!(options)).set_visible(cx, self.options);
+        self.ui
+            .view(id!(rule_editor))
+            .set_visible(cx, self.editing_rule);
         self.ui
             .label(id!(status))
             .set_text(cx, &state.chapter_label);
@@ -427,9 +438,6 @@ impl App {
         self.ui
             .label(id!(progress))
             .set_text(cx, &state.progress_label);
-        self.ui
-            .button(id!(play))
-            .set_text(cx, if state.scrolling { "暂停" } else { "滚动" });
         let paper = color(state.paper);
         let margin = (f64::from(state.font_size) * 0.8).min(40.);
         self.ui.view(id!(sheet)).apply_over(
@@ -477,35 +485,40 @@ impl App {
         self.refresh(cx);
     }
 
-    fn close_search(&mut self, cx: &mut Cx) {
-        self.searching = false;
-        self.focus_input = None;
-        self.ui.text_input(id!(query)).set_text(cx, "");
-        self.ui.view(id!(sheet)).set_key_focus(cx);
-        self.run(cx, Command::Search(String::new()));
-    }
-
     fn actions(&mut self, cx: &mut Cx, a: &Actions) {
         use Command::*;
         if self.menu_action(cx, a) {
             return;
         }
-        if self.ui.button(id!(open_book)).clicked(a) || self.ui.button(id!(welcome_open)).clicked(a)
-        {
-            self.open(cx);
+        if let Some(tool) = self.clicked_tool(a) {
+            match tool {
+                Tool::Open => self.open(cx),
+                Tool::Font => {
+                    self.editing_font = true;
+                    self.editing_rule = false;
+                    self.focus_input = Some(live_id!(family));
+                    self.refresh(cx);
+                }
+                _ => {
+                    if let Some(action) = tool.action() {
+                        self.run(cx, action);
+                    }
+                }
+            }
             return;
         }
-        if self.ui.button(id!(settings)).clicked(a) {
-            self.options = !self.options;
+        if self.ui.button(id!(cancel_font)).clicked(a) {
+            self.editing_font = false;
+            self.focus_input = None;
+            self.ui.view(id!(sheet)).set_key_focus(cx);
             self.refresh(cx);
             return;
         }
-        if self.ui.button(id!(search)).clicked(a) {
-            self.show_search(cx);
-            return;
-        }
-        if self.ui.button(id!(close_search)).clicked(a) {
-            self.close_search(cx);
+        if self.ui.button(id!(cancel_rule)).clicked(a) {
+            self.editing_rule = false;
+            self.focus_input = None;
+            self.ui.view(id!(sheet)).set_key_focus(cx);
+            self.refresh(cx);
             return;
         }
         if self
@@ -516,9 +529,7 @@ impl App {
         {
             self.run(cx, Search(String::new()));
         }
-        if self.ui.button(id!(find)).clicked(a)
-            || self.ui.text_input(id!(query)).returned(a).is_some()
-        {
+        if self.ui.text_input(id!(query)).returned(a).is_some() {
             let query = self.ui.text_input(id!(query)).text();
             self.searching = self
                 .snapshot
@@ -532,6 +543,7 @@ impl App {
             || self.ui.text_input(id!(rule)).returned(a).is_some()
         {
             self.ui.view(id!(sheet)).set_key_focus(cx);
+            self.editing_rule = false;
             self.run(cx, Rule(self.ui.text_input(id!(rule)).text()));
             return;
         }
@@ -540,6 +552,7 @@ impl App {
         {
             let name = self.ui.text_input(id!(family)).text().trim().to_owned();
             if fonts::available(&name) {
+                self.editing_font = false;
                 self.ui.view(id!(sheet)).set_key_focus(cx);
                 self.run(cx, FontFamily(name));
             } else {
@@ -570,24 +583,33 @@ impl App {
         let ctrl = key.modifiers.control || key.modifiers.logo;
         if key.key_code == Escape {
             self.ui.view(id!(sheet)).set_key_focus(cx);
+            if self.editing_font {
+                self.editing_font = false;
+                self.focus_input = None;
+                self.refresh(cx);
+                return;
+            }
             if self.searching && self.snapshot.as_ref().is_some_and(|s| !s.clear_pending) {
                 self.searching = false;
                 self.focus_input = None;
                 self.refresh(cx);
                 return;
             }
-            self.options = false;
+            if self.editing_rule {
+                self.editing_rule = false;
+                self.refresh(cx);
+                return;
+            }
         } else {
-            let editing_options = self.options
-                && (cx.has_key_focus(self.ui.text_input(id!(rule)).area())
-                    || cx.has_key_focus(self.ui.text_input(id!(family)).area()));
-            let editing_query =
-                self.searching && cx.has_key_focus(self.ui.text_input(id!(query)).area());
+            let editing_options = (self.editing_rule
+                && cx.has_key_focus(self.ui.text_input(id!(rule)).area()))
+                || cx.has_key_focus(self.ui.text_input(id!(family)).area());
+            let editing_query = cx.has_key_focus(self.ui.text_input(id!(query)).area());
             let shortcut = matches!(
                 (ctrl, key.key_code),
-                (true, KeyO | KeyP | KeyR) | (false, F5 | F11)
+                (true, KeyO | KeyP | KeyR | KeyT) | (false, F5 | F11)
             );
-            if editing_options || (editing_query && !shortcut) {
+            if (editing_options || editing_query) && !shortcut {
                 return;
             }
         }
@@ -597,7 +619,8 @@ impl App {
                 return;
             }
             KeyR if ctrl => {
-                self.options = true;
+                self.editing_rule = true;
+                self.editing_font = false;
                 self.focus_input = Some(live_id!(rule));
                 self.refresh(cx);
                 return;
@@ -616,6 +639,7 @@ impl App {
             KeyF => "f",
             KeyB => "b",
             KeyP => "p",
+            KeyT => "t",
             LBracket => "[",
             RBracket => "]",
             Quote => "'",
@@ -658,6 +682,7 @@ impl AppMain for App {
         if self.layout_frame.is_event(event).is_some() {
             self.ui.redraw(cx);
         }
+        self.toolbar_event(cx, event);
         if self.menu_event(cx, event) {
             return;
         }
@@ -705,10 +730,10 @@ impl AppMain for App {
                         while let Some(i) = list.next_visible_item(cx) {
                             if let Some(title) = state.items.get(i) {
                                 let row = list.item(cx, i, live_id!(Row));
-                                style_button(
+                                style_entry(
                                     cx,
                                     &row.button(id!(entry)),
-                                    state.theme,
+                                    state,
                                     state.selected == Some(i),
                                 );
                                 row.button(id!(entry)).set_text(cx, title);
@@ -723,6 +748,14 @@ impl AppMain for App {
                     field.set_key_focus(cx);
                     if let Some(mut input) = field.borrow_mut() {
                         input.select_all(cx);
+                    }
+                }
+                let width = self.ui.view(id!(body)).area().rect(cx).size.x as u32;
+                if width > 0 && width != self.toolbar_width {
+                    self.toolbar_width = width;
+                    if let Some(screen) = self.snapshot.as_ref() {
+                        self.update_toolbar(cx, screen);
+                        self.layout_frame = cx.new_next_frame();
                     }
                 }
                 let size = self.ui.view(id!(column)).area().rect(cx).size;

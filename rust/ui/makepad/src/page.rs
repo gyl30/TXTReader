@@ -164,7 +164,8 @@ impl ReadingText {
             cx,
             &self.draw_text,
             &self.font_family,
-            &self.tracked.text,
+            &self.tracked,
+            &self.headings,
             width,
         );
         let placed = Rc::make_mut(&mut layout);

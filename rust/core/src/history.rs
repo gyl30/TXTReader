@@ -73,6 +73,7 @@ pub const COLUMN_WIDTH: TextMetric = TextMetric {
     max: 4096.,
     step: 40.,
 };
+pub const MAX_VIEWPORT: f32 = 8192.;
 const DEFAULT_COLUMNS: f32 = 40.;
 pub const FONT_LINE_RATIO: f32 = 1.46;
 
@@ -135,11 +136,11 @@ impl Preferences {
     }
 
     pub fn column_width(&self) -> f32 {
-        self.fixed_width.unwrap_or_else(|| self.automatic_width())
+        self.fixed_width.unwrap_or(MAX_VIEWPORT)
     }
 
     pub fn adjust_width(&mut self, steps: i32) {
-        let current = self.column_width();
+        let current = self.fixed_width.unwrap_or_else(|| self.automatic_width());
         let next = COLUMN_WIDTH.adjust(current, steps);
         let auto = self.automatic_width();
         let crosses_auto = (current < auto && next >= auto) || (current > auto && next <= auto);

@@ -9,7 +9,7 @@ publish.workspace = true
 tray = ["txtreader-core/tray"]
 
 [dependencies]
-txtreader-core.workspace = true
+txtreader-core = { workspace = true, features = ["toolbar-raster"] }
 rfd.workspace = true
 cosmic-text = "0.15"
 arboard = { version = "3.7", default-features = false }

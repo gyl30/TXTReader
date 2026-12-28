@@ -1,7 +1,8 @@
 use txtreader_core::theme::Theme;
 
-pub fn stylesheet(theme: Theme) -> String {
-    let p = theme.palette();
+pub fn stylesheet(s: &txtreader_core::Screen) -> String {
+    let theme = s.theme;
+    let p = theme.reader_palette(s.paper, s.ink);
     let colors = format!(
         "
         @define-color win #{:06x};
@@ -49,7 +50,6 @@ pub fn stylesheet(theme: Theme) -> String {
             .navigation list { background: white; }
             .navigation row { color: #16468b; }
             .navigation row:selected { color: white; background: @accent; }
-            button.theme, button.theme:hover { background: #16468b; color: white; border-color: white; }
             scrollbar slider { background: #9bb5ed; }
         "#
         }
@@ -66,7 +66,7 @@ pub fn stylesheet(theme: Theme) -> String {
             button { background: linear-gradient(#fff,#e2e2e2); border: 1px solid #aaa; border-radius: 7px; }
             button:hover { background: white; border-color: @accent; }
             entry { border-radius: 14px; }
-            .navigation row:selected, button.theme { background: linear-gradient(#68a5e8,#2765b0); color: white; }
+            .navigation row:selected { background: linear-gradient(#68a5e8,#2765b0); color: white; }
         "#
         }
     };

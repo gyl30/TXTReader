@@ -1,5 +1,5 @@
 //! Register a system face once, keeping the theme's Latin, Chinese and emoji fallbacks.
-use fontdb::{Database, Family, Query};
+use fontdb::{Database, Family, Query, Weight};
 use makepad_widgets::{
     Align, Cx, DrawText,
     makepad_draw::text::{
@@ -19,9 +19,10 @@ static DATABASE: LazyLock<Database> = LazyLock::new(|| {
     db
 });
 
-fn face(name: &str) -> Option<fontdb::ID> {
+fn face(name: &str, weight: Weight) -> Option<fontdb::ID> {
     DATABASE.query(&Query {
         families: &[Family::Name(name)],
+        weight,
         ..Default::default()
     })
 }
@@ -35,24 +36,25 @@ static DEFAULT_FAMILY: LazyLock<&'static str> = LazyLock::new(|| {
         "WenQuanYi Micro Hei",
     ]
     .into_iter()
-    .find(|name| face(name).is_some())
+    .find(|name| face(name, Weight::NORMAL).is_some())
     .unwrap_or_default()
 });
 
 pub fn available(name: &str) -> bool {
-    name.is_empty() || face(name).is_some()
+    name.is_empty() || face(name, Weight::NORMAL).is_some()
 }
 
-fn register(cx: &mut Cx, draw: &DrawText, name: &str) -> Option<FontFamilyId> {
-    let family = FontFamilyId::from(name);
+fn register(cx: &mut Cx, draw: &DrawText, name: &str, weight: Weight) -> Option<FontFamilyId> {
+    let id = face(name, weight)?;
+    let key = format!("reader:{id:?}");
+    let family = FontFamilyId::from(key.as_str());
     let fonts = cx.get_global::<Rc<RefCell<Fonts>>>().clone();
     if !fonts.borrow().is_font_family_known(family) {
-        let id = face(name)?;
         let (data, index) =
             DATABASE.with_face_data(id, |bytes, index| (Rc::new(bytes.to_vec()), index))?;
         // Makepad expects definition data to be parseable when the first glyph is loaded.
         FontFace::from_data_and_index(data.clone(), index)?;
-        let font = FontId::from(name);
+        let font = FontId::from(key.as_str());
         let mut font_ids = vec![font];
         let fallback = draw.layout(cx, 0., 0., None, false, Align::default(), "A中😀");
         for glyph in fallback.rows.iter().flat_map(|r| &r.glyphs) {
@@ -76,28 +78,57 @@ fn register(cx: &mut Cx, draw: &DrawText, name: &str) -> Option<FontFamilyId> {
     Some(family)
 }
 
-pub fn layout(cx: &mut Cx, draw: &DrawText, name: &str, text: &str, width: f32) -> Rc<LaidoutText> {
+pub fn layout(
+    cx: &mut Cx,
+    draw: &DrawText,
+    name: &str,
+    tracked: &txtreader_core::tracking::TrackedText,
+    headings: &[usize],
+    width: f32,
+) -> Rc<LaidoutText> {
+    let text = tracked.text.as_str();
     let name = if name.is_empty() {
         *DEFAULT_FAMILY
     } else {
         name
     };
-    if !name.is_empty()
-        && let Some(font_family_id) = register(cx, draw, name)
+    if !text.is_empty()
+        && !name.is_empty()
+        && let Some(body) = register(cx, draw, name, Weight::LIGHT)
     {
-        return cx
-            .get_global::<Rc<RefCell<Fonts>>>()
-            .borrow_mut()
-            .get_or_layout(BorrowedLayoutParams {
-                text,
-                spans: &[Span {
+        let heading = register(cx, draw, name, Weight::NORMAL).unwrap_or(body);
+        let mut spans: Vec<Span> = Vec::new();
+        let mut at = 0;
+        for paragraph in text.split_inclusive('\n') {
+            let start = tracked.source(at..at).start;
+            let font_family_id = if headings.binary_search(&start).is_ok() {
+                heading
+            } else {
+                body
+            };
+            if let Some(last) = spans
+                .last_mut()
+                .filter(|span| span.style.font_family_id == font_family_id)
+            {
+                last.len += paragraph.len();
+            } else {
+                spans.push(Span {
                     style: Style {
                         font_family_id,
                         font_size_in_pts: draw.text_style.font_size,
                         color: None,
                     },
-                    len: text.len(),
-                }],
+                    len: paragraph.len(),
+                });
+            }
+            at += paragraph.len();
+        }
+        return cx
+            .get_global::<Rc<RefCell<Fonts>>>()
+            .borrow_mut()
+            .get_or_layout(BorrowedLayoutParams {
+                text,
+                spans: &spans,
                 options: LayoutOptions {
                     max_width_in_lpxs: Some(width),
                     wrap: true,

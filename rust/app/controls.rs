@@ -81,7 +81,7 @@ impl App {
     }
 
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
-        let modal = self.confirm_clear || self.rule_edit.is_some() || self.settings;
+        let modal = self.confirm_clear || self.rule_edit.is_some();
         if modal || ctx.text_edit_focused() {
             self.prefix = None;
         } else {
@@ -94,10 +94,6 @@ impl App {
                 return;
             }
             if self.rule_edit.take().is_some() {
-                return;
-            }
-            if self.settings {
-                self.settings = false;
                 return;
             }
             if self.search_open {
@@ -133,6 +129,10 @@ impl App {
         };
         if toggle(Key::P, Modifiers::COMMAND) || toggle(Key::F11, Modifiers::NONE) {
             self.fullscreen(ctx);
+            return;
+        }
+        if toggle(Key::T, Modifiers::COMMAND) {
+            self.activate(txtreader_core::Action::Theme);
             return;
         }
         if command(Key::R) {

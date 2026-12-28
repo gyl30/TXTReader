@@ -1,6 +1,6 @@
 "use strict";
 const $ = selector => document.querySelector(selector);
-const body = $("#body"), article = $("article"), query = $("#query"), dialog = $("dialog");
+const body = $("#body"), article = $("article"), query = $("#query"), dialog = $('dialog[aria-label="章节规则"]'), fontDialog = $("#choose-font");
 let state, timer, pending = Promise.resolve();
 function update(op, arg) {
     const request = arg === undefined ? op : { [op]: arg };
@@ -28,15 +28,15 @@ for (const direction of ["North", "South", "East", "West", "NorthEast", "NorthWe
     };
     document.body.append(edge);
 }
-function setTheme({ theme, theme_name, palette }) {
+function setTheme({ theme, palette }, changed) {
     document.body.dataset.theme = theme;
-    $(".theme").textContent = "主题 · " + theme_name;
     for (const [key, value] of Object.entries(palette)) {
         const css = key === "frame_width" ? value + "px" : "#" + value.toString(16).padStart(6, "0");
         document.body.style.setProperty("--" + key, css);
     }
+    if (!changed) return;
     window.__TAURI__.core.invoke("app_icon", { theme }).then(svg => {
-        if (state.theme === theme) $(".caption img").src = "data:image/svg+xml," + encodeURIComponent(svg);
+        if (state?.theme === theme) $(".caption img").src = "data:image/svg+xml," + encodeURIComponent(svg);
     });
 }
 function render(screen) {
@@ -46,49 +46,44 @@ function render(screen) {
         $("#regex").value = "";
         query.value = screen.query;
         window.getSelection().removeAllRanges();
-        showPanel();
+        focusSearch();
     }
     document.body.classList.toggle("full", screen.fullscreen);
-    if (screen.theme !== old?.theme) setTheme(screen);
-    if (screen.title !== old?.title) $(".caption strong").textContent = screen.title;
-    if (screen.fullscreen !== old?.fullscreen && old) showPanel();
+    if (screen.theme !== old?.theme || screen.paper !== old?.paper) setTheme(screen,screen.theme !== old?.theme);
+    if (screen.title !== old?.title) $(".caption strong").textContent = screen.title.replace(/(?:\.txt)? · TXTReader$/i, "");
+    if (screen.fullscreen !== old?.fullscreen && old) focusSearch();
     if (screen.loaded !== old?.loaded) {
-        $(".welcome").hidden = screen.loaded;
-        article.hidden = !screen.loaded;
-        $("#progress").hidden = !screen.loaded;
-        for (const button of document.querySelectorAll('[data-op="Page"]')) button.hidden = !screen.loaded;
-        for (const button of document.querySelectorAll('[data-op="Sidebar"], [data-op="Chapter"], [data-op="Mark"], #auto')) {
+        query.disabled = !screen.loaded;
+        for (const button of document.querySelectorAll('[data-op="Contents"], [data-op="Dynamic"], #auto')) {
             button.disabled = !screen.loaded;
         }
     }
-    if (screen.marked !== old?.marked) {
-        const mark = $('[data-op="Mark"]');
-        mark.textContent = screen.mark_label;
-        mark.setAttribute("aria-pressed", screen.marked);
-    }
-    $('[data-op="Background"]').disabled = screen.dynamic;
+    $("aside section").hidden = screen.tab === "Chapters" && !screen.has_matches;
+    $('[data-op="Background"]').disabled = !screen.loaded || screen.dynamic;
     $('[data-op="Dynamic"]').classList.toggle("active", screen.dynamic);
     $("aside").hidden = !screen.sidebar;
     if (screen.sidebar_width !== old?.sidebar_width) $("main").style.setProperty("--sidebar-width", screen.sidebar_width + "px");
     $('[data-op="Dynamic"]').setAttribute("aria-pressed", screen.dynamic);
-    $('[data-op="Sidebar"]').setAttribute("aria-pressed", screen.sidebar);
+    $('[data-op="Contents"]').setAttribute("aria-pressed", screen.sidebar);
     if (screen.scroll_y !== old?.scroll_y) {
         article.style.setProperty("--scroll-y", screen.scroll_y + "px");
         article.classList.toggle("scrolling", screen.scroll_y > 0);
     }
     if (screen.scrolling !== old?.scrolling) {
-        $("#auto").textContent = screen.scrolling ? "暂停" : "滚动";
-        for (const button of document.querySelectorAll('[data-op="Speed"]')) button.hidden = !screen.scrolling;
+        const auto = $("#auto");
+        auto.setAttribute("aria-pressed", screen.scrolling);
+        auto.classList.toggle("active", screen.scrolling);
+        describe(auto, screen.scrolling ? stopButton : scrollButton);
+
     }
     $("#prev").disabled = $("#next").disabled = !screen.has_matches;
-    if (screen.status !== old?.status) {
+    if (screen.status !== old?.status || screen.chapter_label !== old?.chapter_label) {
         $("#status").textContent = screen.chapter_label;
         $("#status").title = screen.status;
         $("#search-status").textContent = screen.search_label;
         $("#progress-status").textContent = screen.progress_label;
     }
     $("footer").hidden = !screen.loaded && !screen.status;
-    $("#progress").value = Math.round(screen.progress * 10000);
     for (const prop of ["paper", "ink", "heading_ink", "match_bg", "match_fg", "match_tint"]) {
         if (screen[prop] !== old?.[prop]) article.style.setProperty("--" + prop, "#" + screen[prop].toString(16).padStart(6, "0"));
     }
@@ -115,9 +110,9 @@ function render(screen) {
             const newline = bytes.indexOf(10, pos);
             const stop = newline < 0 ? bytes.length : newline + 1;
             const paragraph = document.createElement("span");
-            if (headings.has(pos)) paragraph.className = "heading";
-            else if ((pos || screen.indent) && !/^\s/.test(decoder.decode(bytes.subarray(pos, stop)))) {
-                paragraph.className = "indent";
+            if (headings.has(pos)) paragraph.classList.add("heading");
+            if ((pos || screen.indent) && !/^\s/.test(decoder.decode(bytes.subarray(pos, stop)))) {
+                paragraph.classList.add("indent");
             }
             while (pos < stop) {
                 const next = screen.highlights[hit];
@@ -183,65 +178,82 @@ function render(screen) {
     clearTimeout(timer);
     if (screen.busy || screen.scrolling || screen.dynamic) timer = setTimeout(() => update("Tick"), screen.scrolling ? 25 : 100);
 }
-for (const [name, op] of [["字号","Font"],["行距","Spacing"],["字距","LetterSpacing"],["行宽","Width"]]) {
-    const pair = document.createElement("div");
-    pair.className = "group";
-    for (const n of [-1,1]) {
-        const button = document.createElement("button");
-        button.textContent = name + (n === -1 ? "−" : "+");
-        button.onclick = () => update(op, n);
-        pair.append(button);
-    }
-    $("nav").insertBefore(pair, $('[data-op="Background"]'));
+let scrollButton, stopButton;
+function describe(button, {label, hint, svg, separator, width}) {
+    button.title = hint;
+    button.setAttribute("aria-label", hint);
+    button.classList.toggle("separator", separator);
+    button.style.width = width + "px";
+    // The SVG comes exclusively from the built-in reader assets.
+    button.innerHTML = svg;
+    const text = document.createElement("span");
+    text.textContent = label;
+    button.append(text);
 }
-document.querySelectorAll("[data-op]").forEach(button => {
+async function initialize() {
+    const [tools, stop] = await window.__TAURI__.core.invoke("toolbar");
+    stopButton = stop;
+    for (const spec of tools) {
+        const {tool} = spec;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.op = tool;
+        describe(button, spec);
+        if (tool === "Font") button.onclick = () => {
+            fontDialog.returnValue = "";
+            fontDialog.showModal();
+        };
+        else if (tool === "Open") button.onclick = () => update("Open");
+        else button.onclick = () => update("Toolbar", tool);
+        if (tool === "Scroll") {
+            scrollButton = spec;
+            button.id = "auto";
+        }
+        const match = tool === "Previous" || tool === "Next";
+        if (match) button.id = tool === "Previous" ? "prev" : "next";
+        $(match ? "#searchbar" : "header").append(button);
+    }
+    window.refresh();
+    update("Resize", [body.clientWidth, article.clientHeight]);
+}
+document.querySelectorAll("aside [data-op]").forEach(button => {
     button.onclick = () => update(button.dataset.op, button.dataset.n ? Number(button.dataset.n) : undefined);
 });
 $("#searchbar").onsubmit = event => {
     event.preventDefault();
-    if (state?.fullscreen || !query.value) showPanel();
+    if (state?.fullscreen || !query.value) focusSearch();
     else article.focus();
     update("Search", query.value);
 };
-$("#prev").onclick = () => update("NextMatch", true);
-$("#next").onclick = () => update("NextMatch", false);
 
-$("#progress").oninput = event => update("Jump", Number(event.target.value) / 10000);
-function showPanel(panel) {
-    $("#searchbar").hidden = panel !== "search";
-    $("#settings").hidden = panel !== "settings";
-    $("#find").setAttribute("aria-expanded", panel === "search");
-    $("#options").setAttribute("aria-expanded", panel === "settings");
-    if (panel === "search") { query.focus(); query.select(); }
-    if (!panel) (article.hidden ? $("#reader") : article).focus();
+function focusSearch(active = false) {
+    $("#searchbar").hidden = document.body.classList.contains("full") && !active;
+    if (active) { query.focus(); query.select(); }
+    else (article.hidden ? $("#reader") : article).focus();
 }
-$("#options").onclick = () => showPanel($("#settings").hidden ? "settings" : null);
-$("#find").onclick = () => showPanel($("#searchbar").hidden ? "search" : null);
-$("#dismiss").onclick = () => {
-    query.value = "";
-    update("Search", "");
-    showPanel();
+fontDialog.onclose = () => {
+    if (fontDialog.returnValue === "apply") update("FontFamily", $("#font").value.trim());
+    else $("#font").value = state.font_family;
 };
-$("#font").onchange = () => update("FontFamily", $("#font").value.trim());
-$("#rule").onclick = () => {
+function editRule() {
     if (!state) return;
     $("#regex").value = state.rule;
     dialog.returnValue = "";
     dialog.showModal();
-};
+}
 dialog.onclose = () => { if (dialog.returnValue === "apply") update("Rule", $("#regex").value); };
 query.oninput = () => { if (!query.value) update("Search", ""); };
 document.onkeydown = event => {
-    if (dialog.open || event.isComposing) return;
+    if (dialog.open || fontDialog.open || event.isComposing) return;
     const key = event.key.toLowerCase(), ctrl = event.ctrlKey || event.metaKey;
-    if (key === "escape" && !state?.clear_pending && (!$("#searchbar").hidden || !$("#settings").hidden)) {
-        showPanel(); event.preventDefault(); return;
+    if (key === "escape" && !state?.clear_pending && (document.activeElement === query || (state?.fullscreen && !$("#searchbar").hidden))) {
+        focusSearch(); event.preventDefault(); return;
     }
     if (event.target.matches("input:not([type=range])")) {
-        const shortcut = ctrl ? ["o", "r", "p"].includes(key) : key === "f5" || key === "f11";
+        const shortcut = ctrl ? ["o", "r", "p", "t"].includes(key) : key === "f5" || key === "f11";
         if (event.target !== query || !shortcut) return;
     }
-    if (event.repeat && (ctrl ? key === "p" : key === "f5" || key === "f11")) {
+    if (event.repeat && (ctrl ? ["p","t"].includes(key) : key === "f5" || key === "f11")) {
         event.preventDefault();
         return;
     }
@@ -252,17 +264,16 @@ document.onkeydown = event => {
         return;
     }
     if (key === " " && event.target.closest("button")) return;
-    if (event.target.id === "progress" && /^(arrow|home|end|page)/.test(key)) return;
     if (ctrl && key === "o") update("Open");
-    else if (ctrl && key === "r") $("#rule").click();
+    else if (ctrl && key === "r") editRule();
     else if (!ctrl && key === "'") {
         update("Key", [key, false, event.shiftKey]);
         pending.then(() => {
             if (state?.tab === "Marks" && state.sidebar) $("#list button.active")?.focus();
         });
     } else if (key === "/") {
-        showPanel("search");
-    } else if (ctrl ? ["d","u","f","b","p"].includes(key) :
+        focusSearch(true);
+    } else if (ctrl ? ["d","u","f","b","p","t"].includes(key) :
         ["j","k","g","[","]","n","m","escape","f5","f11","pageup","pagedown","home","end","arrowup","arrowdown"," "].includes(key)) {
         update("Key",[key.replace(/^arrow/,""),ctrl,event.shiftKey]);
     } else return;
@@ -283,7 +294,7 @@ article.onwheel = event => {
 };
 new ResizeObserver(([entry]) => {
     const {width, height} = entry.contentRect;
-    if (width && height) update("Resize", [width, height]);
+    if (scrollButton && width && height) update("Resize", [width, height]);
 }).observe(article);
 watchSidebarWidth(width => update("SidebarWidth", width));
-window.refresh();
+initialize().catch(error => { $("#status").textContent = String(error); });

@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod skin;
+mod toolbar;
 use floem::{
     Application, ViewId, WindowIdExt, action,
     event::{Event, EventListener, EventPropagation},
@@ -20,7 +21,7 @@ fn main() -> std::process::ExitCode {
         return status;
     }
     let core = Desktop::new();
-    let mut config = WindowConfig::default().size((1120., 780.));
+    let mut config = WindowConfig::default().size((1024., 768.));
     if let Ok(icon) =
         floem::window::Icon::from_rgba(core.screen().theme.app_icon().to_vec(), 32, 32)
     {
@@ -40,8 +41,8 @@ struct Model {
     selected_input: RwSignal<Option<String>>,
     selection: RwSignal<Range<usize>>,
     rule: RwSignal<bool>,
+    font: RwSignal<bool>,
     typing: RwSignal<bool>,
-    settings: RwSignal<bool>,
     searching: RwSignal<bool>,
     was_maximized: RwSignal<bool>,
     page: ViewId,
@@ -58,6 +59,7 @@ impl Model {
         {
             self.searching.set(false);
             self.rule.set(false);
+            self.font.set(false);
             self.input.set(String::new());
         }
         self.core.update(|d| d.dispatch(action));
@@ -75,6 +77,7 @@ impl Model {
             self.page.request_focus();
             self.searching.set(false);
             self.rule.set(false);
+            self.font.set(false);
             self.set_fullscreen(s.fullscreen);
         }
         if self
@@ -82,6 +85,7 @@ impl Model {
             .with_untracked(|prev| prev.book_revision != s.book_revision)
         {
             self.rule.set(false);
+            self.font.set(false);
             self.searching.set(false);
             self.input.set(s.query.clone());
             self.page.request_focus();
@@ -114,6 +118,7 @@ impl Model {
         }
     }
     fn focus(self, rule: bool) {
+        self.font.set(false);
         self.rule.set(rule);
         self.searching.set(true);
         let text = self.screen.with_untracked(|s| {
@@ -127,6 +132,15 @@ impl Model {
         self.input.set(String::new());
         action::exec_after(Duration::ZERO, move |_| self.edit.request_focus());
     }
+    fn focus_font(self) {
+        self.rule.set(false);
+        self.font.set(true);
+        self.searching.set(true);
+        self.selected_input.set(None);
+        self.input
+            .set(self.screen.with_untracked(|s| s.font_family.clone()));
+        action::exec_after(Duration::ZERO, move |_| self.edit.request_focus());
+    }
     fn restore_selection(self) {
         if let Some(text) = self.selected_input.get_untracked() {
             self.selected_input.set(None);
@@ -136,7 +150,9 @@ impl Model {
     fn submit(self) {
         self.restore_selection();
         let s = self.input.get_untracked();
-        self.dispatch(if self.rule.get_untracked() {
+        self.dispatch(if self.font.get_untracked() {
+            Action::FontFamily(s.trim().to_owned())
+        } else if self.rule.get_untracked() {
             Action::Rule(s)
         } else {
             Action::Search(s)
@@ -146,15 +162,10 @@ impl Model {
                 .with_untracked(|s| commands::keep_search_open(s.fullscreen, &s.query)),
         );
         self.rule.set(false);
+        self.font.set(false);
         self.input
             .set(self.screen.with_untracked(|s| s.query.clone()));
         self.page.request_focus();
-    }
-    fn close_search(self) {
-        if !self.rule.get_untracked() {
-            self.dispatch(Action::Search(String::new()));
-        }
-        self.hide_search();
     }
     fn hide_search(self) {
         self.selected_input.set(None);
@@ -165,6 +176,7 @@ impl Model {
                     .with_untracked(|s| commands::keep_search_open(s.fullscreen, &s.query)),
         );
         self.rule.set(false);
+        self.font.set(false);
         self.input
             .set(self.screen.with_untracked(|s| s.query.clone()));
         self.page.request_focus();
@@ -192,6 +204,7 @@ impl Model {
         if self.typing.get_untracked()
             && (!self.searching.get_untracked()
                 || self.rule.get_untracked()
+                || self.font.get_untracked()
                 || !commands::window_shortcut(&text, ctrl))
         {
             return EventPropagation::Continue;
@@ -230,37 +243,25 @@ impl Model {
     }
     fn controls(self, tools: Vec<(&'static str, Action)>) -> impl View {
         h_stack_from_iter(tools.into_iter().map(move |(name, a)| {
-            let is_theme = matches!(a, Action::Theme);
             let tab = if let Action::Tab(tab) = a {
                 Some(tab)
             } else {
                 None
             };
-            let caption = a.clone();
+
             let state = a.clone();
-            button(label(move || {
-                self.screen.with(|s| match caption {
-                    Action::Theme => format!("主题 · {}", s.theme.name()),
-                    Action::Dynamic if s.dynamic => "静态".to_owned(),
-                    Action::ToggleMark => s.mark_label().to_owned(),
-                    Action::Auto if s.scrolling => "暂停".to_owned(),
-                    _ => name.to_owned(),
+            button(name)
+                .style(move |st| {
+                    let active = tab.is_some_and(|t| self.screen.with(|s| s.tab == t));
+                    st.apply_if(active, |st| self.screen.with(|s| skin::button(st, s, true)))
                 })
-            }))
-            .style(move |st| {
-                let active = tab.is_some_and(|t| self.screen.with(|s| s.tab == t));
-                st.apply_if(is_theme || active, |st| {
-                    skin::button(st, self.screen.with(|s| s.theme), true)
+                .disabled(move || self.screen.with(|s| !s.enabled(&state)))
+                .action(move || {
+                    self.dispatch(a.clone());
+                    self.page.request_focus();
                 })
-                .apply_if(is_theme, |st| st.width(150).justify_center())
-            })
-            .disabled(move || self.screen.with(|s| !s.enabled(&state)))
-            .action(move || {
-                self.dispatch(a.clone());
-                self.page.request_focus();
-            })
         }))
-        .style(|s| s.gap(6).flex_wrap(floem::taffy::style::FlexWrap::Wrap))
+        .style(|s| s.gap(2))
     }
     fn chrome(self) -> bool {
         !self.screen.with(|s| s.fullscreen)
@@ -281,10 +282,14 @@ impl Model {
                         s.with(|a| {
                             skin::item(
                                 st.width_full().padding(7).line_height(1.4),
-                                a.theme,
+                                a,
                                 a.selected == Some(i),
                             )
-                            .focus(|st| st.border(1).border_color(color(a.theme.palette().accent)))
+                            .focus(|st| {
+                                st.border(1).border_color(color(
+                                    a.theme.reader_palette(a.paper, a.ink).accent,
+                                ))
+                            })
                         })
                     })
                     .keyboard_navigable()
@@ -322,7 +327,8 @@ impl Model {
             );
         self.list.set(Some(list.id()));
         v_stack((
-            self.commands(commands::TABS),
+            self.commands(commands::TABS)
+                .style(move |st| st.apply_if(!s.with(Screen::show_tabs), |st| st.hide())),
             label(move || s.with(|a| a.empty_hint)).style(move |st| {
                 st.padding(7)
                     .width_full()
@@ -347,7 +353,9 @@ impl Model {
         .style(move |st| {
             st.width(s.with(|s| s.sidebar_width))
                 .max_width(50.pct())
-                .background(color(s.with(|a| a.theme.palette().sidebar)))
+                .background(color(
+                    s.with(|a| a.theme.reader_palette(a.paper, a.ink).sidebar),
+                ))
                 .height_full()
                 .gap(7)
                 .apply_if(!s.with(|s| s.sidebar), |st| st.hide())
@@ -453,11 +461,13 @@ fn reading_text(
     let mut start = 0;
     for content in tracked.text.split('\n') {
         let offset = tracked.source(start..start).start;
-        let ink = if s.headings.binary_search(&offset).is_ok() {
-            s.heading_ink
+        let heading = s.headings.binary_search(&offset).is_ok();
+        let normal = normal.weight(if heading {
+            floem::text::Weight::NORMAL
         } else {
-            s.ink
-        };
+            floem::text::Weight::LIGHT
+        });
+        let ink = if heading { s.heading_ink } else { s.ink };
         let mut spans = AttrsList::new(normal.color(color(ink)));
         if let Some(range) = &active {
             let from = range.start.saturating_sub(start);
@@ -541,7 +551,7 @@ fn reading_text(
     let down = hit_test.clone();
     let text_height = s.text_height();
     let select = layout.clone();
-    let bg = color(s.theme.palette().selected);
+    let bg = color(s.theme.reader_palette(s.paper, s.ink).selected);
     stack((
         stack_from_iter(fills).style(|st| st.absolute().size_full()),
         dyn_container(
@@ -603,8 +613,8 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
         selected_input: RwSignal::new(None),
         selection,
         rule: RwSignal::new(false),
+        font: RwSignal::new(false),
         typing: RwSignal::new(false),
-        settings: RwSignal::new(false),
         searching: RwSignal::new(false),
         was_maximized: RwSignal::new(false),
         page: page.id(),
@@ -643,13 +653,17 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
                 && model.typing.get_untracked()
                 && model.searching.get_untracked()
                 && !model.rule.get_untracked()
+                && !model.font.get_untracked()
             {
                 model.dispatch(Action::Search(String::new()));
             }
         },
     );
     let search = search
-        .on_event_cont(EventListener::FocusGained, move |_| model.typing.set(true))
+        .on_event_cont(EventListener::FocusGained, move |_| {
+            model.typing.set(true);
+            model.searching.set(true);
+        })
         .on_event_cont(EventListener::FocusLost, move |_| {
             model.typing.set(false);
             model.restore_selection();
@@ -690,9 +704,31 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
         .style(|st| st.width_full());
     let search = stack((
         search,
+        // Floem 0.2 caches the placeholder's initial color, even on theme changes.
+        label(move || {
+            if model.font.get() {
+                "系统字体名称，留空恢复默认"
+            } else if model.rule.get() {
+                "章节正则，留空恢复默认"
+            } else {
+                "搜索..."
+            }
+        })
+        .pointer_events(|| false)
+        .style(move |st| {
+            let p = s.with(|a| a.theme.reader_palette(a.paper, a.ink));
+            st.absolute()
+                .inset_left(6)
+                .inset_top(5)
+                .color(color(p.muted))
+                .apply_if(
+                    input.with(|v| !v.is_empty()) || selected.with(Option::is_some),
+                    |st| st.hide(),
+                )
+        }),
         label(move || selected.get().unwrap_or_default())
             .style(move |st| {
-                let p = s.with(|a| a.theme.palette());
+                let p = s.with(|a| a.theme.reader_palette(a.paper, a.ink));
                 st.absolute()
                     .inset_left(6)
                     .inset_top(4)
@@ -706,92 +742,8 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
                 model.restore_selection();
                 model.edit.request_focus();
             }),
-    ))
-    .style(|st| st.flex_grow(1_f32).min_width(100));
-    let toolbar = h_stack((
-        button("打开")
-            .style(move |st| skin::button(st, s.with(|s| s.theme), true))
-            .action(move || model.open()),
-        model.controls(vec![("最近", Action::Tab(Tab::Recent))]),
-        model.commands(commands::READING),
-        empty().style(|st| st.flex_grow(1_f32)),
-        button("搜索").action(move || model.focus(false)),
-        button(label(move || {
-            if model.settings.get() {
-                "收起排版"
-            } else {
-                "排版"
-            }
-        }))
-        .action(move || model.settings.update(|v| *v = !*v)),
-        model.controls(vec![("滚动", Action::Auto), ("全屏", Action::Fullscreen)]),
-    ))
-    .style(move |st| {
-        skin::toolbar(st, s.with(|s| s.theme))
-            .gap(6)
-            .flex_wrap(floem::taffy::style::FlexWrap::Wrap)
-            .items_center()
-            .apply_if(!model.chrome(), |st| st.hide())
-    });
-    let family = RwSignal::new(s.with_untracked(|a| a.font_family.clone()));
-    let apply_family = move || {
-        model.dispatch(Action::FontFamily(family.get_untracked().trim().to_owned()));
-        model.page.request_focus();
-    };
-    let tools = h_stack((
-        model.commands(commands::APPEARANCE),
-        text_input(family)
-            .placeholder("默认字体")
-            .on_event_cont(EventListener::FocusGained, move |_| model.typing.set(true))
-            .on_event_cont(EventListener::FocusLost, move |_| model.typing.set(false))
-            .on_key_down(
-                Key::Named(NamedKey::Enter),
-                |_| true,
-                move |_| apply_family(),
-            )
-            .style(|st| st.width(146)),
-        button("应用字体").action(apply_family),
-        button("规则").action(move || model.focus(true)),
-    ))
-    .style(move |st| {
-        skin::toolbar(st, s.with(|a| a.theme))
-            .gap(6)
-            .flex_wrap(floem::taffy::style::FlexWrap::Wrap)
-            .apply_if(!model.settings.get() || !model.chrome(), |st| st.hide())
-    });
-    let searchbar = h_stack((
-        label(move || {
-            if model.rule.get() {
-                "章节正则"
-            } else {
-                "全文查找"
-            }
-        }),
-        search,
-        button(label(
-            move || if model.rule.get() { "应用" } else { "查找" },
-        ))
-        .action(move || model.submit()),
-        model.commands(commands::MATCHES).style(move |st| {
-            st.apply_if(model.rule.get() || s.with(|a| a.query.is_empty()), |st| {
-                st.hide()
-            })
-        }),
-        button(label(move || {
-            if model.rule.get() {
-                "取消"
-            } else {
-                "关闭查找"
-            }
-        }))
-        .action(move || model.close_search()),
-    ))
-    .style(move |st| {
-        skin::toolbar(st, s.with(|a| a.theme))
-            .gap(6)
-            .items_center()
-            .apply_if(!model.searching.get(), |st| st.hide())
-    });
+    ));
+    let toolbar = model.toolbar(search);
     let page = page
         .style(move |st| {
             st.flex_grow(1_f32)
@@ -801,7 +753,6 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
                 .justify_center()
                 .padding_vert(0)
                 .padding_horiz(s.with(|a| (a.font_size * 0.8).min(40.)))
-                .apply_if(!s.with(|a| a.loaded), |st| st.hide())
                 .background(color(s.with(|a| a.paper)))
         })
         .on_resize(move |rect| {
@@ -850,56 +801,41 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
         })
         .on_click_cont(move |_| model.page.request_focus());
     let bottom = h_stack((
-        label(move || s.with(|a| a.chapter_label.clone()))
-            .style(|st| st.flex_grow(1_f32).min_width(0).text_ellipsis()),
-        model.controls(vec![("上页", Action::Page(-1))]),
-        slider::slider(move || (s.with(|a| a.progress) as f64 * 100.).pct())
-            .slider_style(move |st| {
-                s.with(|s| {
-                    let p = s.theme.palette();
-                    st.handle_color(floem::peniko::Brush::Solid(color(p.accent)))
-                        .bar_color(color(p.selected))
-                        .accent_bar_color(color(p.accent))
-                })
+        label(move || {
+            s.with(|a| {
+                if a.chapter_label.is_empty() {
+                    "就绪".to_owned()
+                } else {
+                    a.chapter_label.clone()
+                }
             })
-            .on_change_pct(move |p| model.dispatch(Action::Jump(p.0 as f32 / 100.)))
-            .style(|st| st.width(15.pct())),
-        model.controls(vec![("下页", Action::Page(1))]),
-        model
-            .commands(commands::SPEED)
-            .style(move |st| st.apply_if(!s.with(|a| a.scrolling), |st| st.hide())),
+        })
+        .style(|st| st.flex_grow(1_f32).min_width(0).text_ellipsis()),
         label(move || s.with(|a| a.search_label.clone())),
-        label(move || s.with(|a| a.progress_label.clone())),
+        label(move || {
+            s.with(|a| {
+                if a.loaded {
+                    a.progress_label.clone()
+                } else {
+                    "进度: --%".to_owned()
+                }
+            })
+        }),
     ))
     .style(move |st| {
         st.width_full()
+            .height(26)
+            .padding_horiz(8)
+            .font_size(13)
             .gap(12)
             .items_center()
-            .apply_if(!model.chrome() || !s.with(|a| a.loaded), |st| st.hide())
-    });
-    let welcome = container(
-        v_stack((
-            text("开始阅读").style(|st| st.font_size(32.)),
-            text("选择一本 txt 小说，或者把文件拖进窗口。"),
-            button("打开文件")
-                .style(move |st| skin::button(st, s.with(|a| a.theme), true))
-                .action(move || model.open()),
-        ))
-        .style(|st| st.gap(12).width(440).max_width(100.pct()).items_start()),
-    )
-    .style(move |st| {
-        st.flex_grow(1_f32)
-            .justify_center()
-            .items_center()
-            .apply_if(s.with(|a| a.loaded), |st| st.hide())
+            .apply_if(!model.chrome(), |st| st.hide())
     });
     tick(model);
     model.page.request_focus();
     v_stack((
         toolbar,
-        tools,
-        searchbar,
-        h_stack((model.sidebar(), page, welcome)).style(|st| {
+        h_stack((model.sidebar(), page)).style(|st| {
             st.width_full()
                 .gap(1)
                 .flex_grow(1_f32)
@@ -907,19 +843,19 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
                 .min_height(0)
         }),
         bottom,
-        label(move || s.with(|a| a.status.clone())).style(move |st| {
-            st.width_full().text_ellipsis().apply_if(
-                !model.chrome() || s.with(|a| a.loaded || a.status.is_empty()),
-                |st| st.hide(),
-            )
-        }),
     ))
     .style(move |st| {
-        skin::window(st, s.with(|s| s.theme), model.chrome())
+        s.with(|a| skin::window(st, a, !a.fullscreen))
             .size_full()
             .font_size(15.)
-            .padding(if model.chrome() { 4 } else { 0 })
-            .gap(6)
+    })
+    .on_resize(move |r| {
+        use txtreader_core::toolbar::{MIN_HEIGHT, MIN_WIDTH};
+        let w = r.width().max(f64::from(MIN_WIDTH));
+        let h = r.height().max(f64::from(MIN_HEIGHT));
+        if r.width() > 0. && r.height() > 0. && (w > r.width() || h > r.height()) {
+            _id.set_content_size((w, h).into());
+        }
     })
     .window_title(move || format!("{} · Floem", s.with(|a| a.title.clone())))
     .on_event(EventListener::DroppedFile, move |event| {

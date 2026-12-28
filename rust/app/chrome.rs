@@ -82,7 +82,8 @@ impl App {
     pub(super) fn title_bar(&self, ui: &mut Ui) {
         use CaptionButton::*;
         let theme = self.history.preferences.theme;
-        let p = theme.palette();
+        let (paper, ink) = self.paper_cycle.colors(&self.history.preferences);
+        let p = theme.reader_palette(paper, ink);
         let mac = theme == Theme::MacOs;
         let layout = theme.caption(ui.available_width());
         let maximized = ui.input(|i| i.viewport().maximized.unwrap_or_default());
@@ -93,7 +94,11 @@ impl App {
             .frame(Frame::NONE)
             .show(ui, |ui| {
                 let rect = ui.max_rect();
-                paint_caption(ui, rect, theme, active);
+                if theme == Theme::Light {
+                    ui.painter().rect_filled(rect, 0, rgb(p.title));
+                } else {
+                    paint_caption(ui, rect, theme, active);
+                }
                 let mut drag = rect;
                 if mac {
                     drag.min.x += 78.;

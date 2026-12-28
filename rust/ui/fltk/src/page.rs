@@ -18,16 +18,34 @@ struct Row {
 struct Page {
     tracked: TrackedText,
     rows: Vec<Row>,
-    font: Font,
+    fonts: [Font; 2],
     selection: (usize, usize),
     screen: Screen,
 }
 
 impl Page {
-    fn layout(s: &Screen, width: i32, height: i32, font: Font) -> Self {
+    fn layout(s: &Screen, width: i32, height: i32) -> Self {
+        let family = if s.font_family.is_empty() {
+            [
+                "Microsoft YaHei",
+                "PingFang SC",
+                "Noto Sans CJK SC",
+                "Source Han Sans SC",
+                "Noto Sans SC",
+            ]
+            .into_iter()
+            .find(|name| app::font_index(name).is_some())
+            .unwrap_or("Helvetica")
+        } else {
+            &s.font_family
+        };
+        let normal = Font::by_name(family);
+        let light = app::font_index(&format!("{family} Light"))
+            .map(Font::by_index)
+            .unwrap_or(normal);
+        let fonts = [light, normal];
         let tracked = TrackedText::for_screen(s);
         let mut rows = Vec::new();
-        draw::set_font(font, s.font_size.round() as i32);
         let mut top = s
             .heading_space()
             .min((height as f32 - s.line_height()).max(0.));
@@ -37,6 +55,7 @@ impl Page {
             let end = start + paragraph.len();
             let source = tracked.source(start..start).start;
             let heading = s.headings.binary_search(&source).is_ok();
+            draw::set_font(fonts[usize::from(heading)], s.font_size.round() as i32);
             while start < end {
                 if !rows.is_empty() && top + s.line_height() > height as f32 && visible.is_none() {
                     visible = Some(tracked.source(start..start).start);
@@ -60,7 +79,7 @@ impl Page {
         Self {
             tracked,
             rows,
-            font,
+            fonts,
             selection: (0, 0),
             screen: s.clone(),
         }
@@ -78,7 +97,10 @@ impl Page {
         let Some(row) = self.rows.iter().rev().find(|r| r.top <= y) else {
             return 0;
         };
-        draw::set_font(self.font, self.screen.font_size.round() as i32);
+        draw::set_font(
+            self.fonts[usize::from(row.heading)],
+            self.screen.font_size.round() as i32,
+        );
         let text = &self.tracked.text[row.range.clone()];
         let boundaries = text.char_indices().map(|(i, _)| i).collect::<Vec<_>>();
         let i = boundaries.partition_point(|&i| {
@@ -103,7 +125,6 @@ impl Page {
             frame.h(),
             Color::from_hex(s.paper),
         );
-        draw::set_font(self.font, s.font_size.round() as i32);
         let hits = s
             .highlights
             .iter()
@@ -115,6 +136,10 @@ impl Page {
             })
             .collect::<Vec<_>>();
         for row in &self.rows {
+            draw::set_font(
+                self.fonts[usize::from(row.heading)],
+                s.font_size.round() as i32,
+            );
             let text = &self.tracked.text[row.range.clone()];
             let y = frame.y() + row.top - s.scroll_y.round() as i32
                 + ((s.line_height() - draw::height() as f32) * 0.5).round() as i32;
@@ -229,7 +254,7 @@ impl Body {
         Self { frame, page }
     }
 
-    pub fn update(&mut self, state: &Screen, font: Font, bounds: (i32, i32, i32, i32)) {
+    pub fn update(&mut self, state: &Screen, bounds: (i32, i32, i32, i32)) {
         let (x, y, w, h) = bounds;
         let resized = self.frame.w() != w || self.frame.h() != h;
         if resized || self.frame.x() != x || self.frame.y() != y {
@@ -248,7 +273,7 @@ impl Body {
             page.screen.match_fg = state.match_fg;
             page.screen.match_tint = state.match_tint;
         } else {
-            *cached = Some(Page::layout(state, w, h, font));
+            *cached = Some(Page::layout(state, w, h));
         }
         self.frame.redraw();
     }

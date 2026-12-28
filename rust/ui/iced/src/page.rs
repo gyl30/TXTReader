@@ -60,7 +60,14 @@ impl Page {
                 bounds: Size::new(width, f32::INFINITY),
                 size: s.font_size.into(),
                 line_height: LineHeight::Absolute(s.line_height().into()),
-                font: font(s),
+                font: iced::Font {
+                    weight: if heading {
+                        iced::font::Weight::Normal
+                    } else {
+                        iced::font::Weight::Light
+                    },
+                    ..font(s)
+                },
                 align_x: Default::default(),
                 align_y: iced::alignment::Vertical::Top,
                 shaping: Shaping::Advanced,

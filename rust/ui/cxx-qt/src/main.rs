@@ -1,7 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use ffi::{Command, Snapshot};
-use txtreader_core::{Action, Desktop, Tab};
+use txtreader_core::{Action, Desktop, Tab, toolbar::Tool};
 
 #[cxx_qt::bridge]
 mod ffi {
@@ -137,14 +137,18 @@ impl Model {
             Command::Matches => Action::Tab(Tab::Matches),
             Command::Item if n >= 0 => Action::Item(n as usize),
             Command::ListPage => Action::ListPage(n),
-            Command::ToggleSidebar => Action::ToggleSidebar,
+            Command::ToggleSidebar => return self.0.activate_tool(Tool::Contents),
             Command::SidebarWidth => Action::SidebarWidth(n as f32),
             Command::Chapter => Action::Chapter(n),
             Command::Page => Action::Page(n),
             Command::Lines => Action::Lines(n),
             Command::Jump => Action::Jump(n as f32 / 10000.),
             Command::Search => Action::Search(value.to_string()),
-            Command::Find => Action::NextMatch(n < 0),
+            Command::Find => {
+                return self
+                    .0
+                    .activate_tool(if n < 0 { Tool::Previous } else { Tool::Next });
+            }
             Command::Mark => Action::ToggleMark,
             Command::DeleteMark => Action::DeleteMark,
             Command::Rule => Action::Rule(value.to_string()),
@@ -153,11 +157,11 @@ impl Model {
             Command::LetterSpacing => Action::LetterSpacing(n),
             Command::Width => Action::Width(n),
             Command::Speed => Action::Speed(n),
-            Command::Theme => Action::Theme,
-            Command::Background => Action::Background,
-            Command::Dynamic => Action::Dynamic,
+            Command::Theme => return self.0.activate_tool(Tool::Theme),
+            Command::Background => return self.0.activate_tool(Tool::Background),
+            Command::Dynamic => return self.0.activate_tool(Tool::Dynamic),
             Command::Fullscreen => Action::Fullscreen,
-            Command::Auto => Action::Auto,
+            Command::Auto => return self.0.activate_tool(Tool::Scroll),
             Command::Tick => Action::Tick,
             Command::ClearRecent => return self.0.clear_recent_confirmed(),
             _ => return,

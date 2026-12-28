@@ -6,7 +6,7 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "title": "TXTReader", "decorations": false, "width": 1100, "height": 768, "minWidth": 720, "minHeight": 430 }
+      { "title": "TXTReader", "decorations": false, "width": 1024, "height": 768, "minWidth": 720, "minHeight": 430 }
     ],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"

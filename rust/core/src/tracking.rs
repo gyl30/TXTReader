@@ -56,7 +56,6 @@ impl TrackedText {
                         s.indent
                     } else {
                         body.as_bytes()[offset - 1] == b'\n'
-                            && s.headings.binary_search(&offset).is_err()
                     }
                 })
                 && !cluster.starts_with(char::is_whitespace)

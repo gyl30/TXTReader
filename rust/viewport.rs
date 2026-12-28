@@ -129,7 +129,11 @@ impl Viewport {
         }
         let track = Rect::from_min_max(body.right_top(), area.max);
         self.scrollbar(ui, track, text.len());
-        let margin = (style.font_size * 0.75).min(body.width() * 0.1);
+        let margin = if style.fixed_width.is_some() {
+            (style.font_size * 0.75).min(body.width() * 0.1)
+        } else {
+            0.
+        };
         let width = style
             .column_width()
             .min((body.width() - 2. * margin).max(1.));
@@ -259,11 +263,16 @@ impl Viewport {
         width: f32,
         height: f32,
     ) -> VecDeque<Block> {
-        let font_id = if style.font_family.is_empty() {
-            FontId::proportional(style.font_size)
-        } else {
-            FontId::new(style.font_size, egui::FontFamily::Name("Reading".into()))
+        let families = ui.fonts(|fonts| fonts.families());
+        let font = |name: &'static str| {
+            let family = egui::FontFamily::Name(name.into());
+            if families.contains(&family) {
+                FontId::new(style.font_size, family)
+            } else {
+                FontId::proportional(style.font_size)
+            }
         };
+        let font_id = font("Reading");
         let line = style.line_height();
         let paragraph_gap = crate::history::paragraph_gap(style.font_size).round();
         let format = egui::TextFormat {
@@ -278,7 +287,7 @@ impl Viewport {
             let mut job = LayoutJob::default();
             job.wrap.max_width = width;
             let mut starts = Vec::new();
-            let mut headings = Vec::new();
+
             for range in paragraph_ranges(text, block.clone()) {
                 let first = starts.is_empty();
                 if !first {
@@ -288,7 +297,7 @@ impl Viewport {
                 let heading = chapter > 0 && chapters[chapter - 1].is_heading_at(text, range.start);
                 let continued =
                     first && block.start > 0 && text.as_bytes()[block.start - 1] != b'\n';
-                let indent = if !continued && !heading {
+                let indent = if !continued {
                     (style.font_size * 2.).min((width - style.font_size).max(0.))
                 } else {
                     0.
@@ -296,7 +305,7 @@ impl Viewport {
                 starts.push(range.start);
                 let mut paragraph = format.clone();
                 if heading {
-                    headings.push(starts.len() - 1);
+                    paragraph.font_id = font("Heading");
                     paragraph.color =
                         crate::appearance::rgb(txtreader_core::background::heading_ink(style));
                 }
@@ -305,17 +314,10 @@ impl Viewport {
             let mut galley = ui.painter().layout_job(job);
             let rows = Arc::make_mut(&mut galley);
             let mut gap = 0.;
-            let mut paragraph = 0;
-            let mut headings = headings.into_iter().peekable();
             for row in &mut rows.rows {
-                if headings.next_if_eq(&paragraph).is_some() {
-                    gap += (style.font_size * crate::history::FONT_LINE_RATIO)
-                        .min((height - line).max(0.));
-                }
                 row.pos.y += gap;
                 if row.ends_with_newline {
                     gap += paragraph_gap;
-                    paragraph += 1;
                 }
             }
             if index + 1 < self.blocks.len() && text.as_bytes()[block.end - 1] == b'\n' {
@@ -666,7 +668,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_space_scrolls_away_with_the_heading() {
+    fn heading_starts_on_the_first_line_and_scrolls_with_the_body() {
         let text = "第1章 夜航\n".to_owned() + &"句\n".repeat(40);
         let chapters = crate::book::chapters(&text, "").unwrap();
         let prefs = Preferences::default();
@@ -678,7 +680,7 @@ mod tests {
                 first.y as f32 + first.galley.rows[0].min_y()
             };
             let initial = frame(&mut view);
-            assert!(initial > prefs.font_size);
+            assert!(initial.abs() < 1.);
             for step in 1..=18 {
                 view.scroll(10.);
                 assert!((frame(&mut view) - (initial - 10. * step as f32)).abs() < 0.1);

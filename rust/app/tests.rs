@@ -1,6 +1,8 @@
 use super::*;
 use egui::{Event, Key, RawInput, Rect};
 
+const WINDOW: egui::Vec2 = egui::vec2(crate::toolbar::DEFAULT_WIDTH as f32, 768.);
+
 fn press(app: &mut App, ctx: &egui::Context, key: Key, text: &str) {
     let event = |pressed| Event::Key {
         key,
@@ -15,10 +17,7 @@ fn press(app: &mut App, ctx: &egui::Context, key: Key, text: &str) {
     }
     events.push(event(false));
     let raw = RawInput {
-        screen_rect: Some(Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1000., 620.),
-        )),
+        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, WINDOW)),
         events,
         ..Default::default()
     };
@@ -69,7 +68,7 @@ fn opening_unreadable_book_leaves_reader_but_failed_redecode_preserves_it() {
 }
 
 #[test]
-fn clearing_search_preserves_bookmarks_and_empty_submit_hides_find_bar() {
+fn clearing_search_preserves_bookmarks_and_empty_submit_returns_to_reading() {
     let mut app = reading("正文 m".into());
     let ctx = egui::Context::default();
     press(&mut app, &ctx, Key::Slash, "/");
@@ -84,6 +83,10 @@ fn clearing_search_preserves_bookmarks_and_empty_submit_hides_find_bar() {
     assert!(app.search_open);
     press(&mut app, &ctx, Key::Enter, "");
     assert!(!app.search_open);
+    let frame = reader_frame(&ctx)(&mut app, vec![]);
+    assert!(frame.shapes.iter().any(|s| matches!(
+        &s.shape, egui::Shape::Text(t) if t.galley.text() == "搜索…"
+    )));
 }
 
 #[test]
@@ -165,7 +168,7 @@ fn keyboard_scroll_counts_pixels_through_chapter_and_paragraph_space() {
     for i in 1..=2 {
         let start = text.find(&format!("第{i}章")).unwrap();
         let second = start + text[start..].find("船尾").unwrap();
-        for _ in 0..2 {
+        for _ in 0..1 {
             press(&mut app, &ctx, Key::J, "j");
         }
         press(&mut app, &ctx, Key::M, "m");
@@ -175,7 +178,7 @@ fn keyboard_scroll_counts_pixels_through_chapter_and_paragraph_space() {
         }
         press(&mut app, &ctx, Key::M, "m");
         assert_eq!(app.history.current().bookmarks.last(), Some(&second));
-        for _ in 0..4 {
+        for _ in 0..3 {
             press(&mut app, &ctx, Key::K, "k");
         }
         assert_eq!(app.reader.as_ref().unwrap().view.position(), start);
@@ -221,6 +224,7 @@ fn reader_frame(ctx: &egui::Context) -> impl Fn(&mut App, Vec<Event>) -> egui::F
     |app, events| {
         ctx.run_ui(
             RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, WINDOW)),
                 events,
                 ..Default::default()
             },
@@ -230,15 +234,58 @@ fn reader_frame(ctx: &egui::Context) -> impl Fn(&mut App, Vec<Event>) -> egui::F
 }
 
 #[test]
-fn search_button_refocuses_the_existing_query_for_replacement() {
+fn toolbar_keeps_primary_actions_on_one_row_before_and_during_scrolling() {
+    let ctx = egui::Context::default();
+    crate::appearance::setup(&ctx);
+    crate::appearance::install_fonts(&ctx, "");
+    let mut app = reading("第1章 山海\n竹林\n".repeat(60));
+    app.history.preferences.sidebar = false;
+    let frame = reader_frame(&ctx);
+    let _ = frame(&mut app, vec![]);
+    let interval = app.history.preferences.scroll_interval_ms();
+    click_button(&mut app, &frame, "加速");
+    assert_eq!(app.history.preferences.scroll_interval_ms(), interval - 1);
+    assert!(!app.reader.as_ref().unwrap().scrolling);
+    for scrolling in [false, true] {
+        app.reader.as_mut().unwrap().scrolling = scrolling;
+        let output = frame(&mut app, vec![]);
+        assert!(!output.shapes.iter().any(|s| matches!(
+            &s.shape, egui::Shape::Text(t) if matches!(t.galley.text(), "上章" | "下章" | "上一章" | "下一章" | "规则" | "章节规则" | "全屏")
+        )));
+        let mut row = None;
+        let mut previous_right = 0.;
+        for label in crate::toolbar::Tool::ALL.map(|tool| tool.label(scrolling)) {
+            let rect = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("工具栏缺少 {label}"));
+            let center = *row.get_or_insert(rect.center().y);
+            assert!((rect.center().y - center).abs() < 5., "{label} 换行");
+            assert!(
+                rect.left() >= previous_right,
+                "{label} 顺序错误或与前一项重叠"
+            );
+            previous_right = rect.right();
+            assert!(rect.right() <= WINDOW.x, "{label} 超出窗口 {rect:?}");
+        }
+    }
+}
+
+#[test]
+fn slash_refocuses_the_existing_query_for_replacement() {
     let ctx = egui::Context::default();
     let mut app = reading("第1章 山海\n竹林\n".into());
     app.history.preferences.sidebar = false;
     press(&mut app, &ctx, Key::Slash, "/");
     press(&mut app, &ctx, Key::A, "竹林");
     press(&mut app, &ctx, Key::Enter, "");
-    let frame = reader_frame(&ctx);
-    click_button(&mut app, &frame, "搜索");
+    press(&mut app, &ctx, Key::Slash, "/");
     press(&mut app, &ctx, Key::M, "m");
     assert_eq!(app.input, "m");
     assert!(app.history.current().bookmarks.is_empty());
@@ -267,7 +314,7 @@ fn clicking_the_current_chapter_keeps_the_reading_position() {
 }
 
 #[test]
-fn chapter_buttons_preserve_the_open_sidebar_tab() {
+fn chapter_shortcuts_preserve_the_open_sidebar_tab() {
     let ctx = egui::Context::default();
     let text = format!(
         "第1章 甲\n{}第2章 乙\n{}",
@@ -275,15 +322,18 @@ fn chapter_buttons_preserve_the_open_sidebar_tab() {
         "山海\n".repeat(30)
     );
     let mut app = reading(text);
-    let frame = reader_frame(&ctx);
     press(&mut app, &ctx, Key::Slash, "/");
     press(&mut app, &ctx, Key::A, "竹林");
     press(&mut app, &ctx, Key::Enter, "");
-    click_button(&mut app, &frame, "下章");
+    for _ in 0..2 {
+        press(&mut app, &ctx, Key::CloseBracket, "]");
+    }
     assert_eq!(app.reader.as_ref().unwrap().chapter(), 1);
     assert_eq!(app.tab, Tab::Matches);
     press(&mut app, &ctx, Key::Quote, "'");
-    click_button(&mut app, &frame, "上章");
+    for _ in 0..2 {
+        press(&mut app, &ctx, Key::OpenBracket, "[");
+    }
     assert_eq!(app.reader.as_ref().unwrap().chapter(), 0);
     assert_eq!(app.tab, Tab::Marks);
 }
@@ -300,7 +350,7 @@ fn clearing_a_search_keeps_the_bar_open_for_a_new_query() {
     assert!(output.shapes.iter().any(|s| matches!(
         &s.shape, egui::Shape::Text(t) if t.galley.text() == "找到 1 个结果"
     )));
-    click_button(&mut app, &frame, "清除");
+    click_button(&mut app, &frame, "×");
     assert!(app.search_open);
     assert!(app.input.is_empty());
     assert!(app.reader.as_ref().unwrap().search.hits.is_empty());
@@ -435,12 +485,11 @@ fn changing_rules_disarms_old_search_and_scroll_only_on_success() {
 }
 
 #[test]
-fn opening_typography_preserves_saved_values_between_steps() {
+fn inline_typography_preserves_saved_values_between_steps() {
     let mut app = App::default();
     app.history.preferences.font_size = 41.5;
     app.history.preferences.letter_spacing = 0.75;
     app.history.preferences.line_spacing = 1.25;
-    app.settings = true;
     let ctx = egui::Context::default();
     let _ = ctx.run_ui(Default::default(), |ui| app.frame(ui));
     let prefs = &app.history.preferences;
@@ -460,6 +509,9 @@ fn window_commands_are_active_while_typing_a_search() {
     assert!(app.history.current().bookmarks.is_empty());
     press(&mut app, &ctx, Key::F5, "");
     assert!(app.reader.as_ref().unwrap().scrolling);
+    let theme = app.history.preferences.theme;
+    key_down(&mut app, &ctx, Key::T, egui::Modifiers::COMMAND);
+    assert_eq!(app.history.preferences.theme, theme.next());
     key_down(&mut app, &ctx, Key::P, egui::Modifiers::COMMAND);
     assert!(app.fullscreen && !app.search_open);
     assert_eq!(app.input, "m");
@@ -481,4 +533,49 @@ fn unfinished_jump_does_not_trigger_another_shortcut() {
     assert_eq!(app.reader.as_ref().unwrap().view.position(), 0);
     key_down(&mut app, &ctx, Key::M, egui::Modifiers::SHIFT);
     assert!(app.history.current().bookmarks.is_empty());
+}
+
+#[test]
+fn narrow_toolbar_switches_every_command_at_once() {
+    use crate::toolbar::{MIN_HEIGHT, MIN_WIDTH, Tool};
+    let ctx = egui::Context::default();
+    let mut app = reading("第1章 风景\n山川\n".into());
+    for width in [MIN_WIDTH, 1024, MIN_WIDTH] {
+        let frame = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width as f32, MIN_HEIGHT as f32),
+                )),
+                ..Default::default()
+            },
+            |ui| app.toolbar(ui),
+        );
+        let mut icons = 0;
+        let mut labels = 0;
+        for shape in &frame.shapes {
+            match &shape.shape {
+                egui::Shape::Text(t)
+                    if Tool::ALL
+                        .iter()
+                        .any(|tool| t.galley.text() == tool.label(false)) =>
+                {
+                    labels += 1
+                }
+                _ => {}
+            }
+        }
+        for primitive in ctx.tessellate(frame.shapes, frame.pixels_per_point) {
+            if let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive
+                && mesh.texture_id != egui::TextureId::default()
+            {
+                icons += 1;
+                assert!(mesh.calc_bounds().right() <= width as f32);
+            }
+        }
+        assert_eq!(
+            (icons, labels),
+            if width == MIN_WIDTH { (18, 0) } else { (0, 18) }
+        );
+    }
 }

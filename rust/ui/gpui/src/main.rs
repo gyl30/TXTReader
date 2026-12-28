@@ -2,6 +2,7 @@
 
 mod editor;
 mod reading;
+mod toolbar;
 #[cfg(all(feature = "tray", target_os = "linux"))]
 mod tray;
 
@@ -32,7 +33,7 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1100.), px(768.)), cx);
+        let bounds = Bounds::centered(None, size(px(1024.), px(768.)), cx);
         cx.open_window(
             window_options(WindowBounds::Windowed(bounds)),
             |window, cx| {
@@ -49,7 +50,6 @@ fn main() {
 
 struct Reader {
     core: Desktop,
-    icons: [Arc<gpui::Image>; 4],
     focus: FocusHandle,
     mark_focus: FocusHandle,
     editor: Editor,
@@ -59,7 +59,6 @@ struct Reader {
     selection: Range<usize>,
     book_revision: u64,
     body_revision: u64,
-    panel: Panel,
     area: Option<(f32, f32)>,
     ticking: bool,
     scrolling: bool,
@@ -73,16 +72,8 @@ enum Field {
     Font,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Panel {
-    Reading,
-    Settings,
-    More,
-}
-
 #[derive(Clone)]
 enum Command {
-    Toggle(Panel),
     Pick,
     Edit(Field),
     Submit,
@@ -125,14 +116,7 @@ impl Reader {
             book_revision: 0,
             body_revision: 0,
             core: Desktop::new(),
-            icons: Theme::ALL.map(|mode| {
-                Arc::new(gpui::Image::from_bytes(
-                    gpui::ImageFormat::Svg,
-                    mode.app_icon_svg().into_bytes(),
-                ))
-            }),
             area: None,
-            panel: Panel::Reading,
             ticking: false,
             scrolling: false,
             fullscreen: false,
@@ -144,9 +128,6 @@ impl Reader {
         if !matches!(command, Command::Copy) {
             self.selection = 0..0;
         }
-        if self.panel == Panel::More && !matches!(command, Command::Toggle(_)) {
-            self.panel = Panel::Reading;
-        }
         match command {
             Command::Copy => {
                 let range = self.selection.start.min(self.selection.end)
@@ -156,15 +137,6 @@ impl Reader {
                 {
                     cx.write_to_clipboard(ClipboardItem::new_string(part.to_string()));
                 }
-                cx.notify();
-                return;
-            }
-            Command::Toggle(panel) => {
-                self.panel = if self.panel == panel {
-                    Panel::Reading
-                } else {
-                    panel
-                };
                 cx.notify();
                 return;
             }
@@ -288,7 +260,6 @@ impl Reader {
                 (_, "escape") if self.searching && !self.core.fullscreen() => {
                     self.searching = false;
                 }
-                (_, "escape") if self.panel != Panel::Reading => self.panel = Panel::Reading,
                 (_, "tab") => {
                     if stroke.modifiers.shift {
                         window.focus_prev(cx);
@@ -318,32 +289,6 @@ impl Reader {
         cx.notify();
     }
 
-    fn toolbar(&self, s: &Screen, cx: &mut Context<Self>) -> Div {
-        row()
-            .child(gpui::img(self.icons[s.theme as usize].clone()).size(px(26.)))
-            .child(button(s, "打开", Command::Pick, cx))
-            .child(button(
-                s,
-                "最近",
-                Command::Send(Action::Tab(Tab::Recent)),
-                cx,
-            ))
-            .children(controls(s, commands::READING, cx))
-            .child(div().flex_1())
-            .child(button(s, "搜索", Command::Edit(Field::Search), cx))
-            .child(button(s, "排版", Command::Toggle(Panel::Settings), cx))
-            .when(s.scrolling, |r| {
-                r.children(controls(s, commands::SPEED, cx))
-            })
-            .child(button(
-                s,
-                if s.scrolling { "暂停" } else { "滚动" },
-                Command::Send(Action::Auto),
-                cx,
-            ))
-            .child(button(s, "更多", Command::Toggle(Panel::More), cx))
-    }
-
     fn search_bar(&self, s: &Screen, cx: &mut Context<Self>) -> Div {
         let editing = self.editing.is_some();
         let settings = matches!(self.editing, Some(Field::Rule | Field::Font));
@@ -352,15 +297,16 @@ impl Reader {
             Some(Field::Font) => "字体（留空默认）",
             _ => "全文查找",
         };
-        let p = s.theme.palette();
+        let p = s.theme.reader_palette(s.paper, s.ink);
         let mut field = div()
             .id("query")
             .role(gpui::Role::TextInput)
             .aria_label(prompt)
             .relative()
             .flex_1()
+            .min_w_0()
             .px_2()
-            .py_1()
+            .py(px(1.))
             .rounded(px(match s.theme {
                 Theme::MacOs => 15.,
                 Theme::Xp => 0.,
@@ -379,7 +325,7 @@ impl Reader {
             .child(if editing {
                 self.editor.display()
             } else if s.query.is_empty() {
-                "搜索全文   /".to_string()
+                "搜索...".to_string()
             } else {
                 s.query.clone()
             })
@@ -403,35 +349,16 @@ impl Reader {
             );
         }
         row()
-            .child(prompt)
+            .when(settings, |row| row.child(prompt))
             .child(field)
-            .child(button(
-                s,
-                if settings { "应用" } else { "查找" },
-                if editing {
-                    Command::Submit
-                } else {
-                    Command::Edit(Field::Search)
-                },
-                cx,
-            ))
-            .when(!settings && !s.query.is_empty(), |r| {
-                r.children(controls(s, commands::MATCHES, cx))
+            .when(settings, |row| {
+                row.child(button(s, "应用", Command::Submit, cx))
+                    .child(button(s, "取消", Command::Cancel, cx))
             })
-            .child(button(
-                s,
-                if settings { "取消" } else { "关闭查找" },
-                if settings {
-                    Command::Cancel
-                } else {
-                    Command::Send(Action::Search(String::new()))
-                },
-                cx,
-            ))
     }
 
     fn sidebar(&self, s: &Screen, cx: &mut Context<Self>) -> Div {
-        let p = s.theme.palette();
+        let p = s.theme.reader_palette(s.paper, s.ink);
         let mut list = div().id("list").flex_1().overflow_y_scroll();
         if !s.empty_hint.is_empty() {
             list = list.child(div().p_2().text_color(rgb(p.muted)).child(s.empty_hint));
@@ -505,11 +432,13 @@ impl Reader {
             .bg(rgb(p.sidebar))
             .flex_none()
             .gap_2()
-            .child(
-                row()
-                    .id("sidebar-tabs")
-                    .children(controls(s, commands::TABS, cx)),
-            )
+            .when(s.show_tabs(), |side| {
+                side.child(
+                    row()
+                        .id("sidebar-tabs")
+                        .children(controls(s, commands::TABS, cx)),
+                )
+            })
             .child(list)
             .when(s.paged(), |side| {
                 side.child(
@@ -537,24 +466,7 @@ impl Reader {
 
     fn page(&self, s: &Screen, cx: &mut Context<Self>) -> Div {
         if !s.loaded {
-            return div().flex_1().flex().justify_center().items_center().child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .w(px(420.))
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(px(30.))
-                            .line_height(px(44.))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child("开始阅读"),
-                    )
-                    .child("选择一本 txt 小说，或者把文件拖进窗口。")
-                    .child(button(s, "打开文件", Command::Pick, cx))
-                    .child(s.status.clone()),
-            );
+            return div().flex_1().bg(rgb(s.paper));
         }
         let page = TrackedText::for_screen(s);
         let selected = self.selection.start.min(self.selection.end)
@@ -675,10 +587,8 @@ fn button(
     cmd: Command,
     cx: &mut Context<Reader>,
 ) -> impl IntoElement + use<> {
-    let p = s.theme.palette();
-    let primary = (matches!(cmd, Command::Pick) && !s.loaded)
-        || matches!(cmd, Command::Send(Action::Theme))
-        || matches!(cmd, Command::Send(Action::Tab(tab)) if tab == s.tab);
+    let p = s.theme.reader_palette(s.paper, s.ink);
+    let primary = matches!(cmd, Command::Send(Action::Tab(tab)) if tab == s.tab);
     let enabled = !matches!(&cmd,Command::Send(action) if !s.enabled(action));
     let (background, edge, text, radius) = match s.theme {
         Theme::Xp => (
@@ -700,8 +610,6 @@ fn button(
     let caption = match cmd {
         Command::Send(Action::ToggleMark) => s.mark_label().to_owned(),
         Command::Send(Action::ClearRecent) => s.clear_label(),
-        Command::Send(Action::Theme) => format!("主题 · {}", s.theme.name()),
-        Command::Send(Action::Dynamic) if s.dynamic => "静态".to_owned(),
         _ => label.to_owned(),
     };
     div()
@@ -714,11 +622,8 @@ fn button(
         .border_color(rgb(edge))
         .bg(background)
         .text_color(rgb(text))
-        .px_2()
+        .px_1()
         .py_1()
-        .when(matches!(cmd, Command::Send(Action::Theme)), |v| {
-            v.w(px(148.)).text_center()
-        })
         .when(!enabled, |v| v.opacity(0.55))
         .when(enabled, |v| {
             v.cursor_pointer()
@@ -762,32 +667,31 @@ impl Render for Reader {
         if self.fullscreen != state.fullscreen {
             self.editing = None;
             self.searching = false;
-            self.panel = Panel::Reading;
             self.fullscreen = state.fullscreen;
             self.focus.focus(window, cx);
             window.toggle_fullscreen();
         }
         let chrome = !state.fullscreen;
         let width = f32::from(viewport.width)
-            - 18.
+            - if chrome {
+                2. * f32::from(state.theme.palette().frame_width)
+            } else {
+                0.
+            }
             - state.font_size * 1.5
             - if state.sidebar {
-                state.sidebar_width.min(f32::from(viewport.width) * 0.5) + 8.
+                state.sidebar_width.min(f32::from(viewport.width) * 0.5) + 1.
             } else {
                 0.
             };
-        let searching = self.editing.is_some() || self.searching;
         let height = f32::from(viewport.height)
             - if chrome {
-                138. + if self.panel != Panel::Reading {
-                    40.
-                } else {
-                    0.
-                }
+                67. + 2. * f32::from(state.theme.palette().frame_width)
+            } else if self.editing.is_some() {
+                41.
             } else {
-                32.
-            }
-            - if searching { 40. } else { 0. };
+                0.
+            };
         let s = if self.area != Some((width, height)) {
             self.area = Some((width, height));
             self.core.dispatch(Action::Resize { width, height });
@@ -802,7 +706,7 @@ impl Render for Reader {
         self.ticking = s.dynamic || s.scrolling;
         self.scrolling = s.scrolling;
         window.set_window_title(&format!("{} · GPUI", s.title));
-        let p = s.theme.palette();
+        let p = s.theme.reader_palette(s.paper, s.ink);
         let mut ui = div()
             .track_focus(&self.focus)
             .tab_group()
@@ -816,8 +720,7 @@ impl Render for Reader {
             .flex()
             .flex_col()
             .size_full()
-            .gap_2()
-            .text_size(px(14.))
+            .text_size(px(13.))
             .line_height(px(22.))
             .bg(rgb(p.window))
             .text_color(rgb(p.text))
@@ -829,75 +732,39 @@ impl Render for Reader {
                         p.frame_inactive
                     }))
             });
-        let mut center = div().flex().flex_1().gap_2().min_h_0();
-        if chrome {
-            ui = ui.p_2().child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_1()
+        let mut center = div().flex().flex_1().gap(px(1.)).min_h_0();
+        if chrome || self.editing.is_some() {
+            ui = ui.child(
+                self.toolbar(&s, f32::from(viewport.width), cx)
                     .when(s.theme == Theme::Xp, |v| v.bg(gradient(0xfaf9f5, 0xe3dfcb)))
                     .when(s.theme == Theme::MacOs, |v| {
                         v.bg(gradient(0xcdcdcd, 0xb4b4b4))
-                    })
-                    .child(self.toolbar(&s, cx))
-                    .when(self.panel == Panel::More, |v| {
-                        v.child(
-                            row()
-                                .justify_end()
-                                .child(button(&s, "章节规则", Command::Edit(Field::Rule), cx))
-                                .child(button(&s, "全屏", Command::Send(Action::Fullscreen), cx)),
-                        )
-                    })
-                    .when(self.panel == Panel::Settings, |v| {
-                        v.child(
-                            row()
-                                .flex_wrap()
-                                .children(controls(&s, commands::APPEARANCE, cx))
-                                .child(button(&s, "字体", Command::Edit(Field::Font), cx)),
-                        )
-                    })
-                    .when(searching, |v| v.child(self.search_bar(&s, cx))),
+                    }),
             );
-        } else if self.editing.is_some() {
-            ui = ui.child(self.search_bar(&s, cx));
         }
         if s.sidebar {
             center = center.child(self.sidebar(&s, cx));
         }
         ui = ui.child(center.child(self.page(&s, cx)));
-        if !s.fullscreen && s.loaded {
-            let inset = 8. + f32::from(p.frame_width);
-            let track = div()
-                .id("progress")
-                .role(gpui::Role::Slider)
-                .aria_label("阅读进度")
-                .aria_numeric_value(f64::from(s.progress) * 100.)
-                .w_full()
-                .h(px(5.))
-                .rounded_md()
-                .bg(rgb(p.selected))
-                .cursor_pointer()
-                .child(
-                    div()
-                        .h_full()
-                        .rounded_md()
-                        .w(relative(s.progress))
-                        .bg(rgb(p.accent)),
-                )
-                .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
-                    let pos = (f32::from(e.position().x) - inset)
-                        / (f32::from(window.viewport_size().width) - 2. * inset).max(1.);
-                    this.run(Command::Send(Action::Jump(pos.clamp(0., 1.))), cx);
-                }));
-            ui = ui.child(track).child(
+        if chrome {
+            let title = if s.chapter_label.is_empty() {
+                "就绪".to_owned()
+            } else {
+                s.chapter_label.clone()
+            };
+            let progress = if s.loaded {
+                s.progress_label.clone()
+            } else {
+                "进度: --%".to_owned()
+            };
+            ui = ui.child(
                 row()
-                    .child(div().flex_1().truncate().child(s.chapter_label.clone()))
-                    .child(button(&s, "上页", Command::Send(Action::Page(-1)), cx))
-                    .child(button(&s, "下页", Command::Send(Action::Page(1)), cx))
+                    .h(px(26.))
+                    .px_2()
+                    .gap_3()
+                    .child(div().flex_1().truncate().child(title))
                     .child(s.search_label.clone())
-                    .child(s.progress_label.clone()),
+                    .child(progress),
             );
         }
         if let Some(menu) = &self.menu {

@@ -2,13 +2,11 @@
 
 mod page;
 mod skin;
+mod toolbar;
 use iced::{
     Color, Element, Event, Fill, Font, Point, Size, Subscription, Task, event, keyboard, mouse,
     time,
-    widget::{
-        button, column, container, mouse_area, operation, pick_list, row, scrollable, slider,
-        stack, text, text_input,
-    },
+    widget::{button, column, container, mouse_area, operation, row, scrollable, stack, text},
     window,
 };
 use skin::Skin;
@@ -19,12 +17,12 @@ fn main() -> iced::Result {
     iced::application(Reader::new, Reader::update, Reader::view)
         .title(|r: &Reader| format!("{} · Iced · {}", r.screen.title, r.screen.theme.name()))
         .window(window::Settings {
-            size: Size::new(1120., 780.),
-            min_size: Some(Size::new(710., 440.)),
+            size: Size::new(1024., 768.),
+            min_size: Some(Size::new(720., 430.)),
             exit_on_close_request: !cfg!(all(feature = "tray", target_os = "linux")),
             ..Default::default()
         })
-        .theme(|r: &Reader| Skin(r.screen.theme).theme())
+        .theme(|r: &Reader| Skin::from(&r.screen).theme())
         .subscription(Reader::subscription)
         .run()
 }
@@ -71,8 +69,10 @@ struct Reader {
     context: Option<(Point, Option<std::ops::Range<usize>>)>,
     input: String,
     rule_mode: bool,
+    compact: bool,
+    icons: toolbar::Icons,
+    font_menu: bool,
     editing: bool,
-    settings: bool,
     searching: bool,
     area: Option<(f32, f32)>,
     icon: Option<txtreader_core::theme::Theme>,
@@ -93,9 +93,9 @@ enum Message {
     Context,
     Enter,
     Focus(bool),
-    CloseSearch,
+    FontMenu,
+    Compact(bool),
     HideSearch,
-    Settings,
     Size(Size),
     Key(String, bool, bool),
 }
@@ -129,8 +129,10 @@ impl Reader {
                 desktop,
                 input: String::new(),
                 rule_mode: false,
+                compact: false,
+                icons: toolbar::Icons::default(),
+                font_menu: false,
                 editing: false,
-                settings: false,
                 searching: false,
                 area: None,
                 icon: None,
@@ -141,6 +143,9 @@ impl Reader {
 
     fn subscription(&self) -> Subscription<Message> {
         let events = event::listen_with(|event, status, _| match event {
+            Event::Window(window::Event::Resized(size)) => Some(Message::Compact(
+                size.width < txtreader_core::toolbar::TEXT_WIDTH as f32,
+            )),
             Event::Window(window::Event::FileDropped(path)) => {
                 Some(Message::Send(Action::DropFile(path)))
             }
@@ -271,6 +276,10 @@ impl Reader {
                 }
             }
             Message::Send(action) => {
+                if matches!(action, Action::FontFamily(_)) {
+                    self.font_menu = false;
+                    focus = operation::focus("reader");
+                }
                 if !matches!(action, Action::Tick) {
                     self.context = None;
                     self.mark_focus = match action {
@@ -304,21 +313,24 @@ impl Reader {
                 self.area = Some((width, height));
                 self.desktop.dispatch(Action::Resize { width, height });
             }
-            Message::Settings => {
-                self.mark_focus = None;
-                self.settings = !self.settings;
+            Message::Compact(compact) => {
+                self.compact = compact;
+                return Task::none();
             }
-            Message::CloseSearch | Message::HideSearch => {
-                if matches!(msg, Message::CloseSearch) && !self.rule_mode {
-                    self.input.clear();
-                    self.desktop.dispatch(Action::Search(String::new()));
-                }
+            Message::FontMenu => {
+                self.editing = false;
+                self.rule_mode = false;
+                self.font_menu = true;
+            }
+            Message::HideSearch => {
+                self.font_menu = false;
                 self.editing = false;
                 self.searching = !self.screen.query.is_empty() && self.rule_mode;
                 self.rule_mode = false;
                 focus = operation::focus("reader");
             }
             Message::Focus(rule) => {
+                self.font_menu = false;
                 self.context = None;
                 self.mark_focus = None;
                 self.searching = true;
@@ -372,7 +384,10 @@ impl Reader {
                 (true, "o") => return self.update(Message::Pick),
                 (true, "r") => return self.update(Message::Focus(true)),
                 (false, "/") => return self.update(Message::Focus(false)),
-                (_, "escape") if self.searching && !self.screen.clear_pending => {
+                (_, "escape")
+                    if (self.searching || self.editing || self.font_menu)
+                        && !self.screen.clear_pending =>
+                {
                     return self.update(Message::HideSearch);
                 }
                 _ => {
@@ -386,6 +401,7 @@ impl Reader {
             self.editing = false;
             self.searching = false;
             self.rule_mode = false;
+            self.font_menu = false;
             self.mark_focus = None;
             self.context = None;
             focus = operation::focus("reader");
@@ -440,142 +456,18 @@ impl Reader {
 
     fn view(&self) -> Element<'_, Message> {
         let s = &self.screen;
-        let skin = Skin(s.theme);
+        let skin = Skin::from(s);
         let chrome = !s.fullscreen;
-        let mut layout = column![].spacing(8);
+        let mut layout = column![];
         let control = |label: &'static str, a| {
             let enabled = s.enabled(&a);
-            button(label)
+            button(text(label).size(13).wrapping(text::Wrapping::None))
+                .padding([6, 3])
                 .style(skin.button(false))
                 .on_press_maybe(enabled.then_some(Message::Send(a)))
         };
         if chrome || self.editing {
-            let mut top = row![
-                button("打开")
-                    .style(skin.button(true))
-                    .on_press(Message::Pick),
-                button("最近")
-                    .style(skin.button(s.tab == Tab::Recent))
-                    .on_press(Message::Send(Action::Tab(Tab::Recent))),
-            ]
-            .spacing(4);
-            for c in commands::READING {
-                let label = if matches!(c.action, Action::ToggleMark) {
-                    s.mark_label()
-                } else {
-                    c.label
-                };
-                top = top.push(control(label, c.action));
-            }
-            top = top
-                .push(iced::widget::space().width(Fill))
-                .push(
-                    button("搜索")
-                        .style(skin.button(self.searching))
-                        .on_press(Message::Focus(false)),
-                )
-                .push(
-                    button("排版")
-                        .style(skin.button(self.settings))
-                        .on_press(Message::Settings),
-                )
-                .push(control(
-                    if s.scrolling { "暂停" } else { "滚动" },
-                    Action::Auto,
-                ))
-                .push(control("全屏", Action::Fullscreen));
-            let mut bars = column![].spacing(5);
-            if chrome {
-                bars = bars.push(top);
-            }
-            if self.searching {
-                let mut search = row![
-                    text_input(
-                        if self.rule_mode {
-                            "章节正则，留空恢复默认"
-                        } else {
-                            "搜索全文"
-                        },
-                        &self.input
-                    )
-                    .id("input")
-                    .style(move |_, state| skin.input(state))
-                    .on_input(Message::Text)
-                    .on_submit(Message::Enter),
-                    button(if self.rule_mode { "应用" } else { "查找" })
-                        .style(skin.button(true))
-                        .on_press(Message::Enter)
-                ]
-                .spacing(5);
-                if !self.rule_mode && !s.query.is_empty() {
-                    for c in commands::MATCHES {
-                        search = search.push(control(c.label, c.action));
-                    }
-                }
-                bars = bars.push(
-                    search.push(
-                        button(if self.rule_mode {
-                            "取消"
-                        } else {
-                            "关闭查找"
-                        })
-                        .style(skin.button(false))
-                        .on_press(Message::CloseSearch),
-                    ),
-                );
-            }
-            if chrome && self.settings {
-                let mut settings = row![].spacing(5);
-                for c in commands::APPEARANCE {
-                    match c.action {
-                        Action::Theme => {
-                            settings = settings.push(
-                                button(
-                                    text(format!("主题 · {}", s.theme.name()))
-                                        .center()
-                                        .width(155),
-                                )
-                                .style(skin.button(true))
-                                .on_press(Message::Send(c.action)),
-                            )
-                        }
-                        Action::Dynamic if s.dynamic => {
-                            settings = settings.push(control("关闭动态背景", c.action))
-                        }
-                        _ => settings = settings.push(control(c.label, c.action)),
-                    }
-                }
-                bars = bars.push(
-                    settings
-                        .push(
-                            pick_list(
-                                families(),
-                                families().iter().find(|name| **name == s.font_family),
-                                |name: String| {
-                                    Message::Send(Action::FontFamily(if name == "默认字体" {
-                                        String::new()
-                                    } else {
-                                        name
-                                    }))
-                                },
-                            )
-                            .width(180)
-                            .placeholder("默认字体"),
-                        )
-                        .push(
-                            button("章节规则")
-                                .style(skin.button(false))
-                                .on_press(Message::Focus(true)),
-                        )
-                        .wrap(),
-                );
-            }
-            layout = layout.push(
-                container(bars)
-                    .width(Fill)
-                    .padding(4)
-                    .style(move |_| skin.toolbar()),
-            );
+            layout = layout.push(self.toolbar());
         }
         let mut center = row![].spacing(1).height(Fill);
         if s.sidebar {
@@ -599,7 +491,9 @@ impl Reader {
                         .on_press(Message::Send(c.action)),
                 );
             }
-            let mut side = column![tabs, scrollable(list).height(Fill)]
+            let mut side = column![]
+                .extend(s.show_tabs().then(|| tabs.into()))
+                .push(scrollable(list).height(Fill))
                 .width(s.sidebar_width.min(340.))
                 .spacing(6);
             if s.paged() {
@@ -675,53 +569,33 @@ impl Reader {
                     .padding(padding),
             );
         }
-        if s.loaded {
-            center = center.push(page);
-        } else {
-            let welcome = column![
-                text("开始阅读").size(32),
-                text("选择一本 txt 小说，或者把文件拖进窗口。").size(15),
-                button("打开文件")
-                    .style(skin.button(true))
-                    .on_press(Message::Pick),
-            ]
-            .spacing(12)
-            .width(440);
-            center = center.push(container(welcome).center(Fill));
-        }
+        center = center.push(page);
         layout = layout.push(center);
-        if chrome && s.loaded {
-            let mut footer = row![
-                container(
-                    text(&s.chapter_label)
-                        .size(14)
-                        .wrapping(text::Wrapping::None)
-                )
-                .width(Fill)
-                .clip(true),
-                control("上页", Action::Page(-1))
-            ]
-            .align_y(iced::Center)
-            .spacing(10);
-            if s.scrolling {
-                for c in commands::SPEED {
-                    footer = footer.push(control(c.label, c.action));
-                }
-            }
+        if chrome {
+            let title = if !s.chapter_label.is_empty() {
+                &s.chapter_label
+            } else if !s.status.is_empty() {
+                &s.status
+            } else {
+                "就绪"
+            };
+            let progress = if s.loaded {
+                &s.progress_label
+            } else {
+                "进度: --%"
+            };
             layout = layout.push(
-                footer
-                    .push(
-                        slider(0.0..=1., s.progress, |f| Message::Send(Action::Jump(f)))
-                            .step(0.001_f32)
-                            .width(125),
-                    )
-                    .push(control("下页", Action::Page(1)))
-                    .push(text(&s.search_label).size(14))
-                    .push(text(&s.progress_label).size(14)),
+                row![
+                    container(text(title).size(13).wrapping(text::Wrapping::None))
+                        .width(Fill)
+                        .clip(true),
+                    text(&s.search_label).size(13),
+                    text(progress).size(13),
+                ]
+                .padding([4, 8])
+                .spacing(10)
+                .align_y(iced::Center),
             );
-        }
-        if !s.loaded && !s.status.is_empty() {
-            layout = layout.push(text(&s.status).size(14));
         }
         container(layout)
             .style(move |_| {
@@ -731,7 +605,11 @@ impl Reader {
                     container::Style::default()
                 }
             })
-            .padding(if chrome { 4 } else { 0 })
+            .padding(if chrome {
+                u16::from(skin.1.frame_width)
+            } else {
+                0
+            })
             .into()
     }
 }

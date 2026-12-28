@@ -1,8 +1,12 @@
 //! Linux 下 libui 的原生控件是 GTK 3 控件。使用它已链接的样式接口，
 //! 其它平台仍保留系统控件，并由跨平台的阅读画布显示主题颜色。
-use libui::controls::{Area, Button, Combobox, Entry, FontButton, Label, SearchEntry};
+use libui::controls::{Area, Button, Entry, FontButton, Label, SearchEntry, Table};
 use std::ffi::{CString, c_char, c_void};
-use txtreader_core::theme::Theme;
+use txtreader_core::{
+    Screen,
+    theme::Theme,
+    toolbar::{MIN_HEIGHT, MIN_WIDTH, Tool},
+};
 
 type Handle = *mut c_void;
 
@@ -36,12 +40,9 @@ pub struct Style {
 }
 
 impl Style {
-    pub fn new(theme_button: &Button) -> Self {
-        // SAFETY: libui 已在主线程初始化。uiUnixControlDefaultHandle 为 GtkWidget*，
-        // GTK 复制控件名。样式对象由此处持有，到 UI 结束之前释放。
+    pub fn new() -> Self {
+        // SAFETY: libui 已在主线程初始化。样式对象由此处持有，到 UI 结束之前释放。
         unsafe {
-            let widget = libui_ffi::uiControlHandle(theme_button.ptr().cast()) as Handle;
-            gtk_widget_set_name(widget, c"reader-theme".as_ptr());
             let screen = gdk_screen_get_default();
             let provider = gtk_css_provider_new();
             const GTK_STYLE_PROVIDER_PRIORITY_APPLICATION: u32 = 600;
@@ -54,8 +55,9 @@ impl Style {
         }
     }
 
-    pub fn apply(&self, theme: Theme) {
-        let p = theme.palette();
+    pub fn apply(&self, s: &Screen) {
+        let theme = s.theme;
+        let p = theme.reader_palette(s.paper, s.ink);
         let buttons = match theme {
             Theme::Xp => {
                 "background: linear-gradient(#fff,#ece9d8); border: 1px solid #466090; border-radius: 3px;"
@@ -75,16 +77,20 @@ impl Style {
             @define-color edge #{:06x};
             window, dialog, menu, popover {{ background: @chrome; color: @ink; }}
             window {{ border: {}px solid #{:06x}; }}
-            button {{ {buttons} color: @ink; box-shadow: none; text-shadow: none; min-width: 18px; padding: 1px 10px; }}
+            button {{ {buttons} color: @ink; box-shadow: none; text-shadow: none; min-width: 18px; padding: 1px 2px; font-size: 13px; }}
             button:hover, menuitem:hover {{ background: @hover; color: @ink; }}
             button:disabled {{ color: #{:06x}; }}
-            label#reader-heading {{ font-size: 32px; font-weight: bold; }}
-            button#reader-theme, menuitem:selected, selection {{ color: @contrast; background: @accent; }}
-            button#reader-theme:hover {{ box-shadow: inset 0 0 0 1px @contrast; }}
+            #reader-tools {{ padding: 5px 6px; border-bottom: 1px solid @edge; }}
+            #reader-tools button {{ background: transparent; border: none; padding: 0 4px; min-height: 30px; }}
+            #reader-tools button:hover {{ background: @hover; }}
+            #reader-tools button#active {{ background: rgba(76,145,210,0.16); }}
+            #reader-tools entry {{ min-width: 0; min-height: 20px; padding: 0 3px; font-size: 13px; }}
+            menuitem:selected, selection {{ color: @contrast; background: @accent; }}
             entry, textview, textview text {{ background: @base; color: @ink; border-color: @edge; }}
-            combobox button {{ background: #{:06x}; color: @ink; }}
-            scale trough {{ background: @edge; border: none; }}
-            scale slider, scale highlight {{ background: @accent; border-color: @accent; }}
+            treeview.view {{ background: #{:06x}; color: @ink; -GtkTreeView-vertical-separator: 12; }}
+            treeview.view:selected {{ background: @accent; color: @contrast; }}
+            #reader-status {{ padding: 3px 8px; border-top: 1px solid @edge; }}
+            #reader-tools > label {{ color: @edge; padding-top: 6px; }}
         ",p.window,p.base,p.text,p.accent,p.accent_text,p.hover,p.border,p.frame_width,p.frame,p.muted,p.sidebar);
         // SAFETY: 缓冲区长度以字节计，GTK 在此调用内完成解析，不持有 css。
         unsafe {
@@ -109,6 +115,7 @@ impl Drop for Style {
 }
 
 unsafe extern "C" {
+    fn gtk_widget_has_focus(widget: Handle) -> i32;
     fn gtk_widget_grab_focus(widget: Handle);
     fn gtk_font_chooser_set_font(widget: Handle, name: *const c_char);
     fn gtk_widget_is_visible(widget: Handle) -> i32;
@@ -136,34 +143,37 @@ unsafe extern "C" {
     fn g_list_free(list: Handle);
 }
 
-pub fn welcome(window: &libui::controls::Window, title: &Label, open: &Button, rule: &Button) {
-    // SAFETY: GTK copies the names of these live widgets on the UI thread.
+pub fn window_keys(
+    window: &libui::controls::Window,
+    open: &Button,
+    rule: &Button,
+    fullscreen: &Button,
+    theme: &Button,
+) {
+    // SAFETY: GTK 键盘信号仅连接到当前窗口持有的按钮。
     unsafe {
         let window = libui_ffi::uiControlHandle(window.ptr().cast()) as Handle;
         bind_key::<0x6f, true>(window, open);
         bind_key::<0x72, true>(window, rule);
-        gtk_widget_set_name(
-            libui_ffi::uiControlHandle(title.ptr().cast()) as Handle,
-            c"reader-heading".as_ptr(),
-        );
-        gtk_widget_set_name(
-            libui_ffi::uiControlHandle(open.ptr().cast()) as Handle,
-            c"reader-theme".as_ptr(),
-        );
+        bind_key::<0x70, true>(window, fullscreen);
+        bind_key::<0x74, true>(window, theme);
     }
 }
 
-pub fn ellipsize(label: &Label, list: &Combobox) {
-    // SAFETY: libui 的 Unix 后端使用 GtkLabel 和 GtkComboBoxText。后者实现
-    // GtkCellLayout，返回的链表归调用方所有，文本渲染器仍由组合框持有。
+pub fn setup_view(footer: &libui::controls::HorizontalBox, label: &Label, list: &Table) {
+    // SAFETY: libui 的 Unix 后端使用 GtkLabel 和 GtkTreeView。后者的列实现
+    // GtkCellLayout，返回的链表归调用方所有，文本渲染器仍由表格持有。
     unsafe {
+        gtk_widget_set_name(
+            libui_ffi::uiControlHandle(footer.ptr().cast()) as Handle,
+            c"reader-status".as_ptr(),
+        );
         const PANGO_ELLIPSIZE_END: i32 = 3;
         gtk_label_set_ellipsize(
             libui_ffi::uiControlHandle(label.ptr().cast()) as Handle,
             PANGO_ELLIPSIZE_END,
         );
-        let cells =
-            gtk_cell_layout_get_cells(libui_ffi::uiControlHandle(list.ptr().cast()) as Handle);
+        let cells = gtk_cell_layout_get_cells(gtk_tree_view_get_column(tree(list), 0));
         let text = g_list_nth_data(cells, 0);
         if !text.is_null() {
             g_object_set(
@@ -177,7 +187,7 @@ pub fn ellipsize(label: &Label, list: &Combobox) {
     }
 }
 
-pub fn tooltip(list: &Combobox, title: Option<&String>) {
+pub fn tooltip(list: &Table, title: Option<&String>) {
     let title = title.and_then(|s| CString::new(s.replace('\0', " ")).ok());
     // SAFETY: GTK 复制传入的字符串，空指针清除旧提示。
     unsafe {
@@ -208,6 +218,11 @@ pub fn focus_rule(input: &Entry) {
         gtk_widget_grab_focus(entry);
         gtk_editable_select_region(entry, 0, -1);
     }
+}
+
+pub fn search_focused(input: &SearchEntry) -> bool {
+    // SAFETY: libui owns this GtkSearchEntry for the lifetime of the window.
+    unsafe { gtk_widget_has_focus(libui_ffi::uiControlHandle(input.ptr().cast()) as Handle) != 0 }
 }
 
 pub fn focus(input: &SearchEntry) {
@@ -241,7 +256,7 @@ unsafe extern "C" fn shortcut<const KEY: u32, const TOOLBAR: bool>(
             && (key == KEY || (KEY == 0xff0d && key == 0xff8d))
             && gdk_event_get_state(event, &mut modifiers) != 0
             && modifiers & (1 | 4 | 8)
-                == if matches!(KEY, 0x70 | 0x6f | 0x72) {
+                == if matches!(KEY, 0x70 | 0x6f | 0x72 | 0x74) {
                     4
                 } else {
                     0
@@ -287,25 +302,158 @@ pub fn search_actions(
 ) {
     // SAFETY: libui's Unix backend exposes a GtkSearchEntry here.
     let entry = unsafe { libui_ffi::uiControlHandle(input.ptr().cast()) as Handle };
-    bind_key::<0xff0d, false>(entry, search);
+    bind_key::<0xff0d, true>(entry, search);
     bind_key::<0xff1b, true>(entry, toggle);
     bind_key::<0x70, true>(entry, fullscreen);
     bind_key::<0xffc8, true>(entry, fullscreen);
     bind_key::<0xffc2, true>(entry, auto);
 }
 
-pub fn focus_list(list: &Combobox) {
+pub fn focus_list(list: &Table) {
     // SAFETY: called on the UI thread after showing the list.
     unsafe {
-        gtk_widget_grab_focus(libui_ffi::uiControlHandle(list.ptr().cast()) as Handle);
+        gtk_widget_grab_focus(tree(list));
     }
 }
 
-pub fn list_shortcuts(list: &Combobox, delete: &Button, fullscreen: &Button, find: &Button) {
-    // SAFETY: libui's Unix backend exposes a GtkComboBoxText here.
-    let widget = unsafe { libui_ffi::uiControlHandle(list.ptr().cast()) as Handle };
+pub fn list_shortcuts(list: &Table, delete: &Button, fullscreen: &Button, find: &Button) {
+    let widget = tree(list);
     bind_key::<0xffff, false>(widget, delete);
     bind_key::<0x70, true>(widget, fullscreen);
     bind_key::<0xffc8, true>(widget, fullscreen);
     bind_key::<0x2f, true>(widget, find);
+}
+
+#[link(name = "gdk_pixbuf-2.0")]
+unsafe extern "C" {
+    fn gdk_pixbuf_new_from_bytes(
+        bytes: Handle,
+        colorspace: i32,
+        alpha: i32,
+        bits: i32,
+        width: i32,
+        height: i32,
+        stride: i32,
+    ) -> Handle;
+    fn g_bytes_new(data: *const u8, len: usize) -> Handle;
+    fn g_bytes_unref(bytes: Handle);
+    fn gtk_image_new_from_pixbuf(pixbuf: Handle) -> Handle;
+    fn gtk_button_set_image(button: Handle, image: Handle);
+    fn gtk_button_set_always_show_image(button: Handle, show: i32);
+    fn gtk_widget_set_size_request(widget: Handle, width: i32, height: i32);
+    fn gtk_widget_set_valign(widget: Handle, align: i32);
+    fn gtk_entry_set_placeholder_text(entry: Handle, text: *const c_char);
+    fn gtk_entry_set_width_chars(entry: Handle, width: i32);
+    fn gtk_entry_set_max_width_chars(entry: Handle, width: i32);
+    fn gtk_bin_get_child(widget: Handle) -> Handle;
+    fn gtk_tree_view_get_column(tree: Handle, column: i32) -> Handle;
+    fn gtk_tree_path_new_from_indices(first: i32, ...) -> Handle;
+    fn gtk_tree_view_get_selection(tree: Handle) -> Handle;
+    fn gtk_tree_selection_path_is_selected(selection: Handle, path: Handle) -> i32;
+    fn gtk_tree_path_free(path: Handle);
+}
+
+pub fn setup_toolbar(
+    window: &libui::controls::Window,
+    row: &libui::controls::HorizontalBox,
+    field: &SearchEntry,
+) {
+    // SAFETY: libui 的 Unix 后端将这三个控件分别实现为 GtkWindow、GtkBox 和 GtkSearchEntry。
+    unsafe {
+        let window = libui_ffi::uiControlHandle(window.ptr().cast()) as Handle;
+        let row = libui_ffi::uiControlHandle(row.ptr().cast()) as Handle;
+        let field = libui_ffi::uiControlHandle(field.ptr().cast()) as Handle;
+        gtk_widget_set_size_request(window, MIN_WIDTH as i32, MIN_HEIGHT as i32);
+        gtk_widget_set_name(row, c"reader-tools".as_ptr());
+        gtk_entry_set_width_chars(field, 1);
+        gtk_entry_set_max_width_chars(field, 1);
+        gtk_entry_set_placeholder_text(field, c"搜索...".as_ptr());
+        gtk_widget_set_tooltip_text(field, c"搜索全文（/）".as_ptr());
+        gtk_widget_set_valign(field, 3); // GTK_ALIGN_CENTER
+    }
+}
+
+pub fn search_width(field: &SearchEntry, width: i32) {
+    // SAFETY: field 在窗口更新期间由 libui 持有。
+    unsafe {
+        gtk_widget_set_size_request(
+            libui_ffi::uiControlHandle(field.ptr().cast()) as Handle,
+            width,
+            -1,
+        );
+    }
+}
+
+pub fn open_font(font: &FontButton) {
+    // SAFETY: GtkFontButton 继承 GtkButton，隐藏的原生字体控件仍在当前窗口中。
+    unsafe {
+        gtk_button_clicked(libui_ffi::uiControlHandle(font.ptr().cast()) as Handle);
+    }
+}
+
+pub fn tool_button(button: &mut Button, tool: Tool, s: &Screen, compact: bool) {
+    let tip = CString::new(tool.hint(s.scrolling)).unwrap();
+    let name = if tool.active(s.scrolling, s.dynamic) {
+        c"active"
+    } else {
+        c"command"
+    };
+    // SAFETY: GTK 复制字符串和图像数据。GtkImage 接管 pixbuf 引用，按钮接管浮动的 GtkImage。
+    unsafe {
+        let widget = libui_ffi::uiControlHandle(button.ptr().cast()) as Handle;
+        gtk_widget_set_name(widget, name.as_ptr());
+        gtk_widget_set_tooltip_text(widget, tip.as_ptr());
+        if compact {
+            let p = s.theme.reader_palette(s.paper, s.ink);
+            let rgba = tool.rgba(
+                s.scrolling,
+                if s.tool_enabled(tool) {
+                    p.text
+                } else {
+                    p.muted
+                },
+                18,
+            );
+            let bytes = g_bytes_new(rgba.as_ptr(), rgba.len());
+            let pixbuf = gdk_pixbuf_new_from_bytes(bytes, 0, 1, 8, 18, 18, 72);
+            g_bytes_unref(bytes);
+            let image = gtk_image_new_from_pixbuf(pixbuf);
+            g_object_unref(pixbuf);
+            button.set_text("");
+            gtk_button_set_always_show_image(widget, 1);
+            gtk_button_set_image(widget, image);
+        } else {
+            gtk_button_set_image(widget, std::ptr::null_mut());
+            button.set_text(tool.label(s.scrolling));
+            // 使用自然文字宽度，同时允许窗口缩小到图标模式。
+            gtk_label_set_ellipsize(gtk_bin_get_child(widget), 3);
+        }
+    }
+}
+
+fn tree(list: &Table) -> Handle {
+    // SAFETY: libui 的 uiTable 由一个 GtkScrolledWindow 和直接子控件 GtkTreeView 构成。
+    unsafe { gtk_bin_get_child(libui_ffi::uiControlHandle(list.ptr().cast()) as Handle) }
+}
+
+pub fn sidebar_width(sidebar: &libui::controls::VerticalBox, width: i32) {
+    // SAFETY: sidebar 属于当前窗口，在 UI 线程内更新宽度。
+    unsafe {
+        gtk_widget_set_size_request(
+            libui_ffi::uiControlHandle(sidebar.ptr().cast()) as Handle,
+            width,
+            -1,
+        )
+    }
+}
+
+pub fn is_selected(list: &Table, index: usize) -> bool {
+    // SAFETY: 选择对象归 GtkTreeView 持有，临时路径查询后释放。
+    unsafe {
+        let selection = gtk_tree_view_get_selection(tree(list));
+        let path = gtk_tree_path_new_from_indices(index as i32, -1i32);
+        let selected = gtk_tree_selection_path_is_selected(selection, path) != 0;
+        gtk_tree_path_free(path);
+        selected
+    }
 }

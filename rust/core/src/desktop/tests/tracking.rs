@@ -48,11 +48,7 @@ fn fuzz_tracking_preserves_graphemes_and_source_selections() {
             let gap = previous..shown.start;
             assert_eq!(page.source(gap.clone()), at..at, "seed={seed}");
             if at == 0 || screen.body[..at].ends_with('\n') {
-                let indent = if at == 0 {
-                    screen.indent
-                } else {
-                    !screen.headings.contains(&at)
-                };
+                let indent = at != 0 || screen.indent;
                 assert_eq!(
                     &page.text[gap],
                     if indent { "　　" } else { "" },

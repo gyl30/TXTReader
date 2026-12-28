@@ -1,10 +1,12 @@
 mod appearance;
-mod menu;
 mod reading;
 mod tray;
 
 use std::{ffi::OsString, mem::size_of, os::windows::ffi::OsStringExt, path::PathBuf};
-use txtreader_core::{Action, Desktop, Screen, Tab};
+use txtreader_core::{
+    Action, Desktop, Screen, Tab, commands,
+    toolbar::{self, Tool},
+};
 use windows::{
     Win32::{
         Foundation::*,
@@ -12,9 +14,10 @@ use windows::{
         System::LibraryLoader::*,
         UI::{
             Controls::{
-                DRAWITEMSTRUCT, Dialogs::*, EM_SETSEL, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX,
-                InitCommonControlsEx, ODT_BUTTON, RichEdit::*, TBM_SETPOS, TBM_SETRANGEMAX,
-                TBS_NOTICKS, TRACKBAR_CLASSW,
+                DRAWITEMSTRUCT, Dialogs::*, EM_SETCUEBANNER, EM_SETSEL, ICC_BAR_CLASSES,
+                INITCOMMONCONTROLSEX, InitCommonControlsEx, ODT_BUTTON, RichEdit::*,
+                TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_UPDATETIPTEXTW,
+                TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
             },
             Input::KeyboardAndMouse::*,
             Shell::{DragFinish, DragQueryFileW, HDROP},
@@ -24,23 +27,16 @@ use windows::{
     core::{Error, HSTRING, PCWSTR, PWSTR, Result, w},
 };
 
-const OPEN: usize = 1;
-const SEARCH: usize = 2;
-const RULE: usize = 3;
 const APPLY: usize = 4;
 const LIST: usize = 5;
-const PROGRESS: usize = 6;
-const THEME: usize = 7;
-const DISMISS: usize = 8;
 const STATUS: usize = 9;
-const FONT_FAMILY: usize = 10;
-const RESET_FONT: usize = 11;
-const START: usize = 12;
-const WELCOME: usize = 13;
 const EMPTY_HINT: usize = 14;
 const QUERY: usize = 15;
-// The SDK defines TBM_GETPOS as WM_USER, which windows-rs does not re-export.
-const TBM_GETPOS: u32 = WM_USER;
+const FIRST_TOOL: usize = 30;
+fn tool_for(id: usize) -> Option<Tool> {
+    Tool::ALL.get(id.wrapping_sub(FIRST_TOOL)).copied()
+}
+
 const FIRST_ACTION: usize = 100;
 
 use Action::*;
@@ -80,14 +76,14 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             {
                 let _ = PostMessageW(Some(hwnd), WM_APP, WPARAM(w.0 & 0xffff), LPARAM(0));
             }
-            WM_HSCROLL if l.0 != 0 => {
-                let _ = PostMessageW(Some(hwnd), WM_APP, WPARAM(PROGRESS), LPARAM(0));
-            }
             WM_SIZE => {
                 let _ = PostMessageW(Some(hwnd), WM_APP, WPARAM(0), LPARAM(0));
             }
             WM_GETMINMAXINFO => {
-                (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: 640, y: 410 };
+                (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT {
+                    x: toolbar::MIN_WIDTH as i32,
+                    y: toolbar::MIN_HEIGHT as i32,
+                };
             }
             _ => return DefWindowProcW(hwnd, msg, w, l),
         }
@@ -132,7 +128,7 @@ fn child(parent: HWND, class: PCWSTR, caption: &str, id: usize, style: i32) -> R
             &HSTRING::from(caption),
             WS_CHILD
                 | WS_VISIBLE
-                | if matches!(id, STATUS | WELCOME) {
+                | if id == STATUS {
                     WINDOW_STYLE(0)
                 } else {
                     WS_TABSTOP
@@ -169,7 +165,8 @@ fn rgb(value: u32) -> COLORREF {
 fn rich_text(hwnd: HWND, s: &Screen, replace: bool) {
     let mut fmt = CHARFORMAT2W::default();
     fmt.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
-    fmt.Base.dwMask = CFM_FACE | CFM_SIZE | CFM_SPACING | CFM_COLOR | CFM_BACKCOLOR;
+    fmt.Base.dwMask = CFM_FACE | CFM_WEIGHT | CFM_SIZE | CFM_SPACING | CFM_COLOR | CFM_BACKCOLOR;
+    fmt.wWeight = 300;
     fmt.Base.crTextColor = rgb(s.ink);
     fmt.Base.yHeight = (s.font_size * 15.) as i32;
     fmt.sSpacing = (s.letter_spacing * 15.).round() as i16;
@@ -220,16 +217,7 @@ fn rich_text(hwnd: HWND, s: &Screen, replace: bool) {
         let mut offset = 0;
         let mut position = 0;
         for line in s.body.split_inclusive('\n') {
-            let indent = if offset == 0 {
-                s.indent
-            } else {
-                s.headings.binary_search(&offset).is_err()
-            };
-            spacing.dySpaceBefore = if offset == 0 {
-                (s.heading_space() * 15.) as i32
-            } else {
-                0
-            };
+            let indent = (offset != 0 || s.indent) && !line.starts_with(char::is_whitespace);
             spacing.Base.dxStartIndent = if indent {
                 (s.font_size * 30.) as i32
             } else {
@@ -249,7 +237,8 @@ fn rich_text(hwnd: HWND, s: &Screen, replace: bool) {
                 Some(LPARAM(&spacing as *const _ as isize)),
             );
             let end = position + line.encode_utf16().count();
-            if s.heading_ink != s.ink && s.headings.binary_search(&offset).is_ok() {
+            if s.headings.binary_search(&offset).is_ok() {
+                fmt.wWeight = 400;
                 fmt.Base.crTextColor = rgb(s.heading_ink);
                 SendMessageW(
                     hwnd,
@@ -267,6 +256,7 @@ fn rich_text(hwnd: HWND, s: &Screen, replace: bool) {
             offset += line.len();
             position = end;
         }
+        fmt.Base.dwMask = CFM_COLOR | CFM_BACKCOLOR;
         fmt.Base.dwEffects = CFE_EFFECTS::default();
         // RichEdit uses UTF-16 offsets. Count each span only once.
         let (mut byte, mut units) = (0, 0);
@@ -306,20 +296,45 @@ struct Button {
     handle: HWND,
     width: i32,
     id: usize,
+    // Tooltip controls retain the UTF-16 pointer until the next update.
+    hints: [HSTRING; 2],
+}
+
+impl Button {
+    fn hint(&self, hwnd: HWND, tips: HWND, scrolling: bool, first: bool) {
+        let info = TTTOOLINFOW {
+            cbSize: size_of::<TTTOOLINFOW>() as u32,
+            uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+            hwnd,
+            uId: self.handle.0 as usize,
+            lpszText: PWSTR(self.hints[usize::from(scrolling)].as_ptr().cast_mut()),
+            ..Default::default()
+        };
+        unsafe {
+            SendMessageW(
+                tips,
+                if first {
+                    TTM_ADDTOOLW
+                } else {
+                    TTM_UPDATETIPTEXTW
+                },
+                None,
+                Some(LPARAM(&raw const info as isize)),
+            );
+        }
+    }
 }
 
 struct Window {
     hwnd: HWND,
-    menu: HMENU,
     restore: Option<RECT>,
     query: HWND,
     body: HWND,
-    welcome: HWND,
+    tips: HWND,
     list: HWND,
     empty_hint: HWND,
-    progress: HWND,
+
     status: HWND,
-    theme: HWND,
     icon: Option<appearance::Icon>,
     buttons: Vec<Button>,
     actions: Vec<Action>,
@@ -335,6 +350,7 @@ impl Window {
             let instance = HINSTANCE(GetModuleHandleW(None)?.0);
             let class = WNDCLASSW {
                 hInstance: instance,
+                cbWndExtra: appearance::COLOR_BYTES,
                 lpszClassName: w!("TXTReaderRustWin32"),
                 lpfnWndProc: Some(procedure),
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
@@ -344,8 +360,7 @@ impl Window {
             if RegisterClassW(&class) == 0 {
                 return Err(Error::from_thread());
             }
-            let mut actions = menu::actions();
-            let menu = CreateMenu()?;
+            let mut actions = Vec::new();
             let hwnd = CreateWindowExW(
                 WS_EX_ACCEPTFILES,
                 class.lpszClassName,
@@ -353,11 +368,30 @@ impl Window {
                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
-                1080,
-                760,
+                toolbar::DEFAULT_WIDTH as i32,
+                768,
                 None,
-                Some(menu),
+                None,
                 Some(instance),
+                None,
+            )?;
+            InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+                dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_BAR_CLASSES,
+            })
+            .ok()?;
+            let tips = CreateWindowExW(
+                WS_EX_TOPMOST,
+                TOOLTIPS_CLASSW,
+                None,
+                WS_POPUP | WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX),
+                0,
+                0,
+                0,
+                0,
+                Some(hwnd),
+                None,
+                None,
                 None,
             )?;
             let mut buttons = Vec::new();
@@ -366,35 +400,12 @@ impl Window {
                     handle: child(hwnd, w!("BUTTON"), caption, id, BS_OWNERDRAW)?,
                     width,
                     id,
+                    hints: [false, true].map(|scrolling| {
+                        HSTRING::from(tool_for(id).map_or("", |tool| tool.hint(scrolling)))
+                    }),
                 });
                 Ok(())
             };
-            button(OPEN, "打开", 56)?;
-            button(START, "打开文件", 110)?;
-            let welcome = child(
-                hwnd,
-                w!("STATIC"),
-                "开始阅读\r\n选择一本 txt 小说，或者把文件拖进窗口。",
-                WELCOME,
-                0,
-            )?;
-            for (action, caption) in [
-                (Action::Tab(Tab::Recent), "最近"),
-                (ToggleSidebar, "目录"),
-                (Chapter(-1), "上章"),
-                (Chapter(1), "下章"),
-                (Page(-1), "上页"),
-                (Page(1), "下页"),
-                (ToggleMark, "添加书签"),
-            ] {
-                button(
-                    FIRST_ACTION + actions.len(),
-                    caption,
-                    if matches!(action, ToggleMark) { 90 } else { 56 },
-                )?;
-                actions.push(action);
-            }
-            button(SEARCH, "搜索", 56)?;
             let query = child(
                 hwnd,
                 w!("EDIT"),
@@ -402,12 +413,40 @@ impl Window {
                 QUERY,
                 ES_AUTOHSCROLL | WS_BORDER.0 as i32,
             )?;
-            button(APPLY, "查找", 84)?;
-            for cmd in txtreader_core::commands::MATCHES {
-                button(FIRST_ACTION + actions.len(), cmd.label, 70)?;
-                actions.push(cmd.action);
+            SendMessageW(
+                query,
+                EM_SETCUEBANNER,
+                None,
+                Some(LPARAM(w!("搜索...").as_ptr() as isize)),
+            );
+            for (index, tool) in Tool::ALL.into_iter().enumerate() {
+                button(
+                    FIRST_TOOL + index,
+                    tool.label(false),
+                    toolbar::text_width(tool) as i32,
+                )?;
             }
-            button(DISMISS, "关闭", 56)?;
+            let mut add = |action, caption: &str, width| -> Result<()> {
+                button(FIRST_ACTION + actions.len(), caption, width)?;
+                actions.push(action);
+                Ok(())
+            };
+            for (action, caption) in [
+                (ListPage(-1), "上一组"),
+                (ListPage(1), "下一组"),
+                (ClearRecent, "清空最近"),
+                (DeleteMark, "删除书签"),
+            ] {
+                add(action, caption, 50)?;
+            }
+            for cmd in commands::TABS {
+                add(cmd.action, cmd.label, 56)?;
+            }
+            for b in &buttons {
+                if tool_for(b.id).is_some() {
+                    b.hint(hwnd, tips, false, true);
+                }
+            }
             let body = child(
                 hwnd,
                 MSFTEDIT_CLASS,
@@ -423,34 +462,18 @@ impl Window {
                 LIST,
                 LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL.0 as i32,
             )?;
-            InitCommonControlsEx(&INITCOMMONCONTROLSEX {
-                dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
-                dwICC: ICC_BAR_CLASSES,
-            })
-            .ok()?;
-            let progress = child(hwnd, TRACKBAR_CLASSW, "", PROGRESS, TBS_NOTICKS as i32)?;
-            SendMessageW(
-                progress,
-                TBM_SETRANGEMAX,
-                Some(WPARAM(1)),
-                Some(LPARAM(10000)),
-            );
             let status = child(hwnd, w!("STATIC"), "", STATUS, 0)?;
-            let theme = child(hwnd, w!("BUTTON"), "切换主题", THEME, BS_OWNERDRAW)?;
             let _ = ShowWindow(hwnd, SW_SHOW);
             SetTimer(Some(hwnd), 1, 100, None);
             Ok(Self {
                 hwnd,
-                menu,
                 restore: None,
                 query,
                 body,
-                welcome,
+                tips,
                 list,
                 empty_hint,
                 status,
-                progress,
-                theme,
                 icon: None,
                 buttons,
                 actions,
@@ -465,7 +488,7 @@ impl Window {
             return Ok(());
         }
         unsafe {
-            let (bounds, style, menu) = if enable {
+            let (bounds, style) = if enable {
                 let mut old = RECT::default();
                 GetWindowRect(self.hwnd, &mut old)?;
                 let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
@@ -475,20 +498,15 @@ impl Window {
                 };
                 GetMonitorInfoW(monitor, &mut info).ok()?;
                 self.restore = Some(old);
-                (info.rcMonitor, WS_POPUP, None)
+                (info.rcMonitor, WS_POPUP)
             } else {
-                (
-                    self.restore.take().unwrap(),
-                    WS_OVERLAPPEDWINDOW,
-                    Some(self.menu),
-                )
+                (self.restore.take().unwrap(), WS_OVERLAPPEDWINDOW)
             };
             SetWindowLongPtrW(
                 self.hwnd,
                 GWL_STYLE,
                 (style | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize,
             );
-            SetMenu(self.hwnd, menu)?;
             SetWindowPos(
                 self.hwnd,
                 None,
@@ -509,94 +527,111 @@ impl Window {
         }
         let full = s.fullscreen;
         let sidebar = s.sidebar;
-        let bar = if full { 0 } else { 45 };
-        let extra = if self.editor.is_some() { 40 } else { 0 };
+        let bar = if full { 0 } else { toolbar::HEIGHT as i32 };
+        let extra = if full && self.editor.is_some() { 40 } else { 0 };
         let left = if sidebar {
             (s.sidebar_width as i32).min(rect.right / 2)
         } else {
             0
         };
-        let width = (rect.right - left - 26).min(s.width as i32).max(1);
+        let width = (rect.right - left - 26).min(s.width as i32 + 24).max(1);
         let height = (rect.bottom - bar * 2 - extra - 18).max(1);
         let x = left + (rect.right - left - width) / 2;
         place(self.body, x, bar + extra + 9, width, height, s.loaded);
-        let welcome_x = left + ((rect.right - left - 400) / 2).max(12);
-        place(
-            self.welcome,
-            welcome_x,
-            rect.bottom / 2 - 60,
-            (rect.right - welcome_x - 10).min(400),
-            48,
-            !s.loaded,
-        );
+        let tabs = if s.loaded && s.show_tabs() { 34 } else { 0 };
         let show_hint = !s.empty_hint.is_empty();
+        let list_actions = matches!(s.tab, Tab::Marks | Tab::Recent);
+        let list_height = height - tabs - 34 * (i32::from(list_actions) + i32::from(s.paged()));
         place(
             self.list,
             6,
-            bar + extra + 9,
+            bar + extra + 9 + tabs,
             left - 10,
-            height,
+            list_height,
             sidebar && !show_hint,
         );
         place(
             self.empty_hint,
             10,
-            bar + extra + 12,
+            bar + extra + 12 + tabs,
             left - 18,
-            height,
+            list_height,
             sidebar && show_hint,
         );
         place(
             self.status,
             10,
             rect.bottom - 32,
-            rect.right - 410,
+            rect.right - 20,
             25,
             !full,
         );
-        place(
-            self.progress,
-            rect.right - 230,
-            rect.bottom - 36,
-            220,
-            28,
-            !full && s.loaded,
-        );
-        place(
-            self.theme,
-            rect.right - 395,
-            rect.bottom - 38,
-            155,
-            30,
-            !full,
-        );
-        let find = self.editor == Some(Editor::Find);
-        let query_width = rect.right - 166 - if find { 150 } else { 0 };
-        place(self.query, 8, bar + 6, query_width, 28, extra > 0);
-        let mut top = 8;
-        let mut second = query_width + 13;
+        let rule = self.editor == Some(Editor::Rule);
+        let compact = rect.right < toolbar::TEXT_WIDTH as i32;
+        let navigation = if compact {
+            2 * toolbar::ICON_WIDTH
+        } else {
+            toolbar::text_width(Tool::Previous) + toolbar::text_width(Tool::Next)
+        };
+        let input_end = rect.right - 6 - if full || rule { 0 } else { navigation as i32 };
+        let mut top = 6;
+        let mut tab = 6;
         for b in &self.buttons {
-            if b.id == START {
-                place(b.handle, welcome_x, rect.bottom / 2, b.width, 32, !s.loaded);
-                continue;
-            }
             let action = self.action(b.id);
-            let hit = matches!(action, Some(NextMatch(_)));
-            let editor = matches!(b.id, APPLY | DISMISS) || hit;
-            let visible = if editor {
-                extra > 0 && (!hit || find)
+            let (x, y, width, visible) = if let Some(tool) = tool_for(b.id) {
+                if tool == Tool::Previous {
+                    let x = if full || rule {
+                        6
+                    } else {
+                        top.max(input_end - toolbar::SEARCH_MAX as i32)
+                    };
+                    place(
+                        self.query,
+                        x,
+                        10,
+                        input_end - x,
+                        22,
+                        !full || self.editor.is_some(),
+                    );
+                    top = input_end;
+                }
+                let width = if compact {
+                    toolbar::ICON_WIDTH as i32
+                } else {
+                    b.width
+                } + if tool.separator_before() { 8 } else { 0 };
+                let x = top;
+                top += width;
+                (x, 5, width, !full && !rule)
             } else {
-                !full
+                match action {
+                    Some(Action::Tab(Tab::Chapters | Tab::Marks | Tab::Matches)) => {
+                        let width = (left - 14) / 3;
+                        let x = tab;
+                        tab += width;
+                        (x, bar + extra + 7, width, sidebar && tabs > 0)
+                    }
+                    Some(ListPage(n)) => {
+                        let width = (left - 14) / 2;
+                        (
+                            6 + if *n > 0 { width } else { 0 },
+                            bar + extra + height - 22 - 34 * i32::from(list_actions),
+                            width,
+                            sidebar && s.paged(),
+                        )
+                    }
+                    Some(DeleteMark | ClearRecent) => {
+                        let relevant = if matches!(action, Some(DeleteMark)) {
+                            s.tab == Tab::Marks
+                        } else {
+                            s.tab == Tab::Recent
+                        };
+                        (6, bar + extra + height - 22, left - 12, sidebar && relevant)
+                    }
+                    _ => continue,
+                }
             };
-            let (x, y) = if editor {
-                (&mut second, bar + 5)
-            } else {
-                (&mut top, 10)
-            };
-            place(b.handle, *x, y, b.width, 30, visible);
-            if visible {
-                *x += b.width + 5;
-            }
+            place(b.handle, x, y, width, 30, visible);
         }
         self.reader.dispatch(Resize {
             width: (width - 24).max(1) as f32,
@@ -635,18 +670,27 @@ impl Window {
                     || p.sidebar != s.sidebar
                     || p.sidebar_width != s.sidebar_width
                     || p.empty_hint != s.empty_hint
+                    || p.show_tabs() != s.show_tabs()
+                    || p.tab != s.tab
+                    || p.paged() != s.paged()
             })
         {
             self.layout(&s)?;
             s = self.reader.screen();
         }
-        if self.previous.as_ref().is_none_or(|p| p.theme != s.theme) {
-            appearance::apply(self.hwnd, s.theme);
-            if let Some(icon) = appearance::Icon::install(self.hwnd, s.theme) {
+        let theme_changed = self.previous.as_ref().is_none_or(|p| p.theme != s.theme);
+        if theme_changed
+            || (s.theme == txtreader_core::theme::Theme::Light
+                && self
+                    .previous
+                    .as_ref()
+                    .is_some_and(|p| (p.paper, p.ink) != (s.paper, s.ink)))
+        {
+            appearance::apply(self.hwnd, &s);
+            if theme_changed && let Some(icon) = appearance::Icon::install(self.hwnd, s.theme) {
                 self.icon = Some(icon);
                 tray::sync(self.hwnd);
             }
-            set_text(self.theme, &format!("主题 · {}", s.theme.name()));
             unsafe {
                 for handle in [
                     self.hwnd,
@@ -654,8 +698,6 @@ impl Window {
                     self.empty_hint,
                     self.query,
                     self.status,
-                    self.theme,
-                    self.progress,
                 ]
                 .into_iter()
                 .chain(self.buttons.iter().map(|b| b.handle))
@@ -665,21 +707,34 @@ impl Window {
             }
         }
         let previous = self.previous.as_ref();
-        if previous.is_none_or(|p| menu::state(p) != menu::state(&s)) {
-            menu::update(self.menu, &s)?;
-            if !s.fullscreen {
-                unsafe {
-                    DrawMenuBar(self.hwnd)?;
-                }
-            }
-        }
         if previous.is_none_or(|p| {
-            p.loaded != s.loaded || p.marked != s.marked || p.has_matches != s.has_matches
+            p.loaded != s.loaded
+                || p.marked != s.marked
+                || p.has_matches != s.has_matches
+                || p.scrolling != s.scrolling
+                || p.dynamic != s.dynamic
+                || p.tab != s.tab
+                || p.clear_pending != s.clear_pending
+                || p.clear_count != s.clear_count
+                || p.selected != s.selected
+                || p.can_prev_group != s.can_prev_group
+                || p.can_next_group != s.can_next_group
         }) {
             for b in &self.buttons {
-                if let Some(a) = self.action(b.id) {
-                    if matches!(a, ToggleMark) {
-                        set_text(b.handle, s.mark_label());
+                if let Some(tool) = tool_for(b.id) {
+                    let active = tool.active(s.scrolling, s.dynamic);
+                    unsafe {
+                        SetWindowLongPtrW(b.handle, GWLP_USERDATA, active as isize);
+                        let _ = EnableWindow(b.handle, s.tool_enabled(tool));
+                        let _ = InvalidateRect(Some(b.handle), None, false);
+                    }
+                    if tool == Tool::Scroll {
+                        set_text(b.handle, tool.label(s.scrolling));
+                        b.hint(self.hwnd, self.tips, s.scrolling, false);
+                    }
+                } else if let Some(a) = self.action(b.id) {
+                    if matches!(a, ClearRecent) {
+                        set_text(b.handle, &s.clear_label());
                     }
                     unsafe {
                         let _ = EnableWindow(b.handle, s.enabled(a));
@@ -703,20 +758,6 @@ impl Window {
                 .collect::<Vec<_>>()
                 .join("   ");
             set_text(self.status, &status);
-        }
-        if self
-            .previous
-            .as_ref()
-            .is_none_or(|p| p.progress != s.progress)
-        {
-            unsafe {
-                SendMessageW(
-                    self.progress,
-                    TBM_SETPOS,
-                    Some(WPARAM(1)),
-                    Some(LPARAM((s.progress * 10000.).round() as isize)),
-                );
-            }
         }
         let list_changed = previous.is_none_or(|p| p.items_revision != s.items_revision);
         if list_changed {
@@ -806,9 +847,6 @@ impl Window {
         let rule = editor == Editor::Rule;
         self.editor = Some(editor);
         set_text(self.query, if rule { &screen.rule } else { &screen.query });
-        if let Some(b) = self.buttons.iter().find(|b| b.id == APPLY) {
-            set_text(b.handle, if rule { "应用规则" } else { "查找" });
-        }
         unsafe {
             let _ = ShowWindow(self.query, SW_SHOW);
             let _ = SetFocus(Some(self.query));
@@ -817,38 +855,38 @@ impl Window {
     }
 
     fn dismiss(&mut self) {
-        self.editor = None;
+        if self.editor.take() == Some(Editor::Rule) {
+            set_text(self.query, &self.reader.screen().query);
+        }
         unsafe {
             let _ = SetFocus(Some(self.body));
         }
     }
 
+    fn invoke(&mut self, tool: Tool) {
+        let screen = self.reader.screen();
+        if !screen.tool_enabled(tool) {
+            return;
+        }
+        let action = match tool {
+            Tool::Open => file_dialog(self.hwnd).map(Open),
+            Tool::Font => reading::choose_family(self.hwnd, &screen).map(FontFamily),
+            _ => tool.action(),
+        };
+        if let Some(action) = action {
+            self.reader.dispatch(action);
+        }
+    }
+
     fn command(&mut self, id: usize) {
+        if let Some(tool) = tool_for(id) {
+            self.invoke(tool);
+            return;
+        }
         match id {
-            OPEN | START => {
-                if let Some(path) = file_dialog(self.hwnd) {
-                    self.reader.dispatch(Open(path));
-                }
-            }
-            QUERY if self.editor == Some(Editor::Find) && get_text(self.query).is_empty() => {
+            QUERY if self.editor != Some(Editor::Rule) && get_text(self.query).is_empty() => {
                 self.reader.dispatch(Search(String::new()));
             }
-            RULE => self.focus(Editor::Rule),
-            SEARCH => self.focus(Editor::Find),
-            DISMISS => {
-                if self.editor == Some(Editor::Find) {
-                    self.reader.dispatch(Search(String::new()));
-                }
-                self.dismiss();
-            }
-            FONT_FAMILY => {
-                let screen = self.reader.screen();
-                if let Some(name) = reading::choose_family(self.hwnd, &screen) {
-                    self.reader.dispatch(FontFamily(name));
-                }
-            }
-            RESET_FONT => self.reader.dispatch(FontFamily(String::new())),
-            THEME => self.reader.dispatch(Theme),
             APPLY => {
                 let value = get_text(self.query);
                 if self.editor == Some(Editor::Rule) {
@@ -864,10 +902,6 @@ impl Window {
                         let _ = SetFocus(Some(self.body));
                     }
                 }
-            }
-            PROGRESS => {
-                let value = unsafe { SendMessageW(self.progress, TBM_GETPOS, None, None).0 };
-                self.reader.dispatch(Jump(value as f32 / 10000.));
             }
             LIST => {
                 let value = unsafe { SendMessageW(self.list, LB_GETCURSEL, None, None).0 };
@@ -896,7 +930,7 @@ impl Window {
                 }
             }
         } else if vk == 27
-            && self.editor.is_some()
+            && (self.editor.is_some() || focus == self.query)
             && !self.previous.as_ref().is_some_and(|s| s.clear_pending)
         {
             self.dismiss();
@@ -908,24 +942,22 @@ impl Window {
                 self.reader.dispatch(DeleteMark);
             }
         } else if focus == self.query
-            && (self.editor != Some(Editor::Find)
-                || !(matches!(vk, 0x74 | 0x7a) || ctrl && matches!(vk, 0x4f | 0x50 | 0x52)))
+            && (self.editor == Some(Editor::Rule)
+                || !(matches!(vk, 0x74 | 0x7a) || ctrl && matches!(vk, 0x4f | 0x50 | 0x52 | 0x54)))
         {
             if vk != 13 {
                 return false;
             }
             self.command(APPLY);
-        } else if matches!(vk, 13 | 32)
-            && (focus == self.theme || self.buttons.iter().any(|b| b.handle == focus))
-        {
+        } else if matches!(vk, 13 | 32) && self.buttons.iter().any(|b| b.handle == focus) {
             if vk == 32 {
                 return false;
             }
             self.command(unsafe { GetDlgCtrlID(focus) } as usize);
-        } else if (focus == self.list || focus == self.progress) && matches!(vk, 0x21..=0x28) {
+        } else if focus == self.list && matches!(vk, 0x21..=0x28) {
             return false;
         } else if ctrl && vk == 0x4f {
-            self.command(OPEN);
+            self.invoke(Tool::Open);
         } else if ctrl && vk == 0x52 {
             self.focus(Editor::Rule);
         } else if vk == 0xbf {
@@ -962,7 +994,7 @@ impl Window {
             }
             WM_APP if msg.hwnd == self.hwnd => {
                 self.command(msg.wParam.0);
-                resize = matches!(msg.wParam.0, 0 | RULE | SEARCH | APPLY | DISMISS);
+                resize = matches!(msg.wParam.0, 0 | APPLY);
             }
             WM_KEYDOWN
                 if msg.hwnd == self.list
@@ -974,7 +1006,7 @@ impl Window {
             WM_KEYDOWN
                 if (msg.lParam.0 & (1 << 30)) != 0
                     && (matches!(msg.wParam.0, 0x74 | 0x7a)
-                        || (msg.wParam.0 == 0x50
+                        || (matches!(msg.wParam.0, 0x50 | 0x54)
                             && unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 })) =>
             {
                 return Ok(true);

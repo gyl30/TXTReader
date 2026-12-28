@@ -12,14 +12,14 @@ use dioxus::{
 use std::{ops::Range, sync::Arc, time::Duration};
 use txtreader_core::{
     Action, Desktop, Tab,
-    commands::{APPEARANCE, MATCHES, SPEED},
+    toolbar::{Tool, text_width},
 };
 
 fn main() {
     let window = WindowBuilder::new()
         .with_title("TXTReader")
         .with_decorations(false)
-        .with_inner_size(LogicalSize::new(1100., 768.))
+        .with_inner_size(LogicalSize::new(1024., 768.))
         .with_min_inner_size(LogicalSize::new(720., 430.));
     LaunchBuilder::desktop()
         .with_cfg(
@@ -51,7 +51,11 @@ fn Page(
     let mut hits = highlights.iter().peekable();
     for paragraph in body.split_inclusive('\n') {
         let class = if headings.binary_search(&offset).is_ok() {
-            "heading"
+            if offset > 0 || indent {
+                "heading indent"
+            } else {
+                "heading"
+            }
         } else if (offset > 0 || indent) && !paragraph.starts_with(char::is_whitespace) {
             "indent"
         } else {
@@ -118,7 +122,6 @@ fn SidebarEntries(
 enum Panel {
     Reading,
     Find,
-    Settings,
 }
 
 fn focus_paper() {
@@ -205,13 +208,9 @@ fn reader() -> Element {
         let _ = document::eval("window.getSelection().removeAllRanges()");
         focus_paper();
     }));
-    let mut toggle = move |next| {
-        if panel() == next {
-            panel.set(Panel::Reading);
-            focus_paper();
-        } else {
-            panel.set(next);
-        }
+    let mut leave_search = move || {
+        panel.set(Panel::Reading);
+        focus_paper();
     };
     let mut show_find = move || {
         panel.set(Panel::Find);
@@ -228,7 +227,7 @@ fn reader() -> Element {
     let theme = s.theme;
     #[cfg(all(feature = "tray", target_os = "linux"))]
     tray::use_tray(doc, theme);
-    let theme_name = theme.name();
+    let mut choosing_font = use_signal(|| false);
     let title = s.title.clone();
     use_effect(use_reactive((&fullscreen, &title), move |(full, title)| {
         desktop::window().set_fullscreen(full);
@@ -330,13 +329,19 @@ fn reader() -> Element {
         s.match_tint,
         s.scroll_y
     );
-    let mark_label = s.mark_label();
+    let scrolling = s.scrolling;
+    let frame_style = frame::style(&s);
+    let caption = s
+        .title
+        .strip_suffix(" · TXTReader")
+        .unwrap_or(&s.title)
+        .trim_end_matches(".txt")
+        .to_owned();
     let clear_label = s.clear_label();
-    let progress = (s.progress * 10000.).round() as i32;
     rsx! {
         style { {include_str!("../../tauri/web/reader.css")} }
         div {
-            id:"reader", tabindex:-1, "data-theme":theme.id(), style:frame::style(theme), class:if fullscreen {"full"}else{""},
+            id:"reader", tabindex:-1, "data-theme":theme.id(), style:frame_style, class:if fullscreen {"full"}else{""},
             onkeydown:keydown,
             ondragover:move |e|e.prevent_default(),
             ondrop:move |e| {
@@ -345,79 +350,64 @@ fn reader() -> Element {
                 if let Some(file)=e.data_transfer().files().first(){send(Action::DropFile(file.path()));}
             },
             if !fullscreen {
-                frame::TitleBar {title:s.title.clone(),theme}
+                frame::TitleBar {title:caption,theme}
             }
-            if !fullscreen {
-                header {
-                    button {title:"打开文件 Ctrl+O",onclick:move |_|open(doc),"打开"}
-                    button {onclick:move |_|send(Action::Tab(Tab::Recent)),"最近"}
-                    button {disabled:!s.loaded,aria_pressed:s.sidebar,onclick:move |_|send(Action::ToggleSidebar),"目录"}
-                    button {disabled:!s.loaded,onclick:move |_|send(Action::Chapter(-1)),"上章"}
-                    button {disabled:!s.loaded,onclick:move |_|send(Action::Chapter(1)),"下章"}
-                    button {disabled:!s.loaded,aria_pressed:s.marked,title:"切换书签 M",onclick:move |_|send(Action::ToggleMark),"{mark_label}"}
-                    button {id:"find",title:"全文查找 /",aria_expanded:panel()==Panel::Find,
-                        onclick:move |_| if panel()==Panel::Find {toggle(Panel::Find)}else{show_find()},"搜索"}
-                    button {aria_expanded:panel()==Panel::Settings,onclick:move |_|toggle(Panel::Settings),"排版"}
-                    div {class:"group",
-                        button {disabled:!s.loaded, title:"自动滚动 F5",onclick:move |_|send(Action::Auto), if s.scrolling {"暂停"}else{"滚动"}}
-                        if s.scrolling {
-                            for cmd in SPEED {
-                                button {onclick:move |_|send(cmd.action.clone()),"{cmd.label}"}
+            div {class:"toolbar",
+                if !fullscreen || panel()==Panel::Find {
+                    header {
+                        for tool in Tool::ALL.into_iter().take(16) {
+                            button {
+                                class:if tool.separator_before() {"separator"}else{""},
+                                class:if tool.active(scrolling,s.dynamic) {"active"}else{""},
+                                width:"{text_width(tool)}px", disabled:!s.tool_enabled(tool),
+                                title:tool.hint(scrolling), aria_label:tool.hint(scrolling),
+                                aria_pressed:tool.active(scrolling,s.dynamic),
+                                onclick:move |_|match tool {
+                                    Tool::Open=>open(doc), Tool::Font=>choosing_font.set(true),
+                                    _=>send(tool.action().unwrap()),
+                                },
+                                i {dangerous_inner_html:tool.svg(scrolling)}
+                                span { {tool.label(scrolling)} }
                             }
                         }
                     }
-                    details {id:"more",
-                        summary {"更多"}
-                        div {
-                            button {title:"章节规则 Ctrl+R",onclick:move |_|editing.set(Some(start_rule())),"章节规则"}
-                            button {title:"全屏 Ctrl+P",onclick:move |_|{panel.set(Panel::Reading);send(Action::Fullscreen);},"全屏"}
+                }
+                if !fullscreen || panel()==Panel::Find {
+                    form {id:"searchbar",role:"search",onsubmit:move |e|{e.prevent_default();find();},
+                        input {
+                            onmounted:move |_| {
+                                if fullscreen {
+                                    let _ = document::eval("document.getElementById('query').focus()");
+                                }
+                            },
+                            id:"query", disabled:!loaded, r#type:"search",aria_label:"全文查找",placeholder:"搜索全文  /",value:"{query}",
+                            oninput:move |e| {query.set(e.value());if query.read().is_empty(){send(Action::Search(String::new()));}},
+                            onkeydown:move |e| {
+                                if e.is_composing() { e.stop_propagation(); return; }
+                                let ctrl = e.modifiers().intersects(Modifiers::CONTROL | Modifiers::META);
+                                if !txtreader_core::commands::window_shortcut(&e.key().to_string().to_lowercase(),ctrl) {
+                                    e.stop_propagation();
+                                }
+                                if e.key()==Key::Escape {e.prevent_default();leave_search();}
+                            }
+                        }
+                        for tool in [Tool::Previous,Tool::Next] {
+                            button { r#type:"button",width:"50px", title:tool.hint(false), aria_label:tool.hint(false),
+                                disabled:!s.tool_enabled(tool),onclick:move |_|send(tool.action().unwrap()),
+                                i {dangerous_inner_html:tool.svg(false)}
+                                span { {tool.label(false)} }
+                            }
                         }
                     }
                 }
             }
-            if editing().is_none() && panel()==Panel::Find {
-                form {id:"searchbar",role:"search",onsubmit:move |e|{e.prevent_default();find();},
-                    label {r#for:"query","全文查找"}
-                    input {
-                        id:"query",r#type:"search",value:"{query}",
-                        onmounted:move |_|{let _=document::eval("document.getElementById('query').focus()");},
-                        oninput:move |e| {query.set(e.value());if query.read().is_empty(){send(Action::Search(String::new()));}},
-                        onkeydown:move |e| {
-                            if e.is_composing() { e.stop_propagation(); return; }
-                            let ctrl = e.modifiers().intersects(Modifiers::CONTROL | Modifiers::META);
-                            if !txtreader_core::commands::window_shortcut(&e.key().to_string().to_lowercase(),ctrl) {
-                                e.stop_propagation();
-                            }
-                            if e.key()==Key::Escape {e.prevent_default();toggle(Panel::Find);}
-                        }
-                    }
-                    button {r#type:"submit","查找"}
-                    for cmd in MATCHES {
-                        button {r#type:"button",title:"{cmd.shortcut}",disabled:!s.enabled(&cmd.action),onclick:move |_|send(cmd.action.clone()),"{cmd.label}"}
-                    }
-                    button {r#type:"button", title:"关闭查找并清空结果",onclick:move |_|{
-                        query.set(String::new());
-                        send(Action::Search(String::new()));
-                        toggle(Panel::Find);
-                    },"关闭查找"}
-                }
-            }
-            if !fullscreen && editing().is_none() && panel()==Panel::Settings {
-                nav {id:"settings",aria_label:"排版和阅读设置",
-                    button {class:"theme",title:"切换界面主题",onclick:move |_|send(Action::Theme),"主题 · {theme_name}"}
-                    for pair in APPEARANCE[..8].as_chunks::<2>().0 {
-                        div {class:"group",
-                            for cmd in pair {
-                                button {onclick:{let action=cmd.action.clone();move |_|send(action.clone())},"{cmd.label}"}
-                            }
-                        }
-                    }
-                    label {"字体 " input {placeholder:"系统默认",maxlength:128,size:14,value:"{s.font_family}",
-                        onkeydown:move |e|{if e.key()!=Key::Escape {e.stop_propagation();}},
+            if choosing_font() {
+                nav {
+                    label {"设置字体 " input {placeholder:"系统默认",maxlength:128,value:"{s.font_family}",
+                        onkeydown:move |e|{e.stop_propagation(); if e.key()==Key::Escape {choosing_font.set(false);}},
                         onchange:move |e|send(Action::FontFamily(e.value().trim().to_owned()))
                     }}
-                    button {disabled:s.dynamic,onclick:move |_|send(Action::Background),"纸色"}
-                    button {aria_pressed:s.dynamic,class:if s.dynamic {"active"}else{""},onclick:move |_|send(Action::Dynamic),"动态背景"}
+                    button {onclick:move |_|choosing_font.set(false),"完成"}
                 }
             }
             if let Some(rule)=editing() {
@@ -439,7 +429,7 @@ fn reader() -> Element {
             main { style:"--sidebar-width:{s.sidebar_width}px",
                 if s.sidebar {
                     aside {
-                        section {
+                        section {hidden:!s.show_tabs(),
                             for (label,tab) in [("目录",Tab::Chapters),("书签",Tab::Marks),("搜索",Tab::Matches)] {
                                 button {aria_pressed:s.tab==tab,class:if s.tab==tab {"active"}else{""},onclick:move |_|send(Action::Tab(tab)),"{label}"}
                             }
@@ -458,15 +448,8 @@ fn reader() -> Element {
                         }
                     }
                 }
-                if !loaded {
-                    div {class:"welcome",
-                        h1 {"开始阅读"}
-                        span {"选择一本 txt 小说，或者把文件拖进窗口。"}
-                        button {class:"primary",title:"Ctrl+O",onclick:move |_|open(doc),"打开文件"}
-                    }
-                }
                 article {
-                    id:"paper",tabindex:0, hidden:!loaded,style:"{style}",aria_label:"正文",class:if s.scroll_y > 0. {"scrolling"}else{""},
+                    id:"paper",tabindex:0,style:"{style}",aria_label:"正文",class:if s.scroll_y > 0. {"scrolling"}else{""},
                     onmounted:move |_|focus_paper(),
                     onkeydown:move |e|if e.key().to_string()==" "{e.prevent_default();send(Action::Page(1));},
                     onresize:move |e| {
@@ -486,14 +469,8 @@ fn reader() -> Element {
             if !fullscreen && (loaded || !s.status.is_empty()) {
                 footer {
                     span { title:"{s.status}", "{s.chapter_label}"}
-                    if loaded {
-                    button {onclick:move |_|send(Action::Page(-1)),"上页"}
-                    input {r#type:"range",aria_label:"阅读进度",onkeydown:move |e|if matches!(e.key(),Key::ArrowRight|Key::ArrowLeft|Key::ArrowUp|Key::ArrowDown|Key::Home|Key::End|Key::PageUp|Key::PageDown){e.stop_propagation()},min:"0",max:"10000",value:"{progress}",
-                        oninput:move |e|if let Ok(value)=e.value().parse::<f32>(){send(Action::Jump(value/10000.));}}
-                    button {onclick:move |_|send(Action::Page(1)),"下页"}
                     output {"{s.search_label}"}
                     output {"{s.progress_label}"}
-                    }
                 }
             }
         }

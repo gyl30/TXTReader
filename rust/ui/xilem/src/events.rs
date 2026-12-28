@@ -33,6 +33,7 @@ pub enum Input {
     Search,
     Resize(f32, f32),
     Measured,
+    Hover(Option<(txtreader_core::toolbar::Tool, f64)>),
     #[cfg(all(feature = "tray", target_os = "linux"))]
     Tray(TrayEvent),
 }
@@ -62,6 +63,9 @@ impl Events {
     pub fn fullscreen(&self, value: bool) {
         self.0.fullscreen.store(value, Ordering::Relaxed);
     }
+    pub fn focus_field(&self) {
+        *self.0.field.lock().unwrap() = Some(0);
+    }
     pub fn theme(&self, value: Theme) {
         *self.0.theme.lock().unwrap() = value;
     }
@@ -75,6 +79,7 @@ impl Events {
 pub fn handle(s: &mut State, input: Input) {
     match input {
         Input::Blur => s.mark_focus = false,
+        Input::Hover(tool) => s.hint = tool,
         Input::Key(k, ctrl, shift) => {
             if k == "delete" && !ctrl && s.mark_focus {
                 s.mark_focus = false;
@@ -85,17 +90,17 @@ pub fn handle(s: &mut State, input: Input) {
             if k == "escape" && s.menu.take().is_some() {
                 return;
             }
-            if k == "escape" && (s.searching || s.settings) {
+            if k == "escape" && (s.searching || s.editor.is_some()) {
                 if s.searching {
                     s.searching = false;
                 } else {
-                    s.settings = false;
+                    s.editor = None;
                 }
             } else {
                 let was_full = s.desktop.fullscreen();
                 s.desktop.key(&k, ctrl, shift);
                 if was_full != s.desktop.fullscreen() {
-                    s.settings = false;
+                    s.editor = None;
                     s.searching = false;
                 }
             }
@@ -104,14 +109,11 @@ pub fn handle(s: &mut State, input: Input) {
         Input::Tray(event) => *s.events.0.pending.lock().unwrap() = Some(event),
         Input::Choose => s.choose(),
         Input::DropFile(path) => s.desktop.dispatch(Action::DropFile(path)),
-        Input::EditRule | Input::Search => {
-            let rule = matches!(input, Input::EditRule);
-            if rule {
-                s.settings = true;
-            } else {
-                s.searching = true;
-            }
-            *s.events.0.field.lock().unwrap() = Some(usize::from(rule && s.searching));
+        Input::EditRule => s.edit(super::Editor::Rule),
+        Input::Search => {
+            s.editor = None;
+            s.searching = true;
+            s.events.focus_field();
         }
         Input::Resize(width, height) => s.size = (width, height),
         Input::Measured => {
@@ -212,6 +214,7 @@ pub struct Window<D> {
     pub driver: Driver<D>,
     pub mods: ModifiersState,
     pub scale: f64,
+    pub hover: Option<(txtreader_core::toolbar::Tool, f64)>,
 }
 
 impl<D> Window<D> {
@@ -252,7 +255,7 @@ impl<D> Window<D> {
             (true, "o") => Input::Choose,
             (true, "r") => Input::EditRule,
             (false, "/") => Input::Search,
-            (true, "d" | "u" | "f" | "b" | "p")
+            (true, "d" | "u" | "f" | "b" | "p" | "t")
             | (
                 false,
                 "g" | "[" | "]" | "m" | "'" | "n" | "j" | "k" | "up" | "down" | "f5" | "f11"
@@ -302,8 +305,31 @@ impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for Window<D> {
             }
             _ => {}
         }
+        let moved = matches!(event, WindowEvent::CursorMoved { .. });
+        let dismiss = matches!(
+            event,
+            WindowEvent::CursorLeft { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::Focused(false)
+                | WindowEvent::Resized(_)
+                | WindowEvent::KeyboardInput { .. }
+        );
         self.masonry
             .handle_window_event(el, id, event, &mut self.driver);
+        if moved || dismiss {
+            let next = if moved {
+                self.masonry
+                    .roots()
+                    .next()
+                    .and_then(|root| super::toolbar::hovered(root.get_layer_root(0)))
+            } else {
+                None
+            };
+            if self.hover != next {
+                self.hover = next;
+                self.driver.events.send(Input::Hover(next));
+            }
+        }
         if blur && let Some(root) = self.masonry.roots().next() {
             root.focus_on(None);
         }

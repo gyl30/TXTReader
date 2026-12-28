@@ -42,7 +42,7 @@ impl Reader {
         self.pointer = pos;
         window.set_cursor(self.edge(window).map(CursorIcon::from).unwrap_or_default());
         let hovered = |point| self.controls.iter().position(|(b, _)| b.contains(point));
-        if old.1 <= 36. || pos.1 <= 36. || hovered(old) != hovered(pos) {
+        if old.1 <= 80. || pos.1 <= 80. || hovered(old) != hovered(pos) {
             window.request_redraw();
         }
     }
@@ -92,9 +92,8 @@ impl Reader {
             self.canvas.fill(r, c);
         }
     }
-    pub fn caption(&mut self, width: f32, title: &str) -> f32 {
+    pub fn caption(&mut self, width: f32, title: &str, p: &txtreader_core::theme::Palette) -> f32 {
         use CaptionButton::*;
-        let p = self.theme.palette();
         let bar = self.theme.caption(width);
         let h = bar.height;
         let scale = self.canvas.scale;

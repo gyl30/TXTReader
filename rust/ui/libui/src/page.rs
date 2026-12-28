@@ -27,6 +27,7 @@ unsafe fn entry_text(entry: *mut uiEntry) -> String {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn search_text(input: &SearchEntry) -> String {
     // SAFETY: SearchEntry wraps a live uiEntry on the UI thread.
     unsafe { entry_text(input.ptr()) }
@@ -83,11 +84,15 @@ impl Page {
         extern "C" fn changed(entry: *mut uiEntry, data: *mut c_void) {
             // SAFETY: libui supplies the live entry and the sender registered below.
             unsafe {
-                let text = uiEntryText(entry);
-                let empty = *text == 0;
-                uiFreeText(text);
-                if empty {
-                    let _ = (&*data.cast::<Sender<Message>>()).send(Message::SearchCleared);
+                let tx = &*data.cast::<Sender<Message>>();
+                let text = entry_text(entry);
+                if text.is_empty() {
+                    let _ = tx.send(Message::SearchCleared);
+                }
+                // 非 GTK 后端的 libui 没有输入框的 Enter 回调，直接提交编辑后的查询。
+                #[cfg(not(target_os = "linux"))]
+                if !text.is_empty() {
+                    let _ = tx.send(Message::Act(Action::Search(text)));
                 }
             }
         }
@@ -189,7 +194,12 @@ impl PageLayout {
         'page: for logical in tracked.text.split('\n') {
             let offset = tracked.source(start..start).start;
             let heading = s.headings.binary_search(&offset).is_ok();
-            let indent = if offset == 0 { s.indent } else { !heading };
+            font.Weight = if heading {
+                uiTextWeightNormal
+            } else {
+                uiTextWeightLight
+            };
+            let indent = (offset > 0 || s.indent) && !logical.starts_with(char::is_whitespace);
             let mut inset = if indent {
                 (2. * f64::from(s.font_size)).min(width / 2.)
             } else {
@@ -272,21 +282,6 @@ extern "C" fn draw(h: *mut uiAreaHandler, _: *mut uiArea, p: *mut uiAreaDrawPara
         uiDrawPathEnd(path);
         uiDrawFill(p.Context, path, &mut brush);
         uiDrawFreePath(path);
-        let (r, g, b) = color(s.theme.palette().accent);
-        brush.R = r;
-        brush.G = g;
-        brush.B = b;
-        let accent = uiDrawNewPath(uiDrawFillModeWinding);
-        uiDrawPathAddRectangle(
-            accent,
-            0.,
-            0.,
-            w,
-            2. + f64::from(s.theme.palette().frame_width),
-        );
-        uiDrawPathEnd(accent);
-        uiDrawFill(p.Context, accent, &mut brush);
-        uiDrawFreePath(accent);
     }
     let family = CString::new(s.font_family.as_str())
         .ok()
@@ -348,6 +343,11 @@ extern "C" fn draw(h: *mut uiAreaHandler, _: *mut uiArea, p: *mut uiAreaDrawPara
             // SAFETY: The layout borrows font and text only while both are live.
             // Highlight ranges are UTF-8 byte offsets clipped to this line.
             unsafe {
+                font.Weight = if heading {
+                    uiTextWeightNormal
+                } else {
+                    uiTextWeightLight
+                };
                 let text = uiNewAttributedString(value.as_ptr());
                 uiAttributedStringSetAttribute(
                     text,

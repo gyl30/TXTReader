@@ -5,45 +5,32 @@ mod tray;
 
 use std::sync::Mutex;
 use tauri::{DragDropEvent, Manager, State, WebviewWindow, WindowEvent};
-use txtreader_core::theme::{Palette, Theme};
 use txtreader_core::{Action, Desktop, Screen, Tab};
+use txtreader_core::{
+    theme::{Palette, Theme},
+    toolbar::{Tool, text_width},
+};
 
 type Reader = Mutex<Desktop>;
 
 #[derive(serde::Deserialize)]
 enum Request {
     Refresh,
+    Toolbar(Tool),
     Open,
     Chapters,
     Marks,
     Matches,
-    Recent,
     ClearRecent,
     Item(usize),
     ListPage(i32),
-    Sidebar,
     SidebarWidth(f32),
-    Chapter(i32),
-    Page(i32),
     Lines(i32),
-    Jump(f32),
     Search(String),
-    NextMatch(bool),
-    Mark,
     MarkAt(usize, usize, u64),
     FontFamily(String),
     Delete,
     Rule(String),
-    Font(i32),
-    Spacing(i32),
-    LetterSpacing(i32),
-    Width(i32),
-    Speed(i32),
-    Theme,
-    Background,
-    Dynamic,
-    Fullscreen,
-    Auto,
     Tick,
     Resize(f32, f32),
     Key(String, bool, bool),
@@ -53,22 +40,16 @@ impl Request {
     fn apply(self, reader: &mut Desktop) {
         let action = match self {
             Self::Refresh | Self::Open => return,
+            Self::Toolbar(tool) => return reader.activate_tool(tool),
             Self::Chapters => Action::Tab(Tab::Chapters),
             Self::Marks => Action::Tab(Tab::Marks),
             Self::Matches => Action::Tab(Tab::Matches),
-            Self::Recent => Action::Tab(Tab::Recent),
             Self::ClearRecent => Action::ClearRecent,
             Self::Item(index) => Action::Item(index.min(199)),
             Self::ListPage(n) => Action::ListPage(n.signum()),
-            Self::Sidebar => Action::ToggleSidebar,
             Self::SidebarWidth(width) => Action::SidebarWidth(width),
-            Self::Chapter(n) => Action::Chapter(n.signum()),
-            Self::Page(n) => Action::Page(n.signum()),
             Self::Lines(n) => Action::Lines(n.clamp(-20, 20)),
-            Self::Jump(fraction) => Action::Jump(fraction.clamp(0., 1.)),
             Self::Search(s) => Action::Search(s),
-            Self::NextMatch(back) => Action::NextMatch(back),
-            Self::Mark => Action::ToggleMark,
             Self::MarkAt(start, end, revision) => Action::ToggleMarkAt {
                 line: start..end,
                 revision,
@@ -76,16 +57,6 @@ impl Request {
             Self::FontFamily(name) => Action::FontFamily(name),
             Self::Delete => Action::DeleteMark,
             Self::Rule(s) => Action::Rule(s),
-            Self::Font(n) => Action::Font(n.signum()),
-            Self::Spacing(n) => Action::Spacing(n.signum()),
-            Self::LetterSpacing(n) => Action::LetterSpacing(n.signum()),
-            Self::Width(n) => Action::Width(n.signum()),
-            Self::Speed(n) => Action::Speed(n.signum()),
-            Self::Theme => Action::Theme,
-            Self::Background => Action::Background,
-            Self::Dynamic => Action::Dynamic,
-            Self::Fullscreen => Action::Fullscreen,
-            Self::Auto => Action::Auto,
             Self::Tick => Action::Tick,
             Self::Resize(w, h) => Action::Resize {
                 width: w.clamp(1., 16384.),
@@ -104,13 +75,42 @@ impl Request {
 struct View {
     #[serde(flatten)]
     screen: Screen,
-    mark_label: &'static str,
     clear_label: String,
-    palette: &'static Palette,
-    theme_name: &'static str,
+    palette: Palette,
     line_height: f32,
     paragraph_gap: f32,
     heading_space: f32,
+}
+
+#[derive(serde::Serialize)]
+struct Button {
+    tool: Tool,
+    label: &'static str,
+    hint: &'static str,
+    svg: &'static str,
+    separator: bool,
+    width: u32,
+}
+
+impl Button {
+    fn new(tool: Tool, scrolling: bool) -> Self {
+        Self {
+            tool,
+            label: tool.label(scrolling),
+            hint: tool.hint(scrolling),
+            svg: tool.svg(scrolling),
+            separator: tool.separator_before(),
+            width: text_width(tool),
+        }
+    }
+}
+
+#[tauri::command]
+fn toolbar() -> ([Button; 18], Button) {
+    (
+        Tool::ALL.map(|tool| Button::new(tool, false)),
+        Button::new(Tool::Scroll, true),
+    )
 }
 
 #[tauri::command]
@@ -194,10 +194,8 @@ fn update(
             .map_err(|e| e.to_string())?;
     }
     Ok(View {
-        mark_label: screen.mark_label(),
         clear_label: screen.clear_label(),
-        palette: screen.theme.palette(),
-        theme_name: screen.theme.name(),
+        palette: screen.theme.reader_palette(screen.paper, screen.ink),
         line_height: screen.line_height(),
         paragraph_gap: screen.paragraph_gap(),
         heading_space: screen.heading_space(),
@@ -217,7 +215,8 @@ fn main() {
             update,
             report_visible,
             window_action,
-            app_icon
+            app_icon,
+            toolbar
         ])
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::CloseRequested { .. })

@@ -52,10 +52,6 @@ impl Reading {
 
     fn row_height(&self, next: usize, prefs: &Preferences) -> f64 {
         let mut step = prefs.line_height();
-        let chapter = &self.book.chapters[self.chapter()];
-        if chapter.is_heading_at(&self.book.text, self.position) {
-            step += prefs.font_size * history::FONT_LINE_RATIO;
-        }
         // The next row may skip trailing padding and blank paragraphs.
         let row = self.book.text[self.position..next].trim_start();
         if row.contains('\n') {
@@ -176,7 +172,7 @@ impl Page {
                 page.headings.push(at);
             }
         }
-        page.indent = paragraph.is_some() && page.headings.first() != Some(&0);
+        page.indent = paragraph.is_some();
         for (hit, active) in r.search.highlights(text, start..stop) {
             let local = page.display(hit.start)..page.display(hit.end);
             if !local.is_empty() {
@@ -551,6 +547,22 @@ impl Desktop {
         self.scroll.is_some() || self.reading.as_ref().is_some_and(|r| r.pixels > 0.)
     }
 
+    /// Native and web bridges can receive a click after its button was disabled.
+    pub fn activate_tool(&mut self, tool: crate::toolbar::Tool) {
+        let has_matches = self
+            .reading
+            .as_ref()
+            .is_some_and(|r| !r.search.hits.is_empty());
+        if tool.enabled(
+            self.reading.is_some(),
+            self.history.preferences.dynamic,
+            has_matches,
+        ) && let Some(action) = tool.action()
+        {
+            self.dispatch(action);
+        }
+    }
+
     pub fn dispatch(&mut self, action: Action) {
         use Action::*;
         let action = match action {
@@ -670,7 +682,7 @@ impl Desktop {
                 prefs.letter_spacing = history::LETTER_SPACING.adjust(prefs.letter_spacing, n)
             }
             Width(n) => prefs.adjust_width(n),
-            Speed(n) if self.scroll.is_some() => prefs.adjust_speed(n),
+            Speed(n) => prefs.adjust_speed(n),
             Background if !prefs.dynamic => {
                 prefs.set_background((prefs.background() + 1) % background::PAPERS.len());
                 self.feedback = Some(Notice::background(prefs.background()));
@@ -682,7 +694,10 @@ impl Desktop {
             Dynamic => self.paper_cycle.toggle(prefs),
             Fullscreen => self.fullscreen = !self.fullscreen,
             Resize { width, height } => {
-                self.size = (width.clamp(32., 8192.), height.clamp(32., 8192.))
+                self.size = (
+                    width.clamp(32., history::MAX_VIEWPORT),
+                    height.clamp(32., history::MAX_VIEWPORT),
+                )
             }
             ClearRecent if self.tab == crate::Tab::Recent && self.clear_count() > 0 => {
                 if self.clear_pending {
@@ -1060,13 +1075,13 @@ impl Desktop {
         let colors = background::highlights(prefs, paper);
         let mut screen = Screen {
             title: "TXTReader".into(),
-            body: "开始阅读\n选择一本 txt 小说，或者把文件拖进窗口。".into(),
+            body: String::new(),
             visible: self.cache.visible.clone(),
             indent: false,
             headings: Vec::new(),
-            status: String::new(),
-            chapter_label: String::new(),
-            progress_label: String::new(),
+            status: "就绪".into(),
+            chapter_label: "就绪".into(),
+            progress_label: "进度: --%".into(),
             search_label: String::new(),
             items: self.list_items(end),
             empty_hint: match self.tab {
@@ -1222,6 +1237,7 @@ impl Desktop {
         }
         let action = match (key, ctrl) {
             ("p", true) | ("f11", false) => Fullscreen,
+            ("t", true) => Theme,
             ("d" | "u", true) => Scroll {
                 unit: ScrollUnit::HalfPage,
                 backwards: key == "u",

@@ -10,10 +10,7 @@ button:hover, modelbutton:hover { background: @hover; }
 button:active, button:checked { background: @selected; }
 button:disabled, entry placeholder, .status { color: @muted; }
 button:focus-visible, entry:focus-within { border-color: @accent; }
-button.theme { background: @accent; color: @on_accent; }
-button.theme:hover { box-shadow: inset 0 0 0 1px @on_accent; }
-.tools { padding: 4px 8px; border-bottom: 1px solid @edge; }
-.bottom { padding: 0 8px; border-top: 1px solid @edge; }
+.bottom { min-height: 24px; padding: 0 8px; border-top: 1px solid @edge; }
 list, view, textview, textview text { background: @base; color: @ink; }
 .navigation, .navigation list { background: @side; color: @ink; }
 .navigation row { border-left: 3px solid transparent; }
@@ -24,4 +21,10 @@ paned > separator, scale trough { background: @edge; }
 scale highlight, scale slider { background: @accent; border-color: @accent; }
 scrollbar, scrollbar trough { background: transparent; }
 scrollbar slider { background: @muted; }
-label.welcome-title { font-weight: bold; font-size: 32px; }
+.tools { padding: 4px 6px; border-bottom: 1px solid @edge; }
+.tools separator { margin: 7px 3px 7px 4px; background: @edge; min-width: 1px; }
+.tools button { min-width: 0; min-height: 0; padding: 0; font-size: 13px; background: transparent; border: none; }
+.tools button:hover { background: @hover; }
+.tools button.active, .tools button:active { background: rgba(76,145,210,0.16); }
+.tools entry { min-width: 0; min-height: 20px; padding: 0 5px; font-size: 13px; }
+scrolledwindow undershoot { background: none; }

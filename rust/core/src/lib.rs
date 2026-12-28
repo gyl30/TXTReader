@@ -10,6 +10,7 @@ pub mod jobs;
 mod layout;
 pub mod search;
 pub mod theme;
+pub mod toolbar;
 pub mod tracking;
 #[cfg(all(target_os = "linux", feature = "x11"))]
 pub mod x11;
@@ -58,11 +59,7 @@ impl Screen {
     }
 
     pub fn heading_space(&self) -> f32 {
-        if self.headings.first() == Some(&0) {
-            self.text_height()
-        } else {
-            0.
-        }
+        0.
     }
 
     pub fn heading_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {

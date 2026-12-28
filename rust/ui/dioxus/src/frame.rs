@@ -5,8 +5,8 @@ use dioxus::{
 };
 use txtreader_core::theme::Theme;
 
-pub fn style(theme: Theme) -> String {
-    let p = theme.palette();
+pub fn style(s: &txtreader_core::Screen) -> String {
+    let p = s.theme.reader_palette(s.paper, s.ink);
     format!(
         "--window:#{:06x};--base:#{:06x};--text:#{:06x};--muted:#{:06x};\
          --accent:#{:06x};--accent_text:#{:06x};--hover:#{:06x};--selected:#{:06x};\

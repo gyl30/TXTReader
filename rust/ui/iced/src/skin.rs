@@ -7,7 +7,13 @@ use iced::{
 use txtreader_core::theme::Theme as Mode;
 
 #[derive(Clone, Copy)]
-pub struct Skin(pub Mode);
+pub struct Skin(pub Mode, pub txtreader_core::theme::Palette);
+
+impl From<&txtreader_core::Screen> for Skin {
+    fn from(s: &txtreader_core::Screen) -> Self {
+        Self(s.theme, s.theme.reader_palette(s.paper, s.ink))
+    }
+}
 
 fn gradient(stops: &[(f32, u32)]) -> Background {
     stops
@@ -21,7 +27,7 @@ fn gradient(stops: &[(f32, u32)]) -> Background {
 
 impl Skin {
     pub fn theme(self) -> Theme {
-        let p = self.0.palette();
+        let p = self.1;
         Theme::custom(
             self.0.name(),
             Palette {
@@ -37,7 +43,7 @@ impl Skin {
         )
     }
     pub fn frame(self) -> container::Style {
-        let p = self.0.palette();
+        let p = self.1;
         container::Style {
             background: Some(rgb(p.window).into()),
             border: Border::default()
@@ -48,7 +54,7 @@ impl Skin {
     }
 
     pub fn toolbar(self) -> container::Style {
-        let p = self.0.palette();
+        let p = self.1;
         let fill = match self.0 {
             Mode::Xp => gradient(&[(0., 0xfaf9f5), (0.5, 0xf0eee1), (1., 0xe3dfcb)]),
             Mode::MacOs => gradient(&[(0., 0xcdcdcd), (1., 0xb4b4b4)]),
@@ -58,7 +64,7 @@ impl Skin {
     }
 
     pub fn input(self, state: text_input::Status) -> text_input::Style {
-        let p = self.0.palette();
+        let p = self.1;
         let focused = matches!(state, text_input::Status::Focused { .. });
         let radius = match self.0 {
             Mode::Xp => 0.,
@@ -79,7 +85,7 @@ impl Skin {
     }
     pub fn button(self, primary: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
         move |_, status| {
-            let p = self.0.palette();
+            let p = self.1;
             let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
             let (fill, text, edge, radius) = match self.0 {
                 Mode::Xp => {
@@ -141,11 +147,11 @@ impl Skin {
         }
     }
     pub fn sidebar(self) -> container::Style {
-        container::background(rgb(self.0.palette().sidebar))
+        container::background(rgb(self.1.sidebar))
     }
     pub fn item(self, selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
         move |_, status| {
-            let p = self.0.palette();
+            let p = self.1;
             let background = if selected {
                 Some(if self.0 == Mode::MacOs {
                     gradient(&[(0., 0x4a83cb), (1., 0x2459a8)])

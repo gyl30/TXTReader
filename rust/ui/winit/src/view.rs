@@ -1,5 +1,9 @@
-use super::{Bounds, Control, Panel as Tools, Reader};
-use txtreader_core::{Action::*, Screen, Tab as Panel, commands};
+use super::{Bounds, Control, Reader};
+use txtreader_core::{
+    Action::*,
+    Screen, Tab as Panel,
+    toolbar::{self, Tool},
+};
 
 impl Reader {
     pub(super) fn button(
@@ -17,7 +21,7 @@ impl Reader {
             _ => true,
         };
         let Bounds(x, y, w, h) = area;
-        let p = self.theme.palette();
+        let p = self.theme.reader_palette(state.paper, state.ink);
         let flat = matches!(
             self.theme,
             txtreader_core::theme::Theme::Light | txtreader_core::theme::Theme::Dark
@@ -50,7 +54,7 @@ impl Reader {
             );
         }
         self.canvas.label(
-            Bounds(x + 8., y, w - 12., h),
+            Bounds(x + 4., y, w - 5., h),
             label,
             if !enabled {
                 p.muted
@@ -73,36 +77,44 @@ impl Reader {
         buttons: impl IntoIterator<Item = (&'a str, Control)>,
     ) -> f32 {
         for (text, cmd) in buttons {
-            let w = text.chars().count() as f32 * 14. + 18.;
+            let w = text.chars().count() as f32 * 14. + 8.;
             self.button(state, Bounds(x, y, w, 30.), text, cmd, false);
-            x += w + 5.;
+            x += w + 2.;
         }
         x
     }
 
     fn sidebar(&mut self, state: &Screen, top: f32, h: f32) {
-        for (i, (name, tab)) in [
-            ("目录", Panel::Chapters),
-            ("书签", Panel::Marks),
-            ("搜索", Panel::Matches),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            self.button(
-                state,
-                Bounds(i as f32 * self.sidebar / 3., top, self.sidebar / 3., 30.),
-                name,
-                Control::Run(Tab(tab)),
-                state.tab == tab,
-            );
+        if state.show_tabs() {
+            for (i, (name, tab)) in [
+                ("目录", Panel::Chapters),
+                ("书签", Panel::Marks),
+                ("搜索", Panel::Matches),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                self.button(
+                    state,
+                    Bounds(i as f32 * self.sidebar / 3., top, self.sidebar / 3., 30.),
+                    name,
+                    Control::Run(Tab(tab)),
+                    state.tab == tab,
+                );
+            }
         }
+        let tab_height = if state.show_tabs() { 38. } else { 4. };
         let footer = state.paged() || matches!(state.tab, Panel::Recent | Panel::Marks);
-        let count = ((h - if footer { 80. } else { 40. }) / 32.) as usize;
+        let count = ((h - tab_height - if footer { 34. } else { 0. }) / 32.) as usize;
         if !state.empty_hint.is_empty() {
             for (i, line) in state.empty_hint.lines().enumerate() {
                 self.canvas.label(
-                    Bounds(10., top + 38. + i as f32 * 24., self.sidebar - 20., 24.),
+                    Bounds(
+                        10.,
+                        top + tab_height + i as f32 * 24.,
+                        self.sidebar - 20.,
+                        24.,
+                    ),
                     line,
                     state.theme.palette().text,
                 );
@@ -121,7 +133,7 @@ impl Reader {
                 state,
                 Bounds(
                     10.,
-                    top + 38. + (i - self.list_offset) as f32 * 32.,
+                    top + tab_height + (i - self.list_offset) as f32 * 32.,
                     self.sidebar - 20.,
                     30.,
                 ),
@@ -155,36 +167,142 @@ impl Reader {
         }
     }
 
+    fn command_row(&mut self, state: &Screen, width: f32, y: f32) -> Option<(Bounds, Tool)> {
+        let mut hint = None;
+        let p = state.theme.reader_palette(state.paper, state.ink);
+        let settings = self
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.field != super::Field::Find);
+        if settings {
+            self.editor_field(state, Bounds(8., y, width - 80., 30.));
+            self.button(
+                state,
+                Bounds(width - 68., y, 60., 30.),
+                "应用",
+                Control::Submit,
+                false,
+            );
+            return None;
+        }
+        let compact = width < toolbar::TEXT_WIDTH as f32;
+        let mut x = 6.;
+        for tool in Tool::ALL {
+            if tool.separator_before() {
+                x += 8.;
+            }
+            let w = if compact {
+                toolbar::ICON_WIDTH
+            } else {
+                toolbar::text_width(tool)
+            } as f32;
+            if tool == Tool::Previous {
+                let field = toolbar::search_width(width as u32) as f32;
+                self.editor_field(state, Bounds(x, y, field, 30.));
+                x += field;
+            }
+            let area = Bounds(x, y, w, 30.);
+            let active = tool.active(state.scrolling, state.dynamic);
+            let enabled = state.tool_enabled(tool);
+            if active || (enabled && area.contains(self.pointer)) {
+                self.canvas
+                    .fill(area, if active { p.selected } else { p.hover });
+            }
+            let color = if enabled { p.text } else { p.muted };
+            if compact {
+                if area.contains(self.pointer) {
+                    hint = Some((area, tool));
+                }
+                self.canvas.icon(area, tool, state.scrolling, color);
+            } else {
+                self.canvas
+                    .command_label(area, tool.label(state.scrolling), color);
+            }
+            if enabled {
+                let control = match tool {
+                    Tool::Open => Control::Open,
+                    Tool::Font => Control::FontFamily,
+                    _ => Control::Run(tool.action().unwrap()),
+                };
+                self.controls.push((area, control));
+            }
+            x += w;
+        }
+        hint
+    }
+
+    fn editor_field(&mut self, state: &Screen, area: Bounds) {
+        let p = state.theme.reader_palette(state.paper, state.ink);
+        let Bounds(x, y, w, h) = area;
+        self.canvas.fill(
+            area,
+            if self.editor.is_some() {
+                p.accent
+            } else {
+                p.border
+            },
+        );
+        self.canvas
+            .fill(Bounds(x + 1., y + 1., w - 2., h - 2.), p.base);
+        let (label, clear) = match &self.editor {
+            Some(edit) => {
+                let prefix = match edit.field {
+                    super::Field::Rule => "章节正则  ",
+                    super::Field::Font => "字体（留空默认）  ",
+                    super::Field::Find => "",
+                };
+                let text = if edit.selected {
+                    format!("【{}】", edit.input)
+                } else {
+                    format!("{}▏", edit.input)
+                };
+                (
+                    format!("{prefix}{text}"),
+                    edit.field == super::Field::Find && !edit.input.is_empty(),
+                )
+            }
+            None => {
+                if state.loaded {
+                    self.controls.push((
+                        Bounds(x, y, if state.query.is_empty() { w } else { w - 21. }, h),
+                        Control::Find,
+                    ));
+                }
+                if state.query.is_empty() {
+                    ("搜索…".to_owned(), false)
+                } else {
+                    (state.query.to_string(), true)
+                }
+            }
+        };
+        self.canvas.label(
+            Bounds(x + 5., y, w - if clear { 28. } else { 10. }, h),
+            &label,
+            p.text,
+        );
+        if clear {
+            self.button(
+                state,
+                Bounds(x + w - 21., y + 2., 20., h - 4.),
+                "×",
+                Control::Run(Search(String::new())),
+                false,
+            );
+        }
+    }
+
     pub fn paint(&mut self) -> Screen {
-        use Control::{Find, Open as Browse, Rule as EditRule, Run, Toggle};
         let width = self.canvas.pixels.width() as f32 / self.canvas.scale;
         let height = self.canvas.pixels.height() as f32 / self.canvas.scale;
         self.controls.clear();
         let prefs = self.desktop.preferences();
         self.theme = prefs.theme;
-        let p = self.theme.palette();
-        self.canvas.fill(Bounds(0., 0., width, height), p.window);
+
         let tools = !self.desktop.fullscreen();
-        let mut top = if tools { 8. } else { 0. };
-        let split = width < 850.;
-        if !tools {
-            self.panel = Tools::Reading;
-            if self.editor.is_none() {
-                self.searching = false;
-            }
-        }
-        let searching = self.editor.is_some() || (tools && self.searching);
+        let mut top = 0.;
         if tools {
-            top += self.theme.caption(width).height + 38.;
-            if self.panel != Tools::Reading {
-                top += if split && self.panel == Tools::Settings {
-                    76.
-                } else {
-                    38.
-                };
-            }
-        }
-        if searching {
+            top += self.theme.caption(width).height + toolbar::HEIGHT as f32;
+        } else if self.editor.is_some() {
             top += 40.;
         }
         self.sidebar = if self.desktop.sidebar_visible() {
@@ -192,238 +310,78 @@ impl Reader {
         } else {
             0.
         };
-        let h = height - top - if tools { 42. } else { 0. };
+        let h = height - top - if tools { 30. } else { 0. };
         let area = Bounds(self.sidebar, top, width - self.sidebar, h);
-        let margin = (prefs.font_size * 0.75).min(area.2 * 0.1);
-        let line_width = (area.2 - 2. * margin).min(prefs.column_width());
+        let line_width = area.2.min(prefs.column_width());
         self.desktop.dispatch(Resize {
             width: line_width,
-            height: h - 36.,
+            height: h,
         });
         let state = self.desktop.screen();
+        let p = self.theme.reader_palette(state.paper, state.ink);
+        self.canvas.fill(Bounds(0., 0., width, height), p.window);
         if tools {
-            let y = 8. + self.caption(width, &state.title);
-            let reading = commands::READING.into_iter().map(|cmd| {
-                let label = if matches!(cmd.action, ToggleMark) {
-                    state.mark_label()
-                } else {
-                    cmd.label
-                };
-                (label, Run(cmd.action))
-            });
-            self.toolbar(
-                &state,
-                12.,
-                y,
-                [("打开", Browse), ("最近", Run(Tab(Panel::Recent)))]
-                    .into_iter()
-                    .chain(reading),
-            );
-            let x = width - if state.scrolling { 316. } else { 214. };
-            let mut x = self.toolbar(
-                &state,
-                x,
-                y,
-                [
-                    ("搜索", Find),
-                    ("排版", Toggle(Tools::Settings)),
-                    (if state.scrolling { "暂停" } else { "滚动" }, Run(Auto)),
-                ],
-            );
-            if state.scrolling {
-                x = self.toolbar(
-                    &state,
-                    x,
-                    y,
-                    commands::SPEED
-                        .into_iter()
-                        .map(|cmd| (cmd.label, Run(cmd.action))),
-                );
-            }
-            self.toolbar(&state, x, y, [("更多", Toggle(Tools::More))]);
-            match self.panel {
-                Tools::More => {
-                    self.toolbar(
-                        &state,
-                        width - 298.,
-                        y + 38.,
-                        [
-                            ("章节规则", EditRule),
-                            ("卷首", Run(Home)),
-                            ("卷尾", Run(End)),
-                            ("全屏", Run(Fullscreen)),
-                        ],
-                    );
-                }
-                Tools::Settings => {
-                    for (row, cmds) in commands::APPEARANCE
-                        .chunks(if split { 6 } else { 11 })
-                        .enumerate()
-                    {
-                        let y = y + 38. * (row + 1) as f32;
-                        let x = self.toolbar(
-                            &state,
-                            12.,
-                            y,
-                            cmds.iter().map(|cmd| (cmd.label, Run(cmd.action.clone()))),
-                        );
-                        if !split || row == 1 {
-                            self.toolbar(&state, x, y, [("字体", Control::FontFamily)]);
-                        }
-                    }
-                }
-                Tools::Reading => {}
-            }
+            let title = state
+                .title
+                .strip_suffix(" · TXTReader")
+                .unwrap_or(&state.title);
+            self.caption(width, title.trim_end_matches(".txt"), &p);
         }
-        if searching {
-            let y = top - 40.;
-            let input = Bounds(12., y, width - 304., 32.);
-            self.canvas.fill(
-                input,
-                if self.editor.is_some() {
-                    p.accent
-                } else {
-                    p.border
-                },
-            );
-            self.canvas.fill(
-                Bounds(input.0 + 1., y + 1., input.2 - 2., input.3 - 2.),
-                p.base,
-            );
-            let label = match &self.editor {
-                Some(editor) => format!(
-                    "{}    {}{}{}▏",
-                    match editor.field {
-                        super::Field::Rule => "章节正则",
-                        super::Field::Font => "字体（留空默认）",
-                        super::Field::Find => "搜索正文",
-                    },
-                    if editor.selected { "【" } else { "" },
-                    editor.input,
-                    if editor.selected { "】" } else { "" }
-                ),
-                None => format!("搜索正文    {}", state.query),
-            };
-            self.canvas
-                .label(Bounds(20., y, input.2 - 16., 32.), &label, p.text);
-            let mut x = width - 280.;
-            let settings = self
-                .editor
-                .as_ref()
-                .is_some_and(|e| e.field != super::Field::Find);
-            if self.editor.is_some() {
-                x = self.toolbar(
-                    &state,
-                    x,
-                    y,
-                    [(if settings { "应用" } else { "查找" }, Control::Submit)],
-                );
-            } else {
-                self.controls.push((input, Find));
-            }
-            if !settings {
-                x = self.toolbar(
-                    &state,
-                    x,
-                    y,
-                    commands::MATCHES
-                        .into_iter()
-                        .map(|c| (c.label, Run(c.action))),
-                );
-                self.toolbar(&state, x, y, [("关闭查找", Run(Search(String::new())))]);
-            }
-        }
+        let hint = if tools || self.editor.is_some() {
+            self.command_row(&state, width, top - 35.)
+        } else {
+            None
+        };
         if self.sidebar > 0. {
             self.canvas
                 .fill(Bounds(0., top, self.sidebar, h), p.sidebar);
             self.sidebar(&state, top, h);
         }
-        if !state.loaded {
-            self.canvas.page = None;
-            let x = self.sidebar + ((area.2 - 420.) * 0.5).max(20.);
-            let y = top + h * 0.5 - 65.;
-            self.canvas.text(
-                Bounds(x, y, 260., 48.),
-                "开始阅读",
-                super::canvas::TextStyle {
-                    size: 30.,
-                    stride: 48.,
-                    tracking: 0.,
-                    ink: p.text,
-                },
-                None,
-            );
-            self.canvas.label(
-                Bounds(x, y + 50., area.2 - 36., 28.),
-                "选择一本 txt 小说，或者把文件拖进窗口。",
-                p.muted,
-            );
-            self.button(
-                &state,
-                Bounds(x, y + 94., 86., 34.),
-                "打开文件",
-                Browse,
-                true,
-            );
-            self.canvas.label(
-                Bounds(12., height - 40., width - 24., 30.),
-                &state.status,
-                p.text,
-            );
-            if tools {
-                self.frame_border(width, height);
-            }
-            return state;
-        }
         self.canvas.fill(area, state.paper);
-        let inset = (state.heading_space() - (state.line_height() - state.text_height()) / 2.)
-            .clamp(0., (h * 0.25).max(0.));
-        let body = Bounds(
-            area.0 + (area.2 - line_width) * 0.5,
-            top + inset,
-            line_width,
-            h - inset,
-        );
-        self.canvas.text(
-            body,
-            &state.body,
-            super::canvas::TextStyle {
-                size: state.font_size,
-                stride: state.line_height(),
-                tracking: state.letter_spacing,
-                ink: state.ink,
-            },
-            Some(&state),
-        );
+        if state.loaded {
+            let body = Bounds(area.0 + (area.2 - line_width) * 0.5, top, line_width, h);
+            self.canvas.text(
+                body,
+                &state.body,
+                super::canvas::TextStyle {
+                    size: state.font_size,
+                    stride: state.line_height(),
+                    tracking: state.letter_spacing,
+                    ink: state.ink,
+                },
+                Some(&state),
+            );
+        } else {
+            self.canvas.page = None;
+        }
+        if let Some((bounds, tool)) = hint {
+            let label = tool.hint(state.scrolling);
+            let w = label.chars().count() as f32 * 14. + 12.;
+            let x = bounds.0.min(width - w - 4.);
+            self.canvas.fill(Bounds(x, top, w, 26.), p.border);
+            self.canvas
+                .fill(Bounds(x + 1., top + 1., w - 2., 24.), p.base);
+            self.canvas
+                .label(Bounds(x + 6., top, w - 8., 26.), label, p.text);
+        }
         if !tools {
             self.draw_menu(&state, width, height);
             return state;
         }
-        let bar = Bounds(0., height - 42., width, 4.);
-        self.canvas.fill(bar, p.border);
-        self.canvas
-            .fill(Bounds(0., bar.1, state.progress * width, 4.), p.accent);
-        self.controls.push((bar, Control::Progress(bar)));
         self.canvas.label(
-            Bounds(12., height - 36., (width - 330.).max(1.), 30.),
+            Bounds(12., height - 30., (width - 222.).max(1.), 30.),
             &state.chapter_label,
             p.text,
         );
         self.canvas.label(
-            Bounds(width - 200., height - 36., 72., 30.),
+            Bounds(width - 200., height - 30., 72., 30.),
             &state.search_label,
             p.text,
         );
         self.canvas.label(
-            Bounds(width - 120., height - 36., 110., 30.),
+            Bounds(width - 120., height - 30., 110., 30.),
             &state.progress_label,
             p.text,
-        );
-        self.toolbar(
-            &state,
-            width - 318.,
-            height - 36.,
-            [("上页", Run(Page(-1))), ("下页", Run(Page(1)))],
         );
         self.frame_border(width, height);
         self.draw_menu(&state, width, height);

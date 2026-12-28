@@ -1,6 +1,7 @@
 mod chrome;
 mod controls;
 mod panels;
+mod toolbar;
 #[cfg(all(feature = "tray", target_os = "linux"))]
 mod tray;
 
@@ -53,7 +54,6 @@ pub struct App {
     search_group: usize,
     confirm_clear: bool,
     rule_edit: Option<String>,
-    settings: bool,
     fullscreen: bool,
     prefix: Option<JumpKey>,
     notice: Option<String>,
@@ -216,7 +216,6 @@ impl App {
 
     fn content(&mut self, ui: &mut Ui) {
         let Some(reader) = &mut self.reader else {
-            self.welcome(ui);
             return;
         };
         let prefs = &self.history.preferences;
@@ -265,6 +264,18 @@ impl App {
             }
         }
         self.shortcuts(&ctx);
+        let prefs = &self.history.preferences;
+        if prefs.theme == txtreader_core::theme::Theme::Light {
+            let (paper, ink) = self.paper_cycle.colors(prefs);
+            let p = prefs.theme.reader_palette(paper, ink);
+            let v = ui.visuals_mut();
+            v.panel_fill = appearance::rgb(p.window);
+            v.override_text_color = Some(appearance::rgb(p.text));
+            v.extreme_bg_color = appearance::rgb(p.base);
+            v.selection.bg_fill = appearance::rgb(p.selected);
+            v.widgets.hovered.weak_bg_fill = appearance::rgb(p.hover);
+            v.widgets.inactive.fg_stroke.color = appearance::rgb(p.text);
+        }
         let chrome = !self.fullscreen || self.search_open || self.focus_search;
         if !self.fullscreen {
             self.title_bar(ui);
@@ -273,13 +284,11 @@ impl App {
             self.toolbar(ui);
         }
         self.notifications(ui);
-        if self.reader.is_some() {
-            if !self.fullscreen {
-                self.status(ui);
-            }
-            if self.history.preferences.sidebar {
-                self.sidebar(ui);
-            }
+        if !self.fullscreen {
+            self.status(ui);
+        }
+        if self.reader.is_some() && self.history.preferences.sidebar {
+            self.sidebar(ui);
         }
         let prefs = &self.history.preferences;
         if self.reader.is_some() {

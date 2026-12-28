@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-txtreader-core.workspace = true
+txtreader-core = { workspace = true, features = ["toolbar-raster"] }
 gtk4 = "0.10"
 
 [features]

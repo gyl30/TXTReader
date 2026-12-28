@@ -368,7 +368,7 @@ fn paper_controls_heading_color_even_when_the_window_theme_differs() {
         (0xFAF8EF, 0x222222, 0x1C4BA0)
     );
     assert_eq!(&s.body[s.heading_ranges().next().unwrap()], "第1章 山海");
-    assert!(s.heading_space() > 0.);
+    assert_eq!(s.heading_space(), 0.);
     d.dispatch(Dynamic);
     let dynamic = d.screen();
     assert_eq!(dynamic.heading_ink, dynamic.ink);
@@ -998,9 +998,12 @@ fn scrolling_uses_the_qt_interval_and_remembers_adjustments() {
     d.dispatch(Speed(-1));
     assert_eq!(interval(&d), 61);
     d.dispatch(Auto);
+    assert!(d.screen().enabled(&Speed(1)));
+    d.dispatch(Speed(1));
+    assert!(!d.screen().scrolling);
     drop(d);
     let mut d = session(dir.path());
-    assert_eq!(interval(&d), 61);
+    assert_eq!(interval(&d), 60);
     d.dispatch(Open(novel(dir.path())));
     d.dispatch(Auto);
     d.dispatch(Speed(i32::MAX));
@@ -1017,7 +1020,7 @@ fn scrolling_waits_for_the_heading_and_paragraph_space() {
     let step = start.line_height() + start.paragraph_gap();
     let first_step = start.heading_space() + step;
     for (offset, expected) in [
-        (step, 0),
+        (step - 1., 0),
         (first_step + 1., 1),
         (step - 1., 1),
         (step + 1., 2),
@@ -1098,7 +1101,10 @@ fn rendering_preserves_source_offsets_across_indents_and_heading_changes() {
     d.dispatch(Open(path));
     let screen = d.screen();
     let page = TrackedText::for_page(&screen, 0.);
-    assert_eq!(page.text, "第1章 山\n　　风起🌉\n第2章 海\n　　浪涌\n");
+    assert_eq!(
+        page.text,
+        "　　第1章 山\n　　风起🌉\n　　第2章 海\n　　浪涌\n"
+    );
     let start = text.find("风起").unwrap();
     let range = start..start + "风起🌉".len();
     let shown = page.display(range.clone());
@@ -1377,18 +1383,18 @@ fn keyboard_scroll_counts_pixels_through_chapter_and_paragraph_space() {
         let start = text.find(&format!("第{i}章")).unwrap();
         let second = start + text[start..].find("船尾").unwrap();
         let origin = d.screen();
-        for _ in 0..2 {
+        for _ in 0..1 {
             assert!(d.key("j", false, false));
         }
         d.key("m", false, false);
         assert_eq!(d.recent()[0].bookmarks.last(), Some(&start));
-        assert_eq!(d.screen().scroll_y, 2. * origin.line_height().round());
+        assert_eq!(d.screen().scroll_y, origin.line_height().round());
         for _ in 0..2 {
             d.key("j", false, false);
         }
         d.key("m", false, false);
         assert_eq!(d.recent()[0].bookmarks.last(), Some(&second));
-        for _ in 0..4 {
+        for _ in 0..3 {
             d.key("k", false, false);
         }
         assert_eq!(d.screen().body, origin.body);
@@ -1656,13 +1662,13 @@ fn typography_steps_and_minima_match_qt_after_restart() {
 }
 
 #[test]
-fn column_width_follows_typography_until_manually_adjusted() {
+fn column_width_uses_available_space_until_manually_adjusted() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());
     d.dispatch(Font(-1));
-    assert!((d.screen().width - 40. * 49.5).abs() < 0.001);
+    assert!((d.screen().width - 8192.).abs() < 0.001);
     d.dispatch(LetterSpacing(-1));
-    assert!((d.screen().width - 40. * 49.).abs() < 0.001);
+    assert!((d.screen().width - 8192.).abs() < 0.001);
     drop(d);
 
     let mut d = session(dir.path());
@@ -1675,13 +1681,13 @@ fn column_width_follows_typography_until_manually_adjusted() {
     d.dispatch(Font(1));
     d.dispatch(Width(1));
     d.dispatch(LetterSpacing(1));
-    assert!((d.screen().width - 1980.).abs() < 0.001);
+    assert!((d.screen().width - 8192.).abs() < 0.001);
 }
 
 #[test]
 fn legacy_column_width_preserves_custom_values_and_upgrades_the_default() {
     let dir = tempfile::tempdir().unwrap();
-    for (old, expected) in [(960., 960.), (2086.6667, 860.)] {
+    for (old, expected) in [(960., 960.), (2086.6667, 8192.)] {
         std::fs::write(
             dir.path().join("history.json"),
             format!(r#"{{"preferences":{{"font_size":20,"width":{old}}},"recent":[]}}"#),
@@ -1692,7 +1698,7 @@ fn legacy_column_width_preserves_custom_values_and_upgrades_the_default() {
 }
 
 #[test]
-fn wide_column_scrolls_forty_cjk_characters_per_line() {
+fn wide_column_uses_more_than_forty_cjk_characters_per_line() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("列宽.txt");
     std::fs::write(&path, "字".repeat(40) + "山" + &"川".repeat(3000)).unwrap();
@@ -1705,7 +1711,7 @@ fn wide_column_scrolls_forty_cjk_characters_per_line() {
     for change in [Font(-1), LetterSpacing(1), Font(-6)] {
         d.dispatch(change);
         d.dispatch(Lines(1));
-        assert!(d.screen().body.starts_with('山'));
+        assert!(d.screen().body.starts_with('川'));
         d.dispatch(Lines(-1));
     }
 }
@@ -1782,4 +1788,37 @@ fn tray_resume_preserves_latest_search_even_while_it_is_pending() {
     assert_eq!(after.query, "小山");
     assert_eq!(after.search_label, "1 / 1");
     assert!(after.body.contains("小山"));
+}
+
+#[test]
+fn toolbar_and_shortcuts_follow_the_same_theme_and_availability_rules() {
+    use crate::{theme::Theme, toolbar::Tool};
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let empty = d.screen();
+    assert!(empty.body.is_empty());
+    assert!(!empty.tool_enabled(Tool::Dynamic));
+    d.activate_tool(Tool::Dynamic);
+    d.activate_tool(Tool::Background);
+    assert!(!d.screen().dynamic);
+    assert_eq!(d.screen().paper, empty.paper);
+    assert!(!d.key("t", false, false));
+    assert!(d.key("t", true, false));
+    assert_eq!(d.screen().theme, Theme::Dark);
+    for theme in [Theme::Xp, Theme::MacOs, Theme::Light] {
+        d.activate_tool(Tool::Theme);
+        assert_eq!(d.screen().theme, theme);
+    }
+    d.dispatch(Open(novel(dir.path())));
+    assert!(!d.screen().show_tabs());
+    d.activate_tool(Tool::Dynamic);
+    assert!(d.screen().dynamic);
+    let before = d.preferences().background();
+    d.activate_tool(Tool::Background);
+    assert_eq!(before, d.preferences().background());
+    d.activate_tool(Tool::Dynamic);
+    d.activate_tool(Tool::Background);
+    assert_ne!(before, d.preferences().background());
+    d.dispatch(Action::Tab(crate::Tab::Marks));
+    assert!(d.screen().show_tabs());
 }

@@ -5,21 +5,29 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-use txtreader_core::{Action, Desktop, Screen, Tab, commands, tracking::TrackedText};
+use txtreader_core::{
+    Action, Desktop, Screen, Tab, commands,
+    toolbar::{self, Tool},
+    tracking::TrackedText,
+};
 
 slint::slint! {
-    import { Palette, LineEdit, ScrollView, Slider } from "std-widgets.slint";
+    import { Palette, LineEdit, ScrollView } from "std-widgets.slint";
 
     export struct Cursor { x:float, y:float }
     export struct Paragraph { content:string, start:int, top:float, heading:bool, bytes:int }
     export struct Tint { x:float, y:float, width:float, height:float }
+    export struct ToolItem {
+        index:int, label:string, hint:string, icon:image, enabled:bool,
+        active:bool, separator:bool, cell:float, font-picker:bool
+    }
     export enum Command {
-        open, recent, sidebar, prev, next, mark, auto, slower, faster, fullscreen, theme,
-        paper, dynamic, chapters, marks, matches, prev-group, next-group, delete-mark,
-        clear-recent, page-up, page-down, up, down, tick, prev-hit, next-hit
+        open, recent, chapters, marks, matches, prev-group, next-group, delete-mark,
+        clear-recent, up, down, tick
     }
     export global Skin {
         in property <string> mode;
+        in property <bool> dark;
         in property <string> name;
         in property <color> window;
         in property <color> base;
@@ -30,6 +38,7 @@ slint::slint! {
         in property <color> accent;
         in property <color> accent-text;
         in property <color> sidebar;
+        in property <color> selected;
         in property <color> frame;
         in property <float> frame-width;
         out property <bool> xp: mode == "xp";
@@ -55,7 +64,8 @@ slint::slint! {
             }
         }
         accessible-action-default => { if root.enabled { root.clicked(); } }
-        min-width: label.preferred-width + 12px;
+        min-width: label.preferred-width + 6px;
+        horizontal-stretch:0;
         height: 30px;
         border-width: focus.has-focus ? 2px : 1px;
         border-radius: Skin.xp ? 3px : 5px;
@@ -80,6 +90,50 @@ slint::slint! {
             clicked=>{root.clicked();}
         }
     }
+    component ToolbarButton inherits Rectangle {
+        in property <ToolItem> tool;
+        in property <bool> compact;
+        callback clicked;
+        callback hover(bool, length);
+        width:(compact ? 28px : tool.cell*1px) + (tool.separator ? 8px : 0px);
+        height:30px;
+        accessible-role:button;
+        accessible-label:tool.label;
+        accessible-enabled:tool.enabled;
+        accessible-action-default=>{if tool.enabled {root.clicked();}}
+        forward-focus:focus;
+        focus:=FocusScope {
+            enabled:root.tool.enabled;
+            key-pressed(e)=>{
+                if e.text==Key.Return || e.text==Key.Space {root.clicked();return accept;}
+                return reject;
+            }
+        }
+        if tool.separator: Rectangle {x:3px;width:1px;height:17px;background:Skin.border;}
+        Rectangle {
+            x:root.tool.separator ? 8px : 0px;
+            width:parent.width - self.x;
+            border-radius:3px;
+            border-width:focus.has-focus ? 1px : 0;
+            border-color:Skin.accent;
+            background:root.tool.enabled && hit.has-hover ? Skin.hover :
+                root.tool.active ? Skin.accent.with-alpha(0.12) : transparent;
+            opacity:root.tool.enabled ? 1 : 0.45;
+            if root.compact:Image{width:18px;height:18px;source:root.tool.icon;}
+            if !root.compact:Text{
+                text:root.tool.label;
+                color:Skin.text;
+                font-size:13px;
+                horizontal-alignment:center;
+                vertical-alignment:center;
+            }
+            hit:=TouchArea {
+                mouse-cursor:root.tool.enabled ? pointer : default;
+                changed has-hover=>{root.hover(self.has-hover,self.absolute-position.x);}
+                clicked=>{if root.tool.enabled {root.clicked();}}
+            }
+        }
+    }
     export component Reader inherits Window {
         in property <string> title-text;
         in property <image> app-icon;
@@ -89,14 +143,22 @@ slint::slint! {
         in property <string> search-label;
         in property <string> progress-label;
         in property <float> sidebar-width;
-        in property <float> heading-space;
         in property <color> heading-ink;
         in property <[Paragraph]> paragraphs;
         in property <[string]> items;
         in property <string> empty-hint;
         in property <int> selected;
-        in property <[string]> tools;
-        in property <string> mark-label;
+        in property <[ToolItem]> tools;
+        in property <[ToolItem]> navigation;
+        in property <float> row-width;
+        in property <bool> show-tabs;
+        property <bool> compact:available-width < row-width * 1px;
+        property <string> tooltip;
+        property <length> tip-x;
+        function hint(show:bool, value:string, pos:length) {
+            if show {root.tooltip=value;root.tip-x=pos;}
+            else if root.tooltip==value {root.tooltip="";}
+        }
         in property <string> clear-label;
         in property <bool> show-clear;
         in property <bool> clear-pending;
@@ -104,7 +166,6 @@ slint::slint! {
         in property <bool> prev-group;
         in property <bool> next-group;
         in property <bool> loaded;
-        in property <bool> has-matches;
         in property <bool> scrolling;
         in property <color> match-bg;
         in property <color> match-fg;
@@ -113,15 +174,13 @@ slint::slint! {
         property <Cursor> caret;
         out property <float> text-width:body.width / 1px;
         out property <float> text-height:body.height / 1px;
-        property <bool> settings;
         property <bool> searching;
         in property <bool> sidebar;
         in property <bool> fullscreen;
         in property <bool> ticking;
-        in property <bool> dynamic;
-        init => { Palette.color-scheme = Skin.mode == "dark" ? ColorScheme.dark : ColorScheme.light; }
-        property <string> theme-id: Skin.mode;
-        changed theme-id => { Palette.color-scheme = Skin.mode == "dark" ? ColorScheme.dark : ColorScheme.light; }
+        init => { Palette.color-scheme = Skin.dark ? ColorScheme.dark : ColorScheme.light; }
+        property <bool> theme-dark: Skin.dark;
+        changed theme-dark => { Palette.color-scheme = Skin.dark ? ColorScheme.dark : ColorScheme.light; }
         in property <color> paper;
         in property <color> ink;
         in property <string> family;
@@ -130,7 +189,6 @@ slint::slint! {
         in property <float> spacing;
         in property <float> letter-spacing;
         in property <float> measure;
-        in property <float> progress;
         in property <string> rule;
         in-out property <string> query;
         property <bool> editing-rule;
@@ -143,7 +201,6 @@ slint::slint! {
         callback command(Command);
         callback tool(int);
         callback select-row(int);
-        callback jump(float);
         callback key(string,bool,bool);
         callback resize-body(float,float);
         callback search(string);
@@ -161,12 +218,14 @@ slint::slint! {
         property <length> menu-y;
         public function dismiss-menu() {context.close();}
         // Size controls after layout so their constraints do not feed back into window sizing.
-        property <length> available-width: 1120px;
+        property <length> available-width: 1024px;
         changed width => { self.available-width = self.width; }
-        preferred-width: 1120px;
-        preferred-height: 760px;
+        preferred-width:1024px;
+        min-width:720px;
+        preferred-height:768px;
+        min-height:430px;
         title: title-text;
-        default-font-size: 15px;
+        default-font-size: 14px;
         background: Skin.window;
         Rectangle {
             visible:root.chrome;
@@ -207,10 +266,6 @@ slint::slint! {
         function hide-query() {
             if editing-rule {reset-query();} else {reset-query();searching=false;}
         }
-        function close-query() {
-            if !editing-rule {root.search("");}
-            reset-query();
-        }
         public function reset-query() {
             editing-rule=false;
             searching=!fullscreen && root.query!="";
@@ -220,7 +275,7 @@ slint::slint! {
         Timer {running:root.ticking;interval:root.scrolling ? 24ms : 100ms;triggered=>{root.command(Command.tick);}}
         keys:=FocusScope {
             key-pressed(e)=>{
-                if e.repeat && (e.text==Key.F5 || e.text==Key.F11 || (e.modifiers.control && e.text=="p")) {return accept;}
+                if e.repeat && (e.text==Key.F5 || e.text==Key.F11 || (e.modifiers.control && (e.text=="p" || e.text=="t"))) {return accept;}
                 if root.loaded && e.modifiers.control && (e.text=="c" || e.text==Key.Insert) {
                     if root.anchor!=root.head {
                         clipboard.text=root.copy-text(root.anchor,root.head);
@@ -254,92 +309,65 @@ slint::slint! {
                 }
             }
             VerticalLayout{
-                padding:root.chrome?8px:0px;
-                spacing:6px;
                 Rectangle{
-                    visible: root.chrome || root.searching || root.editing-rule;
-                    height:self.visible ? toolbar.preferred-height : 0px;
+                    visible:root.chrome || root.searching || root.editing-rule;
+                    height:self.visible ? 41px : 0px;
                     background:Skin.toolbar;
-                    toolbar:=VerticalLayout{
-                        padding:4px;
-                        spacing:5px;
-                        if root.chrome:HorizontalLayout{
-                            spacing:4px;
-                            Image{source:root.app-icon;width:28px;height:28px;image-fit:contain;}
-                            Button{text:"打开";primary:true;clicked=>{root.command(Command.open);keys.focus();}}
-                            if root.loaded:Button{text:"最近";primary:root.current-tab==Command.recent;clicked=>{root.command(Command.recent);keys.focus();}}
-                            Button{text:"目录";enabled:root.loaded;clicked=>{root.command(Command.sidebar);keys.focus();}}
-                            Button{text:"上章";enabled:root.loaded;clicked=>{root.command(Command.prev);keys.focus();}}
-                            Button{text:"下章";enabled:root.loaded;clicked=>{root.command(Command.next);keys.focus();}}
-                            Button{text:root.mark-label;enabled:root.loaded;clicked=>{root.command(Command.mark);keys.focus();}}
-                            Rectangle{horizontal-stretch:1;}
-                            Button{text:"搜索";enabled:root.loaded;primary:root.searching;clicked=>{root.focus-query(false);}}
-                            Button{text:"排版";primary:root.settings;clicked=>{root.settings=!root.settings;keys.focus();}}
-                            Button{text:root.scrolling?"暂停":"滚动";enabled:root.loaded;clicked=>{root.command(Command.auto);keys.focus();}}
-                            Button{text:"全屏";clicked=>{root.command(Command.fullscreen);keys.focus();}}
-                        }
-                        Rectangle{
-                            visible:root.searching || root.editing-rule;
-                            height:self.visible ? 33px : 0px;
-                            HorizontalLayout{
-                                spacing:4px;
-                                edit:=LineEdit{
-                                    placeholder-text:root.editing-rule?"章节正则，留空恢复默认":"搜索全文   /";
-                                    horizontal-stretch:1;
-                                    edited(value)=>{if !root.editing-rule && value=="" {root.search("");}}
-                                    accepted(value)=>{root.apply-query();}
-                                    key-pressed(e)=>{
-                                        if e.text==Key.Escape {root.hide-query();return accept;}
-                                        if !root.editing-rule {
-                                            if e.modifiers.control && e.text=="o" {root.command(Command.open);return accept;}
-                                            if e.modifiers.control && e.text=="r" {root.focus-query(true);return accept;}
-                                            if e.text==Key.F5 || e.text==Key.F11 || (e.modifiers.control && e.text=="p") {
-                                                if !e.repeat {root.key(e.text,e.modifiers.control,e.modifiers.shift);}
-                                                return accept;
-                                            }
-                                        }
-                                        reject
-                                    }
+                    HorizontalLayout{
+                        padding-left:6px;
+                        padding-right:6px;
+                        padding-top:5px;
+                        padding-bottom:6px;
+                        if root.chrome && !root.editing-rule:HorizontalLayout {
+                            for item in root.tools:ToolbarButton {
+                                tool:item;
+                                compact:root.compact;
+                                hover(active,pos)=>{root.hint(active,item.hint,pos);}
+                                clicked=>{
+                                    root.tooltip="";
+                                    if item.font-picker {font-popup.show();}
+                                    else {root.tool(item.index);keys.focus();}
                                 }
-                                Button{text:root.editing-rule?"应用":"查找";clicked=>{root.apply-query();}}
-                                if !root.editing-rule:Button{text:"上一个";enabled:root.has-matches;clicked=>{root.command(Command.prev-hit);keys.focus();}}
-                                if !root.editing-rule:Button{text:"下一个";enabled:root.has-matches;clicked=>{root.command(Command.next-hit);keys.focus();}}
-                                Button{text:root.editing-rule?"取消":"关闭查找";clicked=>{root.close-query();}}
                             }
                         }
-                        if root.chrome && root.settings:HorizontalLayout{
-                            spacing:4px;
-                            for name[i] in root.tools:Button{text:name;clicked=>{root.tool(i);keys.focus();}}
+                        if root.chrome && !root.editing-rule:Rectangle {horizontal-stretch:1;}
+                        Rectangle{
+                            width:root.editing-rule || !root.chrome ? root.available-width - 16px :
+                                root.compact ? 150px : clamp(root.available-width - root.row-width*1px + 80px, 80px,150px);
+                            edit:=LineEdit{
+                                width:parent.width;
+                                height:24px;
+                                font-size:13px;
+                                placeholder-text:root.editing-rule?"章节正则，留空恢复默认":"搜索...";
+                                edited(value)=>{if !root.editing-rule && value=="" {root.search("");}}
+                                accepted(value)=>{root.apply-query();}
+                                key-pressed(e)=>{
+                                    if e.text==Key.Escape {root.hide-query();return accept;}
+                                    if e.modifiers.control && e.text=="o" {root.command(Command.open);return accept;}
+                                    if e.modifiers.control && e.text=="r" {root.focus-query(true);return accept;}
+                                    if e.text==Key.F5 || e.text==Key.F11 || (e.modifiers.control && (e.text=="p" || e.text=="t")) {
+                                        if !e.repeat {root.key(e.text,e.modifiers.control,e.modifiers.shift);}
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
                         }
-                        if root.chrome && root.settings:HorizontalLayout{
-                            spacing:4px;
-                            family-edit:=LineEdit{text:root.family;placeholder-text:"默认字体";accepted=>{root.choose-family(self.text);keys.focus();}}
-                            Button{text:"应用字体";clicked=>{root.choose-family(family-edit.text);keys.focus();}}
-                            Button{text:"主题 · "+Skin.name;primary:true;clicked=>{root.command(Command.theme);keys.focus();}}
-                            Button{text:"纸色";enabled:!root.dynamic;clicked=>{root.command(Command.paper);keys.focus();}}
-                            Button{text:root.dynamic?"关闭动态背景":"开启动态背景";clicked=>{root.command(Command.dynamic);keys.focus();}}
-                            Button{text:"章节规则";clicked=>{root.focus-query(true);}}
+                        if root.chrome && !root.editing-rule:HorizontalLayout {
+                            for item in root.navigation:ToolbarButton {
+                                tool:item;
+                                compact:root.compact;
+                                hover(active,pos)=>{root.hint(active,item.hint,pos);}
+                                clicked=>{root.tool(item.index);keys.focus();}
+                            }
                         }
                     }
                 }
                 HorizontalLayout{
-                    spacing:6px;
-                    if !root.loaded:Rectangle{horizontal-stretch:1;}
-                    if !root.loaded || root.sidebar:VerticalLayout{
-                        width:root.loaded ? min(root.sidebar-width * 1px, root.available-width / 2) : 440px;
-                        spacing:root.loaded ? 5px : 12px;
-                        if !root.loaded:Rectangle{vertical-stretch:1;}
-                        if !root.loaded:VerticalLayout {
-                            spacing:12px;
-                            Text{text:"开始阅读";font-size:32px;font-weight:700;color:Skin.text;}
-                            Text{text:"选择一本 txt 小说开始阅读。";color:Skin.muted;wrap:word-wrap;}
-                            HorizontalLayout{
-                                Button{text:"打开文件";primary:true;clicked=>{root.command(Command.open);keys.focus();}}
-                                Rectangle{horizontal-stretch:1;}
-                            }
-                            if root.sidebar:Text{text:"最近阅读";font-weight:600;color:Skin.text;}
-                        }
-                        if root.loaded:HorizontalLayout{
+                    if root.sidebar:VerticalLayout{
+                        width:min(root.sidebar-width * 1px, root.available-width / 2);
+                        spacing:4px;
+                        if root.loaded && root.show-tabs:HorizontalLayout{
                             Button{text:"目录";primary:root.current-tab==Command.chapters;clicked=>{root.command(Command.chapters);keys.focus();}}
                             Button{text:"书签";primary:root.current-tab==Command.marks;clicked=>{root.show-marks();}}
                             Button{text:"搜索";primary:root.current-tab==Command.matches;clicked=>{root.command(Command.matches);keys.focus();}}
@@ -350,15 +378,17 @@ slint::slint! {
                             ScrollView{
                                 content-width: self.visible-width;
                                 VerticalLayout{
+                                    padding:4px;
                                     spacing:2px;
                                     if root.empty-hint!="":Text{text:root.empty-hint;wrap:word-wrap;color:Skin.text;}
                                     for item[i] in root.items:Rectangle{
-                                        height:max(34px,item-label.preferred-height + 10px);
+                                        height:max(30px,item-label.preferred-height + 8px);
+                                        border-radius:3px;
                                         accessible-role:button;
                                         accessible-label:item;
                                         accessible-action-default=>{root.select-row(i);keys.focus();}
-                                        background:i==root.selected ? (Skin.mac ? @linear-gradient(180deg,#4a83cb,#2459a8) : Skin.accent) : touch.has-hover?Skin.hover:transparent;
-                                        item-label:=Text{text:item;x:6px;width:parent.width - 12px;horizontal-alignment:left;wrap:word-wrap;color:i==root.selected ? Skin.accent-text : Skin.xp ? #1c4ba0 : Skin.text;}
+                                        background:i==root.selected ? (Skin.mac ? @linear-gradient(180deg,#4a83cb,#2459a8) : Skin.xp ? Skin.accent : Skin.selected) : touch.has-hover?Skin.hover:transparent;
+                                        item-label:=Text{text:item;x:6px;width:parent.width - 12px;horizontal-alignment:left;wrap:word-wrap;color:i==root.selected && (Skin.xp || Skin.mac) ? Skin.accent-text : Skin.xp ? #1c4ba0 : Skin.text;}
                                         touch:=TouchArea{clicked=>{root.select-row(i);if root.current-tab==Command.marks {marks-focus.focus();} else {keys.focus();}}}
                                     }
                                     Rectangle{vertical-stretch:1;}
@@ -371,10 +401,9 @@ slint::slint! {
                         }
                         if root.current-tab==Command.marks:Button{enabled:root.selected>=0;text:"删除书签";clicked=>{root.command(Command.delete-mark);keys.focus();}}
                         if root.show-clear:Button{text:root.clear-label;clicked=>{root.command(Command.clear-recent);keys.focus();}}
-                        if !root.loaded:Rectangle{vertical-stretch:1;}
                     }
                     page:=Rectangle{
-                        background:root.loaded ? root.paper : Skin.window;
+                        background:root.paper;
                         horizontal-stretch:1;
                         vertical-stretch:1;
                         clip:true;
@@ -408,11 +437,12 @@ slint::slint! {
                             single-line:false;
                             width:min(page.measure,root.measure * 1px);
                             x:(page.width - self.width)/2;
-                            y:(root.heading-space - root.scroll-y) * 1px;
-                            height:max(1px, page.height - root.heading-space * 1px);
+                            y:-root.scroll-y * 1px;
+                            height:max(1px, page.height);
                             read-only:true;
                             text:root.content;
                             font-size:root.size * 1px;
+                            font-weight:300;
                             font-family:root.family;
                             line-height-factor:root.spacing * 0.86;
                             letter-spacing:root.letter-spacing * 1px;
@@ -436,6 +466,7 @@ slint::slint! {
                             height:self.preferred-height;
                             text:block.content;
                             color:block.heading ? root.heading-ink : root.ink;
+                            font-weight:block.heading ? 400 : 300;
                             font-size:body.font-size;
                             font-family:body.font-family;
                             line-height-factor:body.line-height-factor;
@@ -468,38 +499,60 @@ slint::slint! {
                     }
                 }
                 if root.chrome:HorizontalLayout{
+                    height:31px;
+                    padding-left:8px;
+                    padding-right:8px;
                     spacing:6px;
                     Text{text:root.status;color:Skin.text;overflow:elide;horizontal-stretch:1;}
-                    if root.loaded:Button{text:"上页";clicked=>{root.command(Command.page-up);keys.focus();}}
-                    if root.scrolling:Button{text:"减速";clicked=>{root.command(Command.slower);keys.focus();}}
-                    if root.scrolling:Button{text:"加速";clicked=>{root.command(Command.faster);keys.focus();}}
-                    if root.loaded:Slider{maximum:1;width:min(180px, root.available-width / 4);value:root.progress;changed(value)=>{root.jump(value);}}
-                    if root.loaded:Button{text:"下页";clicked=>{root.command(Command.page-down);keys.focus();}}
                     Text{text:root.search-label;color:Skin.text;}
                     Text{text:root.progress-label;color:Skin.text;}
                 }
             }
+        }
+        font-popup:=PopupWindow {
+            x:(root.width - self.width)/2;
+            y:48px;
+            width:320px;
+            height:90px;
+            close-policy:close-on-click-outside;
+            Rectangle {background:Skin.window;border-width:1px;border-color:Skin.border;}
+            VerticalLayout {
+                padding:8px;
+                spacing:5px;
+                family-edit:=LineEdit{
+                    text:root.family;
+                    init=>{self.focus();self.select-all();}
+                    placeholder-text:"字体名称，留空恢复默认";
+                    accepted(value)=>{root.choose-family(value);font-popup.close();keys.focus();}
+                    key-pressed(e)=>{if e.text==Key.Escape {font-popup.close();keys.focus();return accept;} return reject;}
+                }
+                HorizontalLayout{
+                    Button{text:"设置字体";clicked=>{root.choose-family(family-edit.text);font-popup.close();keys.focus();}}
+                    Button{text:"默认字体";clicked=>{root.choose-family("");font-popup.close();keys.focus();}}
+                    Button{text:"取消";clicked=>{font-popup.close();keys.focus();}}
+                }
+            }
+        }
+        if root.tooltip!="" && root.chrome:Rectangle{
+            x:min(root.tip-x,root.width - self.width - 4px);
+            y:40px;
+            height:26px;
+            width:hint-label.preferred-width + 12px;
+            background:Skin.base;
+            border-width:1px;
+            border-color:Skin.border;
+            hint-label:=Text{text:root.tooltip;color:Skin.text;font-size:13px;}
         }
     }
 }
 
 fn command(command: Command) -> Option<Action> {
     Some(match command {
-        Command::Theme => Action::Theme,
         Command::Open => Action::Open(rfd::FileDialog::new().pick_file()?),
-        Command::PrevHit => Action::NextMatch(true),
-        Command::NextHit => Action::NextMatch(false),
         Command::Recent => Action::Tab(Tab::Recent),
         Command::Chapters => Action::Tab(Tab::Chapters),
         Command::Matches => Action::Tab(Tab::Matches),
         Command::Marks => Action::Tab(Tab::Marks),
-        Command::Sidebar => Action::ToggleSidebar,
-        Command::Mark => Action::ToggleMark,
-        Command::Prev => Action::Chapter(-1),
-        Command::Next => Action::Chapter(1),
-        Command::Fullscreen => Action::Fullscreen,
-        Command::PageUp => Action::Page(-1),
-        Command::PageDown => Action::Page(1),
         Command::PrevGroup => Action::ListPage(-1),
         Command::NextGroup => Action::ListPage(1),
         Command::DeleteMark => Action::DeleteMark,
@@ -507,11 +560,6 @@ fn command(command: Command) -> Option<Action> {
         Command::Up => Action::Lines(-3),
         Command::Down => Action::Lines(3),
         Command::Tick => Action::Tick,
-        Command::Paper => Action::Background,
-        Command::Dynamic => Action::Dynamic,
-        Command::Auto => Action::Auto,
-        Command::Slower => Action::Speed(-1),
-        Command::Faster => Action::Speed(1),
     })
 }
 
@@ -523,6 +571,7 @@ fn strings(values: impl Iterator<Item = SharedString>) -> ModelRc<SharedString> 
 struct Revisions {
     #[cfg(all(feature = "tray", target_os = "linux"))]
     tray: Option<Rc<txtreader_core::tray::Indicator>>,
+    toolbar: Cell<Option<(bool, bool, bool, bool)>>,
     book: Cell<Option<u64>>,
     body: Cell<Option<u64>>,
     items: Cell<Option<u64>>,
@@ -584,6 +633,35 @@ fn tint_matches(
     ui.set_tints(Rc::new(VecModel::from(tints)).into());
 }
 
+fn set_toolbar(ui: &Reader, s: &Screen, ink: u32) {
+    let mut items = Vec::new();
+    let mut navigation = Vec::new();
+    for (index, tool) in Tool::ALL.into_iter().enumerate() {
+        let data = tool.rgba(s.scrolling, ink, 36);
+        let icon = slint::Image::from_rgba8(
+            slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&data, 36, 36),
+        );
+        let group = if matches!(tool, Tool::Next | Tool::Previous) {
+            &mut navigation
+        } else {
+            &mut items
+        };
+        group.push(ToolItem {
+            index: index as i32,
+            label: tool.label(s.scrolling).into(),
+            hint: tool.hint(s.scrolling).into(),
+            icon,
+            enabled: s.tool_enabled(tool),
+            active: tool.active(s.scrolling, s.dynamic),
+            separator: tool.separator_before(),
+            cell: toolbar::text_width(tool) as f32,
+            font_picker: tool == Tool::Font,
+        });
+    }
+    ui.set_tools(Rc::new(VecModel::from(items)).into());
+    ui.set_navigation(Rc::new(VecModel::from(navigation)).into());
+}
+
 fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     let s = model.borrow().screen();
     let switched = revisions
@@ -591,7 +669,7 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
         .replace(Some(s.book_revision))
         .is_some_and(|book| book != s.book_revision);
     ui.set_title_text(format!("{} · Slint", s.title).into());
-    ui.set_mark_label(s.mark_label().into());
+    ui.set_show_tabs(s.show_tabs());
     ui.set_show_clear(s.enabled(&Action::ClearRecent));
     ui.set_clear_label(s.clear_label().into());
     ui.set_current_tab(match s.tab {
@@ -603,7 +681,14 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     ui.set_prev_group(s.can_prev_group);
     ui.set_next_group(s.can_next_group);
     ui.set_loaded(s.loaded);
-    ui.set_has_matches(s.has_matches);
+    let skin = ui.global::<Skin>();
+    let state = (s.loaded, s.dynamic, s.has_matches, s.scrolling);
+    let p = s.theme.reader_palette(s.paper, s.ink);
+    let rgb = |value| Color::from_argb_encoded(0xff000000 | value);
+    let theme_changed = skin.get_mode().as_str() != s.theme.id();
+    if revisions.toolbar.replace(Some(state)) != Some(state) || skin.get_text() != rgb(p.text) {
+        set_toolbar(ui, &s, p.text);
+    }
     ui.set_scrolling(s.scrolling);
     ui.set_match_bg(Color::from_argb_encoded(0xff000000 | s.match_bg));
     ui.set_match_fg(Color::from_argb_encoded(0xff000000 | s.match_fg));
@@ -611,7 +696,6 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     ui.set_size(s.font_size);
     ui.set_spacing(s.line_height() / s.font_size);
     ui.set_sidebar_width(s.sidebar_width);
-    ui.set_heading_space(s.heading_space());
     ui.set_heading_ink(Color::from_argb_encoded(0xff000000 | s.heading_ink));
     ui.set_scroll_y(s.scroll_y);
     ui.set_letter_spacing(s.letter_spacing);
@@ -685,14 +769,12 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
         ui.window().set_fullscreen(s.fullscreen);
     }
     ui.set_ticking(s.scrolling || s.dynamic || model.borrow().busy());
-    ui.set_dynamic(s.dynamic);
-    let skin = ui.global::<Skin>();
-    if skin.get_mode().as_str() != s.theme.id() {
+
+    if theme_changed {
         #[cfg(all(feature = "tray", target_os = "linux"))]
         if let Some(tray) = &revisions.tray {
             tray.set_theme(s.theme);
         }
-        let p = s.theme.palette();
         let image = slint::Image::from_rgba8(
             slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
                 s.theme.app_icon(),
@@ -701,9 +783,11 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
             ),
         );
         ui.set_app_icon(image);
-        let rgb = |value| Color::from_argb_encoded(0xff000000 | value);
         skin.set_mode(s.theme.id().into());
         skin.set_name(s.theme.name().into());
+    }
+    if theme_changed || skin.get_window() != rgb(p.window) || skin.get_text() != rgb(p.text) {
+        skin.set_dark(p.text & 0xff > 0x80);
         skin.set_window(rgb(p.window));
         skin.set_text(rgb(p.text));
         skin.set_base(rgb(p.base));
@@ -715,10 +799,11 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
         skin.set_frame(rgb(p.frame));
         skin.set_frame_width(p.frame_width as f32);
         skin.set_sidebar(rgb(p.sidebar));
+        skin.set_selected(rgb(p.selected));
     }
     ui.set_paper(Color::from_argb_encoded(0xff000000 | s.paper));
     ui.set_ink(Color::from_argb_encoded(0xff000000 | s.ink));
-    ui.set_progress(s.progress);
+
     ui.set_rule(s.rule.into());
     ui.set_query(s.query.into());
     if switched {
@@ -802,16 +887,7 @@ impl TextMap {
 fn main() -> Result<(), slint::PlatformError> {
     let ui = Reader::new()?;
     let state = Rc::new(RefCell::new(Desktop::new()));
-    let tools = commands::APPEARANCE
-        .into_iter()
-        .filter(|c| {
-            matches!(
-                c.action,
-                Action::Font(_) | Action::LetterSpacing(_) | Action::Spacing(_) | Action::Width(_)
-            )
-        })
-        .collect::<Vec<_>>();
-    ui.set_tools(strings(tools.iter().map(|p| p.label.into())));
+    ui.set_row_width(toolbar::TEXT_WIDTH as f32);
     #[cfg(all(feature = "tray", target_os = "linux"))]
     let tray = {
         use txtreader_core::tray::{Event, Indicator};
@@ -913,8 +989,6 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     let send = dispatch.clone();
-    ui.on_jump(move |f| send(Action::Jump(f)));
-    let send = dispatch.clone();
     ui.on_search(move |s| send(Action::Search(s.to_string())));
     let send = dispatch.clone();
     ui.on_pattern(move |s| send(Action::Rule(s.to_string())));
@@ -930,7 +1004,17 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     let send = dispatch.clone();
-    ui.on_tool(move |i| send(tools[i as usize].action.clone()));
+    ui.on_tool(move |i| {
+        let tool = Tool::ALL[i as usize];
+        let action = if tool == Tool::Open {
+            command(Command::Open)
+        } else {
+            tool.action()
+        };
+        if let Some(action) = action {
+            send(action);
+        }
+    });
     ui.on_command(move |name| {
         if let Some(a) = command(name) {
             dispatch(a);

@@ -242,7 +242,12 @@ impl Widget for ReadingText {
             page.line_height,
         )));
         builder.push_default(StyleProperty::LetterSpacing(page.tracking));
+        builder.push_default(StyleProperty::FontWeight(xilem::FontWeight::LIGHT));
         for range in page.headings.iter() {
+            builder.push(
+                StyleProperty::FontWeight(xilem::FontWeight::NORMAL),
+                range.clone(),
+            );
             builder.push(StyleProperty::Brush(BrushIndex(2)), range.clone());
         }
         if let Some(start) = page.active

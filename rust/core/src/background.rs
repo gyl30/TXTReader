@@ -2,12 +2,12 @@ use crate::history::Preferences;
 use std::time::Instant;
 
 pub const PAPERS: [(&str, u32, u32); 10] = [
-    ("米黄", 0xFDF6E3, 0x2B2622),
-    ("豆绿", 0xC7EDCC, 0x2B2622),
-    ("天蓝", 0xD6EAF8, 0x2B2622),
-    ("淡紫", 0xF5EEF8, 0x2B2622),
-    ("杏色", 0xFAE5D3, 0x2B2622),
-    ("浅灰", 0xE5E7E9, 0x2B2622),
+    ("米黄", 0xFDF6E3, 0x000000),
+    ("豆绿", 0xC7EDCC, 0x000000),
+    ("天蓝", 0xD6EAF8, 0x000000),
+    ("淡紫", 0xF5EEF8, 0x000000),
+    ("杏色", 0xFAE5D3, 0x000000),
+    ("浅灰", 0xE5E7E9, 0x000000),
     ("米白", 0xFAF8EF, 0x222222),
     ("云白", 0xF8F9FB, 0x1E1E1E),
     ("炭黑", 0x1E1E1E, 0xC8C4BC),

@@ -68,13 +68,12 @@ def visual_check(wid, binary):
         ], check=True)
         time.sleep(0.5)
 
-    # libui places the chapter selector above the page. Other readers use a sidebar.
-    left = 20 if binary.name == "txtreader-libui" else 280
+    left = 280
     resize(1080, 720)
 
     def title_visible():
         frame = capture()
-        if pixels(frame.crop((left, 110, 760, 255)), (28, 75, 160)) > 500:
+        if pixels(frame.crop((left, 76, 760, 250)), (28, 75, 160)) > 500:
             return frame
 
     image = wait_for(title_visible, "米白纸张未显示蓝色章标题")
@@ -83,20 +82,29 @@ def visual_check(wid, binary):
     # At 1x scale Qt places the centers of successive short paragraphs 149 px apart.
     # Allow for differences in glyph bounds and rounding between font engines.
     centers = []
-    for top, bottom in [(110, 255), (265, 395), (410, 555)]:
-        band = image.crop((left, top, 980, bottom)).convert("L")
-        bounds = band.point(lambda v: 255 if v < 154 else 0).getbbox()
-        assert bounds and 26 <= bounds[3] - bounds[1] <= 65, (top, bounds)
-        centers.append(top + (bounds[1] + bounds[3]) / 2)
+    # Match ink only. The toolbar separator and WebView focus outline can
+    # cross the first sampling band and are not part of the text.
+    def ink_rows(frame, top, bottom, color):
+        band = frame.crop((left, top, 980, bottom))
+        return [top + y for y in range(band.height)
+                if pixels(band.crop((0, y, band.width, y + 1)), color)]
+
+    def measure(rows):
+        assert rows and 26 <= rows[-1] - rows[0] + 1 <= 65, rows
+        return (rows[0] + rows[-1]) / 2
+
+    centers.append(measure(ink_rows(image, 76, 250, (28, 75, 160))))
+    for _ in range(2):
+        center = round(centers[-1]) + 149
+        centers.append(measure(ink_rows(image, center - 60, center + 60, (34, 34, 34))))
     assert all(abs(b - a - 149) <= 6 for a, b in zip(centers, centers[1:])), centers
     if binary.name == "txtreader-iced":
         assert image.crop((300, 682, 700, 715)).convert("L").getextrema()[0] > 154, "正文覆盖底栏"
 
     def first_line(frame):
-        band = frame.crop((left, 105, 980, 255)).convert("L")
-        bounds = band.point(lambda v: 255 if v < 154 else 0).getbbox()
-        assert bounds, "滚动时章标题消失"
-        return bounds[1]
+        rows = ink_rows(frame, 76, 250, (28, 75, 160))
+        assert rows, "滚动时章标题消失"
+        return rows[0]
 
     start = first_line(image)
     send("F5")
@@ -106,7 +114,7 @@ def visual_check(wid, binary):
     time.sleep(0.45)
     assert paused <= start - 9 and first_line(capture()) == paused, "暂停后正文跳动"
     send("ctrl+f")
-    assert not pixels(capture().crop((left, 110, 760, 255)), (28, 75, 160)), "未翻到下一页"
+    assert not pixels(capture().crop((left, 76, 760, 250)), (28, 75, 160)), "未翻到下一页"
     send("ctrl+b")
     restored = first_line(capture())
     assert abs(restored - paused) <= 1, f"回翻后首行位置变化 {paused} → {restored}"
@@ -162,7 +170,7 @@ def dynamic_check(wid):
         if pixels(image, (122, 82, 48)) < 1000:
             return None
         _, paper = max(image.getcolors(image.width * image.height))
-        if pixels(image, (43, 38, 34)) < 250:
+        if pixels(image, (0, 0, 0)) < 250:
             return None
         tint = tuple((c * 184 + 127) // 255 + v for c, v in zip(paper, (34, 23, 13)))
         if pixels(image, tint) > 1000:
@@ -178,6 +186,17 @@ def fullscreen_search():
 
     def top_of_page():
         return capture().crop((0, 0, 1220, 270))
+
+    # 聚焦常驻输入框不应另起一行，使正文整体下移。
+    def reading_area():
+        return capture().crop((400, 180, 1040, 620))
+
+    normal = reading_area()
+    send("slash")
+    focused = reading_area()
+    send("Escape")
+    delta = ImageChops.difference(normal, focused).convert("L")
+    assert sum(delta.histogram()[10:]) < 1000, "聚焦搜索框时正文发生移动"
 
     send("ctrl+p")
     wid = wait_for(window, "全屏后未找到窗口")
