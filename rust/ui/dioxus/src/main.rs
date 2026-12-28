@@ -184,6 +184,10 @@ fn recent(mut doc: Signal<Desktop>) {
 
 fn reader() -> Element {
     let mut doc = use_signal(Desktop::new);
+    use_hook(move || {
+        let wake = dioxus_core::schedule_update();
+        doc.peek().on_theme_change(move || wake());
+    });
     #[cfg(target_os = "linux")]
     use_file_drop(doc);
     use_effect(move || {

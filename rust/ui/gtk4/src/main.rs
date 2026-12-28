@@ -663,6 +663,12 @@ fn main() {
     let mut screen = model.screen();
     ui.render(&screen, None);
     let ctx = glib::MainContext::default();
+    let wake = ctx.clone();
+    let sender = tx.clone();
+    model.on_theme_change(move || {
+        let _ = sender.send(Message::Act(Action::Tick));
+        wake.wakeup();
+    });
     let hidden = std::rc::Rc::new(std::cell::Cell::new(false));
     #[cfg(all(feature = "tray", target_os = "linux"))]
     let tray = {

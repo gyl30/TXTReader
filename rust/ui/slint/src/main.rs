@@ -1106,6 +1106,10 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     let state = Rc::new(RefCell::new(Desktop::new()));
+    let weak = ui.as_weak();
+    state.borrow().on_theme_change(move || {
+        let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_command(Command::Tick));
+    });
     ui.set_row_width(toolbar::TEXT_WIDTH as f32);
     #[cfg(all(feature = "tray", target_os = "linux"))]
     let tray = {

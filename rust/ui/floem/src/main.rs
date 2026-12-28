@@ -464,7 +464,7 @@ fn tick(model: Model) {
         else {
             return;
         };
-        if active || model.core.with_untracked(Desktop::needs_reflow) {
+        if active || model.core.with_untracked(Desktop::busy) {
             model.dispatch(Action::Tick);
         }
         tick(model);

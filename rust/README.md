@@ -13,25 +13,25 @@ cargo +stable run --locked -p txtreader-gpui -- "小说.txt"
 
 ## 目标和依赖
 
-表中统计本次锁文件下直接、传递和构建依赖的外部 Rust 包，用包名和版本去重，按默认特性统计，包含共享核心的 48 个包。Win32 统计 Windows GNU x64，其余统计 Linux x64。系统库、内嵌的 C/C++ 代码和资源不计入数量。包数不能用来推算安装体积或内存占用。
+表中统计本次锁文件下直接、传递和构建依赖的外部 Rust 包，用包名和版本去重，按默认特性统计，其中 Linux 共享核心单独构建时有 93 个包。Win32 统计 Windows GNU x64，其余统计 Linux x64。系统库、内嵌的 C/C++ 代码和资源不计入数量。包数不能用来推算安装体积或内存占用。
 
 | 界面 | `cargo build --locked -p` 后的包名 | 外部包 | 主要要求或差异 |
 |---|---|---:|---|
-| egui / eframe | `txtreader` | 245 | 默认使用 OpenGL。支持连续滚动、字体选择、字距、拖选复制和手动编码 |
-| FLTK-rs | `txtreader-fltk` | 110 | CMake ≥ 3.28、C++ 编译器、X11、Xft、Xinerama、Xcursor 和 Fontconfig 开发包。行距影响分页，控件自行决定行高 |
-| windows-rs | `txtreader-windows` | 88 | 仅 Windows，原生 Win32 和 RichEdit，支持字距、系统字体对话框和原生托盘。已交叉链接，未做 Windows 桌面实测 |
-| libui | `txtreader-libui` | 131 | libclang、GTK 3 开发包。侧栏列表导航，Linux 使用 GTK 3 按钮和回车搜索，其他平台使用文字按钮和即时搜索 |
-| CXX-Qt | `txtreader-cxx-qt` | 77 | Qt 6 Widgets、Svg、qmake6 和 C++ 编译器。Rust 管理阅读状态，C++ 创建 Qt 控件，支持字距、字体选择和系统托盘 |
+| egui / eframe | `txtreader` | 272 | 默认使用 OpenGL。支持连续滚动、字体选择、字距、拖选复制和手动编码 |
+| FLTK-rs | `txtreader-fltk` | 141 | CMake ≥ 3.28、C++ 编译器、X11、Xft、Xinerama、Xcursor 和 Fontconfig 开发包。行距影响分页，控件自行决定行高 |
+| windows-rs | `txtreader-windows` | 97 | 仅 Windows，原生 Win32 和 RichEdit，支持字距、系统字体对话框和原生托盘。已交叉链接，未做 Windows 桌面实测 |
+| libui | `txtreader-libui` | 158 | libclang、GTK 3 开发包。侧栏列表导航，Linux 使用 GTK 3 按钮和回车搜索，其他平台使用文字按钮和即时搜索 |
+| CXX-Qt | `txtreader-cxx-qt` | 118 | Qt 6 Widgets、Svg、qmake6 和 C++ 编译器。Rust 管理阅读状态，C++ 创建 Qt 控件，支持字距、字体选择和系统托盘 |
 | GTK4-rs | `txtreader-gtk4` | 147 | GTK 4 开发包。使用原生文本控件和字体选择器，支持字距 |
-| Makepad | `txtreader-makepad` | 185 | Linux 需要 X11、Xcursor、ALSA 和 PulseAudio 开发包。X11 下支持全屏，其他平台仅隐藏工具栏和状态栏 |
-| winit 自绘 | `txtreader-winit` | 191 | softbuffer、tiny-skia 和 cosmic-text 软件绘制。支持字距，输入框仅有基本编辑操作，正文支持拖选和复制 |
-| Iced | `txtreader-iced` | 227 | tiny-skia 软件渲染。按排版位置识别右键点击行 |
-| Floem | `txtreader-floem` | 300 | 使用 Vger，关闭默认代码编辑器功能。支持拖选复制。X11 下支持全屏，其他平台用最大化代替全屏 |
-| Xilem | `txtreader-xilem` | 306 | Masonry 和 Vello，需要可用的 wgpu 图形后端。通过窗口事件处理阅读快捷键和拖放 |
-| Slint | `txtreader-slint` | 350 | winit 后端和软件渲染器，支持字距，无需 Qt |
-| Tauri | `txtreader-tauri` | 351 | Linux 需要 WebKitGTK 4.1 和 GTK 3 开发包。使用仓库内的 HTML、CSS、JS，支持字距，无需 Node 构建 |
-| Dioxus | `txtreader-dioxus` | 380 | Linux 需要 WebKitGTK 4.1、GTK 3 和 libxdo 开发包。使用桌面 WebView，支持字距 |
-| GPUI | `txtreader-gpui` | 455 | Linux 需要 Vulkan、XCB、xkbcommon 和 xkbcommon-x11。文件对话框使用 rfd 的异步接口 |
+| Makepad | `txtreader-makepad` | 216 | Linux 需要 X11、Xcursor、ALSA 和 PulseAudio 开发包。X11 下支持全屏，其他平台仅隐藏工具栏和状态栏 |
+| winit 自绘 | `txtreader-winit` | 219 | softbuffer、tiny-skia 和 cosmic-text 软件绘制。支持字距，输入框仅有基本编辑操作，正文支持拖选和复制 |
+| Iced | `txtreader-iced` | 252 | tiny-skia 软件渲染。按排版位置识别右键点击行 |
+| Floem | `txtreader-floem` | 324 | 使用 Vger，关闭默认代码编辑器功能。支持拖选复制。X11 下支持全屏，其他平台用最大化代替全屏 |
+| Xilem | `txtreader-xilem` | 310 | Masonry 和 Vello，需要可用的 wgpu 图形后端。通过窗口事件处理阅读快捷键和拖放 |
+| Slint | `txtreader-slint` | 353 | winit 后端和软件渲染器，支持字距，无需 Qt |
+| Tauri | `txtreader-tauri` | 374 | Linux 需要 WebKitGTK 4.1 和 GTK 3 开发包。使用仓库内的 HTML、CSS、JS，支持字距，无需 Node 构建 |
+| Dioxus | `txtreader-dioxus` | 400 | Linux 需要 WebKitGTK 4.1、GTK 3 和 libxdo 开发包。使用桌面 WebView，支持字距 |
+| GPUI | `txtreader-gpui` | 457 | Linux 需要 Vulkan、XCB、xkbcommon 和 xkbcommon-x11。文件对话框使用 rfd 的异步接口 |
 
 按表中统计，Linux 上 CXX-Qt 引入的外部 Rust 包最少，其次是 FLTK。已有 Qt 6 环境且希望使用托盘和原生字体对话框时，可优先体验 CXX-Qt。只需要默认阅读器时，无需安装 Qt、GTK 或 WebKit 的开发包。
 
@@ -45,7 +45,11 @@ cargo tree --locked --target x86_64-unknown-linux-gnu -p txtreader-fltk \
 
 ## 主题
 
-15 个目标共用同一套主题和偏好设置。点击「切换主题」或按 `Ctrl+T` 按下表顺序循环。每套主题分别记住上次选择的纸色。开启动态背景后，浅色纸采用米黄的文字和查找配色，深色纸采用炭黑的配色。其他匹配项的底色随纸色渐变。关闭后恢复原纸色，同一窗口再次开启时从上次渐变所在的色段开始。
+15 个目标共用同一套主题和偏好设置。启动和运行时通过 `mundy` 读取系统配色偏好。只有「暗色」属于夜间主题，「亮色」、Windows XP 和 Mac OS X 都属于日间主题。系统开启夜间模式时保存当前日间主题，切回日间后恢复它。夜间关闭阅读器，再次启动时也能恢复。手动切换立即生效，直到系统配色再次变化或重启阅读器。
+
+Linux 通过 XDG Desktop Portal 的 `org.freedesktop.appearance` 获取配色偏好。系统从暗色切回默认时，也会恢复之前的日间主题。CXX-Qt 原生窗口空闲时没有唤醒接口，系统配色变化将在下一次翻页、调整大小等界面操作时显示。
+
+点击「切换主题」或按 `Ctrl+T` 按下表顺序循环。每套主题分别记住上次选择的纸色。开启动态背景后，浅色纸采用米黄的文字和查找配色，深色纸采用炭黑的配色。其他匹配项的底色随纸色渐变。关闭后恢复原纸色，同一窗口再次开启时从上次渐变所在的色段开始。
 
 | 主题 | 配置标识 | 默认纸色 | 强调色 |
 |---|---|---|---|
@@ -134,7 +138,7 @@ cargo +stable test --locked -p txtreader-gpui
 
 `tests/desktop.py` 需要 Xvfb、xdotool、dbus-run-session，以及安装了 Xlib、dbus 和 PyGObject 的 Python 3。每次使用独立的显示环境、会话总线和临时阅读记录。普通模式检查双键跳转被打断、组合键、跨空白段的书签位置、章节边界、切换全屏后防误删、主动聚焦后在全屏内外删除书签和无托盘时退出。`--title` 从窗口系统读取标题，检查多段文件名只去掉最后一个扩展名。`--welcome` 检查欢迎页标题和未打开书籍时设置并保存章节规则。`--rule` 在阅读中追加章节，验证改规则后能读入新内容，并检查留空提交时原规则保持不变。`--drop` 需要 GTK 3 的 PyGObject 绑定，用真实的文件拖放检查欢迎页打开、拒绝错误后缀、正文换书后的标题和再次拖入原书时使用的分章规则。`--revision` 会修改第一章的两个字，重开后检查第二章的进度和书签。对 Xilem 和 winit 还会检查按住 `M` 切回窗口时是否误触书签。托盘模式检查图标显隐、关闭后恢复、继续查找、原书书签操作、菜单退出以及托盘服务消失后的恢复。CXX-Qt 使用原生 X11 托盘，测试时需要额外安装 twm 和 stalonetray。其他前端默认启用 `tray`，测试会模拟 StatusNotifierWatcher。
 
-`--visual`、`--trimmed`、`--dynamic`、`--fullscreen`、`--tray` 和 `--tray-loss` 还需要支持 XCB 的 Pillow、中文字体和 100% 显示缩放。`--trimmed` 验证段首被裁掉的空白仍计入搜索结果，正文只高亮完整匹配。`--dynamic` 检查动态背景下的当前匹配、其他匹配和渐变后的高亮配色。`--fullscreen` 检查聚焦搜索框时正文是否保持原位、查找栏内切换全屏、全屏搜索高亮，以及提交空搜索或按 `Esc` 收起查找栏后是否恢复原画面。`--visual` 检查 XP 主题的章标题色、正文色、短段间距、自动滚动、暂停位置、窄窗搜索高亮和清空后重新查找。对 Iced 还会检查正文是否覆盖底栏。可将下方命令中的可执行文件换成其他 Rust 前端。
+`--night`、`--visual`、`--trimmed`、`--dynamic`、`--fullscreen`、`--tray` 和 `--tray-loss` 还需要支持 XCB 的 Pillow、中文字体和 100% 显示缩放。`--night` 在独立会话总线上模拟系统配色变化，检查 XP、暗色和 Mac OS X 的实际纸色及夜间重启后的恢复。CXX-Qt 会额外触发一次界面操作。`--trimmed` 验证段首被裁掉的空白仍计入搜索结果，正文只高亮完整匹配。`--dynamic` 检查动态背景下的当前匹配、其他匹配和渐变后的高亮配色。`--fullscreen` 检查聚焦搜索框时正文是否保持原位、查找栏内切换全屏、全屏搜索高亮，以及提交空搜索或按 `Esc` 收起查找栏后是否恢复原画面。`--visual` 检查 XP 主题的章标题色、正文色、短段间距、自动滚动、暂停位置、窄窗搜索高亮和清空后重新查找。对 Iced 还会检查正文是否覆盖底栏。可将下方命令中的可执行文件换成其他 Rust 前端。
 
 ```sh
 cargo build --locked -p txtreader
@@ -147,6 +151,7 @@ python3 rust/tests/desktop.py target/debug/txtreader --drop
 python3 rust/tests/desktop.py target/debug/txtreader --fullscreen
 python3 rust/tests/desktop.py target/debug/txtreader --visual
 python3 rust/tests/desktop.py target/debug/txtreader --trimmed
+python3 rust/tests/desktop.py target/debug/txtreader --night
 python3 rust/tests/desktop.py target/debug/txtreader --dynamic
 python3 rust/tests/desktop.py target/debug/txtreader --tray
 python3 rust/tests/desktop.py target/debug/txtreader --tray-loss

@@ -358,6 +358,45 @@ def drop_check(wid, root, history, binary):
     close_window(wid)
 
 
+def appearance_portal():
+    """Serve only the color-scheme setting on the isolated test bus."""
+    import dbus
+    import dbus.service
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+    import threading
+
+    DBusGMainLoop(set_as_default=True)
+    name = dbus.service.BusName("org.freedesktop.portal.Desktop", dbus.SessionBus())
+    interface = "org.freedesktop.portal.Settings"
+    namespace = "org.freedesktop.appearance"
+
+    class Settings(dbus.service.Object):
+        scheme = 1
+
+        @dbus.service.method(interface, in_signature="ss", out_signature="v")
+        def Read(self, group, key):
+            if (group, key) != (namespace, "color-scheme"):
+                raise dbus.exceptions.DBusException("unknown setting")
+            return dbus.UInt32(self.scheme, variant_level=2)
+
+        @dbus.service.signal(interface, signature="ssv")
+        def SettingChanged(self, group, key, value):
+            pass
+
+        def change(self, value):
+            self.scheme = value
+            self.SettingChanged(namespace, "color-scheme", dbus.UInt32(value))
+
+    portal = Settings(name, "/org/freedesktop/portal/desktop")
+    threading.Thread(target=GLib.MainLoop().run, daemon=True).start()
+    return portal
+
+
+def check_paper(rgb):
+    wait_for(lambda: pixels(capture(), rgb) > 50000, f"阅读背景未更新为 {rgb}")
+
+
 def run_reader(binary, root, check_tray, scenario):
     sample = root / ("三体.第一部.txt.TXT" if scenario == "title" else "阅读测试.txt")
     gap = "　\t\n\n" * 1024
@@ -383,6 +422,9 @@ def run_reader(binary, root, check_tray, scenario):
     path = root / "txtreader-rust/history.json"
     path.parent.mkdir()
     preferences = {"sidebar": True}
+    if scenario == "night":
+        portal = appearance_portal()
+        preferences["theme"] = "xp"
     if scenario == "dynamic":
         preferences.update(theme="xp", dynamic=True)
     if scenario in ("visual", "fullscreen", "trimmed") or check_tray:
@@ -398,7 +440,41 @@ def run_reader(binary, root, check_tray, scenario):
         wid = wait_for(window, "没有找到阅读窗口")
         subprocess.run(["xdotool", "windowfocus", wid], check=True)
         time.sleep(1.2)
-        if scenario == "title":
+        if scenario == "night":
+            def change(value):
+                portal.change(value)
+                if binary.name == "txtreader-cxx-qt":
+                    # The native Qt bridge has no idle wake-up entry point.
+                    time.sleep(0.25)
+                    subprocess.run(["xdotool", "windowfocus", wid], check=True)
+                    send("Home")
+
+            xp, dark, mac = (250, 248, 239), (30, 30, 30), (248, 249, 251)
+            check_paper(dark)
+            change(2)
+            check_paper(xp)
+            # Wait for transient notices and animation timers to stop.
+            time.sleep(2)
+            change(1)
+            check_paper(dark)
+            change(0)
+            check_paper(xp)
+            send("ctrl+t")
+            check_paper(mac)
+            change(1)
+            check_paper(dark)
+            close_window(wid)
+            assert proc.wait(timeout=6) == 0
+            saved = json.loads(path.read_text())["preferences"]
+            assert saved["theme"] == "dark" and saved["theme_before_dark"] == "macos", saved
+            proc = subprocess.Popen([binary, sample])
+            wid = wait_for(window, "夜间重开失败")
+            check_paper(dark)
+            wait_for_title(wid, binary, sample.stem)
+            change(2)
+            check_paper(mac)
+            close_window(wid)
+        elif scenario == "title":
             wait_for_title(wid, binary, "三体.第一部.txt")
             close_window(wid)
         elif scenario == "welcome":
@@ -635,7 +711,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tray", action="store_true")
     mode.add_argument("--tray-loss", action="store_true")
-    for scenario in ("visual", "welcome", "rule", "fullscreen", "drop", "dynamic", "trimmed", "revision", "title"):
+    for scenario in ("visual", "welcome", "rule", "fullscreen", "drop", "dynamic", "trimmed", "revision", "title", "night"):
         mode.add_argument("--" + scenario, dest="scenario", action="store_const", const=scenario)
     args = parser.parse_args()
     if not os.environ.get("TXTREADER_TEST_DESKTOP"):

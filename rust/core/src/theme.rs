@@ -1,7 +1,9 @@
 //! Application chrome shared by the Rust frontends. Reading colors live in background.rs.
 mod chrome;
+mod system;
 pub use chrome::{CaptionButton, CaptionLayout, Edge, resize_edge};
 use serde::{Deserialize, Serialize};
+pub use system::SystemTheme;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

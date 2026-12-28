@@ -505,6 +505,8 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
 fn main() -> Result<(), xilem::winit::error::EventLoopError> {
     let desktop = Desktop::new();
     let events = events::Events::default();
+    let wake = events.clone();
+    desktop.on_theme_change(move || wake.send(events::Input::SystemTheme));
     let theme = desktop.screen().theme;
     let state = State {
         size: (1024., 768.),

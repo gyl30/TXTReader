@@ -130,6 +130,11 @@ impl Reader {
         };
         #[cfg(not(all(feature = "tray", target_os = "linux")))]
         let start = Task::none();
+        let (tx, events) = iced::futures::channel::mpsc::unbounded();
+        desktop.on_theme_change(move || {
+            let _ = tx.unbounded_send(());
+        });
+        let start = Task::batch([start, Task::run(events, |_| Message::Send(Action::Tick))]);
         (
             Self {
                 #[cfg(all(feature = "tray", target_os = "linux"))]

@@ -432,6 +432,14 @@ fn main() {
     // SAFETY: the boxed page and its sender outlive the UI and the entry.
     unsafe { page.watch_search(&view.toolbar.query) };
     view.render(&screen, None);
+    let queue = ui.event_queue();
+    let sender = tx.clone();
+    model.on_theme_change(move || {
+        let tx = sender.clone();
+        queue.queue_main(move || {
+            let _ = tx.send(Message::Act(Action::Tick));
+        });
+    });
     #[cfg(all(feature = "tray", target_os = "linux"))]
     let tray = {
         use txtreader_core::tray::{Event, Indicator};

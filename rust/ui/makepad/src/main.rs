@@ -828,7 +828,9 @@ impl AppMain for App {
         }
         match event {
             Event::Startup => {
-                self.reader = Some(Desktop::new());
+                let reader = Desktop::new();
+                reader.on_theme_change(makepad_platform::thread::SignalToUI::set_ui_signal);
+                self.reader = Some(reader);
                 self.refresh(cx);
             }
             Event::Drag(e) if matches!(e.items.first(), Some(DragItem::FilePath { .. })) => {
@@ -839,8 +841,11 @@ impl AppMain for App {
                     self.run(cx, Command::DropFile(path.into()));
                 }
             }
-            #[cfg(target_os = "linux")]
             Event::Signal => {
+                if self.reader.as_ref().is_some_and(Desktop::busy) {
+                    self.run(cx, Command::Tick);
+                }
+                #[cfg(target_os = "linux")]
                 if let Some(path) = cx.global::<drop_x11::Drops>().take() {
                     self.run(cx, Command::DropFile(path));
                 }

@@ -530,6 +530,7 @@ fn main() {
     app::set_font_size(14);
     let (tx, rx) = app::channel();
     let mut model = Desktop::new();
+    model.on_theme_change(move || tx.send(EventMsg::Send(Action::Tick)));
     let mut ui = Ui::new(tx);
     let mut state = model.screen();
     ui.update(&state, None);

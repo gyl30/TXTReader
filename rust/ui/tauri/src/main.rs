@@ -42,7 +42,8 @@ enum Request {
 impl Request {
     fn apply(self, reader: &mut Desktop) {
         let action = match self {
-            Self::Refresh | Self::Open => return,
+            Self::Refresh => Action::Tick,
+            Self::Open => return,
             Self::Toolbar(tool) => return reader.activate_tool(tool),
             Self::Chapters => Action::Tab(Tab::Chapters),
             Self::Marks => Action::Tab(Tab::Marks),
@@ -221,8 +222,15 @@ fn update(
 
 fn main() {
     let builder = tauri::Builder::default().manage(Mutex::new(Desktop::new()));
-    #[cfg(all(feature = "tray", target_os = "linux"))]
     let builder = builder.setup(|app| {
+        if let Some(window) = app.get_webview_window("main")
+            && let Ok(reader) = app.state::<Reader>().lock()
+        {
+            reader.on_theme_change(move || {
+                let _ = window.eval("window.refresh?.()");
+            });
+        }
+        #[cfg(all(feature = "tray", target_os = "linux"))]
         tray::setup(app);
         Ok(())
     });

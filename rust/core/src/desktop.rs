@@ -235,6 +235,7 @@ pub struct Desktop {
     previous_pages: VecDeque<PageStart>,
     clear_pending: bool,
     history: History,
+    system_theme: Option<crate::theme::SystemTheme>,
     store: Option<Store>,
     reading: Option<Reading>,
     opening: Latest<Opened>,
@@ -259,7 +260,11 @@ impl Default for Desktop {
             Ok((h, s)) => (h, s, String::new()),
             Err(e) => (History::default(), None, format!("无法载入记录：{e}")),
         };
-        Self::with_history(history, store, notice)
+        let mut desktop = Self::with_history(history, store, notice);
+        let monitor = crate::theme::SystemTheme::watch();
+        desktop.dirty = monitor.apply(&mut desktop.history.preferences);
+        desktop.system_theme = Some(monitor);
+        desktop
     }
 }
 
@@ -277,12 +282,20 @@ impl Desktop {
         desktop
     }
 
+    /// Wake idle event loops when the system appearance changes.
+    pub fn on_theme_change(&self, wake: impl Fn() + Send + Sync + 'static) {
+        if let Some(monitor) = &self.system_theme {
+            monitor.on_change(wake);
+        }
+    }
+
     fn with_history(history: History, store: Option<Store>, notice: String) -> Self {
         Self {
             cache: ViewCache::default(),
             previous_pages: VecDeque::new(),
             clear_pending: false,
             history,
+            system_theme: None,
             store,
             notice,
             feedback: None,
@@ -583,6 +596,9 @@ impl Desktop {
         self.feedback
             .take_if(|notice| Instant::now() >= notice.until);
         let before = self.history.preferences.clone();
+        if let Some(monitor) = &self.system_theme {
+            self.dirty |= monitor.apply(&mut self.history.preferences);
+        }
         let size = self.size;
         let had_scroll_tail = self.needs_scroll_tail();
         let turn = action.page_turn();
@@ -692,7 +708,7 @@ impl Desktop {
                 self.feedback = Some(Notice::background(prefs.background()));
             }
             Theme => {
-                prefs.theme = prefs.theme.next();
+                prefs.cycle_theme();
                 self.feedback = Some(Notice::theme(prefs.theme));
             }
             Dynamic => self.paper_cycle.toggle(prefs),
@@ -1043,7 +1059,13 @@ impl Desktop {
     }
 
     pub fn busy(&self) -> bool {
-        self.pending_work() || self.feedback.is_some() || self.sidebar_save_at.is_some()
+        self.pending_work()
+            || self.feedback.is_some()
+            || self.sidebar_save_at.is_some()
+            || self
+                .system_theme
+                .as_ref()
+                .is_some_and(crate::theme::SystemTheme::pending)
     }
 
     pub fn fullscreen(&self) -> bool {

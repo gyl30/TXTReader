@@ -38,6 +38,7 @@ use txtreader_core::{
 #[derive(Default)]
 pub struct App {
     history: History,
+    system_theme: Option<txtreader_core::theme::SystemTheme>,
     paper_cycle: txtreader_core::background::PaperCycle,
     #[cfg(all(feature = "tray", target_os = "linux"))]
     tray: Option<tray::Tray>,
@@ -64,7 +65,7 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &egui::Context, path: Option<PathBuf>) -> Self {
-        let (history, store, notice) = match Store::load() {
+        let (mut history, store, notice) = match Store::load() {
             Ok((history, Some(store))) => (history, Some(store), None),
             Ok((history, None)) => (
                 history,
@@ -77,17 +78,25 @@ impl App {
                 Some(format!("无法载入阅读记录，本次暂停保存。{err}")),
             ),
         };
+        let monitor = txtreader_core::theme::SystemTheme::watch();
+        let changed = monitor.apply(&mut history.preferences);
+        let repaint = ctx.clone();
+        monitor.on_change(move || repaint.request_repaint());
         appearance::install_fonts(ctx, &history.preferences.font_family);
         let icon = Some(appearance::theme(ctx, history.preferences.theme));
         let mut app = Self {
             #[cfg(all(feature = "tray", target_os = "linux"))]
             tray: tray::Tray::new(ctx, history.preferences.theme),
             icon,
+            system_theme: Some(monitor),
             history,
             store,
             notice,
             ..Self::default()
         };
+        if changed {
+            app.changed();
+        }
         if let Some(path) = path {
             app.open(ctx, path);
         }
@@ -258,6 +267,9 @@ impl App {
         }
         self.finish_open(&ctx);
         let before = self.history.preferences.clone();
+        if let Some(monitor) = &self.system_theme {
+            monitor.apply(&mut self.history.preferences);
+        }
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first()?.path.clone()) {
             match txtreader_core::commands::dropped_file(path) {
                 Ok(path) => self.open(&ctx, path),
@@ -314,7 +326,6 @@ impl App {
         let prefs = &self.history.preferences;
         if before.theme != prefs.theme {
             self.icon = Some(appearance::theme(&ctx, prefs.theme));
-            self.feedback = Some(Notice::theme(prefs.theme));
         } else if before.background() != prefs.background() {
             self.feedback = Some(Notice::background(prefs.background()));
         }

@@ -169,7 +169,7 @@ impl App {
                 self.feedback = Some(Notice::background(prefs.background()));
             }
             Action::Theme => {
-                prefs.theme = prefs.theme.next();
+                prefs.cycle_theme();
                 self.feedback = Some(Notice::theme(prefs.theme));
             }
             Action::NextMatch(back) => {

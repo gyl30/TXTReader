@@ -277,9 +277,13 @@ impl Reader {
 }
 
 #[cfg(all(feature = "tray", target_os = "linux"))]
-use txtreader_core::tray::{Event as AppEvent, Indicator};
-#[cfg(not(all(feature = "tray", target_os = "linux")))]
-type AppEvent = ();
+use txtreader_core::tray::{Event as TrayEvent, Indicator};
+
+enum AppEvent {
+    ThemeChanged,
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    Tray(TrayEvent),
+}
 
 struct App {
     #[cfg(all(feature = "tray", target_os = "linux"))]
@@ -359,28 +363,31 @@ impl App {
 }
 
 impl ApplicationHandler<AppEvent> for App {
-    #[cfg(all(feature = "tray", target_os = "linux"))]
-    fn user_event(&mut self, el: &ActiveEventLoop, event: AppEvent) {
+    fn user_event(&mut self, _el: &ActiveEventLoop, event: AppEvent) {
         match event {
-            AppEvent::Quit => {
-                self.reader.desktop.flush();
-                el.exit();
-            }
-            AppEvent::Toggle if !self.hidden => {
-                if self.tray.as_ref().is_some_and(Indicator::available) {
-                    self.close(el);
+            AppEvent::ThemeChanged => self.reader.next_tick = Some(Instant::now()),
+            #[cfg(all(feature = "tray", target_os = "linux"))]
+            AppEvent::Tray(event) => match event {
+                TrayEvent::Quit => {
+                    self.reader.desktop.flush();
+                    _el.exit();
                 }
-            }
-            _ if self.hidden => {
-                self.hidden = false;
-                if let Some(window) = &self.window {
-                    window.set_visible(true);
-                    window.set_minimized(false);
-                    window.focus_window();
-                    window.request_redraw();
+                TrayEvent::Toggle if !self.hidden => {
+                    if self.tray.as_ref().is_some_and(Indicator::available) {
+                        self.close(_el);
+                    }
                 }
-            }
-            _ => {}
+                _ if self.hidden => {
+                    self.hidden = false;
+                    if let Some(window) = &self.window {
+                        window.set_visible(true);
+                        window.set_minimized(false);
+                        window.focus_window();
+                        window.request_redraw();
+                    }
+                }
+                _ => {}
+            },
         }
     }
     fn resumed(&mut self, el: &ActiveEventLoop) {
@@ -610,11 +617,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         next_tick: None,
     };
     let event_loop = EventLoop::<AppEvent>::with_user_event().build()?;
+    let wake = event_loop.create_proxy();
+    reader.desktop.on_theme_change(move || {
+        let _ = wake.send_event(AppEvent::ThemeChanged);
+    });
     #[cfg(all(feature = "tray", target_os = "linux"))]
     let tray = {
         let proxy = event_loop.create_proxy();
         Indicator::connect_winit(reader.desktop.preferences().theme, move |event| {
-            let _ = proxy.send_event(event);
+            let _ = proxy.send_event(AppEvent::Tray(event));
         })
     };
     event_loop.run_app(&mut App {

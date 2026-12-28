@@ -36,6 +36,8 @@ pub struct Preferences {
     legacy_width: Option<f32>,
     #[serde(deserialize_with = "read_theme")]
     pub theme: Theme,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    theme_before_dark: Option<Theme>,
     #[serde(rename = "background", skip_serializing)]
     legacy_background: Option<usize>,
     backgrounds: BTreeMap<Theme, usize>,
@@ -103,6 +105,7 @@ impl Default for Preferences {
             fixed_width: None,
             legacy_width: None,
             theme: Theme::Light,
+            theme_before_dark: None,
             legacy_background: None,
             backgrounds: BTreeMap::new(),
             dynamic: false,
@@ -131,6 +134,33 @@ fn read_theme<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Theme
 }
 
 impl Preferences {
+    pub fn cycle_theme(&mut self) {
+        self.theme = self.theme.next();
+        self.theme_before_dark = None;
+    }
+
+    pub(crate) fn follow_system(&mut self, scheme: mundy::ColorScheme) -> bool {
+        let before = (self.theme, self.theme_before_dark);
+        if scheme.is_dark() {
+            // A manual or legacy dark selection has no recorded daytime theme.
+            if self.theme == Theme::Dark {
+                self.theme_before_dark.get_or_insert(Theme::Light);
+            } else {
+                self.theme_before_dark = Some(self.theme);
+                self.theme = Theme::Dark;
+            }
+        } else if self.theme == Theme::Dark {
+            // Linux desktops commonly report "no preference" when leaving
+            // night mode. Preserve manually selected dark on unsupported hosts.
+            if let Some(theme) = self.theme_before_dark.take() {
+                self.theme = theme;
+            } else if scheme.is_light() {
+                self.theme = Theme::Light;
+            }
+        }
+        (self.theme, self.theme_before_dark) != before
+    }
+
     pub fn scroll_interval_ms(&self) -> i32 {
         (1000. / self.speed).round() as i32
     }
@@ -356,6 +386,9 @@ impl History {
         };
         let mut history: Self = serde_json::from_slice(&data)?;
         let prefs = &mut history.preferences;
+        if prefs.theme != Theme::Dark || prefs.theme_before_dark == Some(Theme::Dark) {
+            prefs.theme_before_dark = None;
+        }
         prefs.font_size = prefs.font_size.clamp(FONT_SIZE.min, FONT_SIZE.max);
         prefs.line_spacing = prefs.line_spacing.clamp(LINE_SPACING.min, LINE_SPACING.max);
         prefs.letter_spacing = prefs
@@ -580,6 +613,86 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn night_mode_restores_each_day_theme_and_its_paper_after_restart() {
+        use mundy::ColorScheme::{Dark, Light, NoPreference};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.json");
+        for day in [Theme::Light, Theme::Xp, Theme::MacOs] {
+            let mut history = History::default();
+            let prefs = &mut history.preferences;
+            prefs.theme = day;
+            prefs.set_background(9); // A dark paper is still a daytime theme.
+            prefs.dynamic = true;
+            assert!(!prefs.follow_system(Light));
+            assert!(prefs.follow_system(Dark));
+            assert_eq!(prefs.theme, Theme::Dark);
+            assert_eq!(prefs.background(), 8);
+            prefs.set_background(2);
+            assert!(!prefs.follow_system(Dark));
+            history.write_to(&path).unwrap();
+            for scheme in [Light, NoPreference] {
+                let mut restored = History::read_from(&path).unwrap().preferences;
+                assert!(!restored.follow_system(Dark));
+                assert!(restored.follow_system(scheme));
+                assert_eq!(restored.theme, day);
+                assert_eq!(restored.background(), 9);
+                assert!(restored.dynamic);
+                assert!(!restored.follow_system(scheme));
+                assert!(restored.follow_system(Dark));
+                assert_eq!(restored.background(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn manual_theme_cycle_replaces_the_day_theme_without_changing_order() {
+        use mundy::ColorScheme::{Dark, Light, NoPreference};
+        let mut prefs = Preferences::default();
+        for theme in [Theme::Dark, Theme::Xp, Theme::MacOs, Theme::Light] {
+            prefs.cycle_theme();
+            assert_eq!(prefs.theme, theme);
+            assert!(!prefs.follow_system(NoPreference));
+        }
+        prefs.follow_system(Dark);
+        prefs.cycle_theme();
+        assert_eq!(prefs.theme, Theme::Xp);
+        assert!(!prefs.follow_system(Light));
+        prefs.follow_system(Dark);
+        prefs.follow_system(Light);
+        assert_eq!(prefs.theme, Theme::Xp);
+    }
+
+    #[test]
+    fn system_night_can_start_while_already_manually_dark() {
+        use mundy::ColorScheme::{Dark, NoPreference};
+        let mut prefs = Preferences::default();
+        prefs.cycle_theme();
+        assert!(!prefs.follow_system(NoPreference));
+        assert_eq!(prefs.theme, Theme::Dark);
+        assert!(prefs.follow_system(Dark));
+        assert!(!prefs.follow_system(Dark));
+        assert!(prefs.follow_system(NoPreference));
+        assert_eq!(prefs.theme, Theme::Light);
+    }
+
+    #[test]
+    fn missing_or_invalid_day_theme_never_restores_dark_on_explicit_light() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("history.json");
+        for stored in [
+            r#"{"theme":2}"#,
+            r#"{"theme":"dark","theme_before_dark":"dark"}"#,
+        ] {
+            fs::write(&file, format!(r#"{{"preferences":{stored},"recent":[]}}"#)).unwrap();
+            let mut prefs = History::read_from(&file).unwrap().preferences;
+            assert_eq!(prefs.theme, Theme::Dark);
+            assert!(prefs.follow_system(mundy::ColorScheme::Light));
+            assert_eq!(prefs.theme, Theme::Light);
+        }
+    }
 
     #[test]
     fn persisted_scroll_speed_keeps_legacy_values_and_qt_limits() {

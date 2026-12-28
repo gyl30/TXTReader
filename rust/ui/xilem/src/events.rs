@@ -47,6 +47,7 @@ pub enum Input {
     Search,
     Resize(f32, f32),
     Measured,
+    SystemTheme,
     Hover(Option<super::toolbar::Hover>),
     #[cfg(all(feature = "tray", target_os = "linux"))]
     Tray(TrayEvent),
@@ -157,6 +158,7 @@ pub fn handle(s: &mut State, input: Input) {
             s.events.focus_field();
         }
         Input::Resize(width, height) => s.size = (width, height),
+        Input::SystemTheme => s.desktop.dispatch(Action::Tick),
         Input::Measured => {
             if s.desktop.needs_reflow() {
                 s.desktop.dispatch(Action::Tick);
