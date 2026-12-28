@@ -148,8 +148,35 @@ fn counted_repeat(rest: &str) -> Result<Option<&str>, BookError> {
     Ok(Some(tail))
 }
 
-fn repeat_suffix(rest: &str) -> Result<&str, BookError> {
-    let tail = rest.strip_prefix(['+', '?']).unwrap_or(rest);
+fn skip_ignored(mut rest: &str, extended: bool) -> Result<&str, BookError> {
+    loop {
+        if extended {
+            rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
+            if rest.starts_with('#') {
+                rest = rest.split_once('\n').map_or("", |(_, tail)| tail);
+                continue;
+            }
+        }
+        let Some(body) = rest.strip_prefix("(?#") else {
+            return Ok(rest);
+        };
+        let (_, tail) = body
+            .split_once(')')
+            .ok_or_else(|| BookError::Rule("注释缺少右括号".into()))?;
+        rest = tail;
+    }
+}
+
+fn repeat_suffix<'a>(
+    rest: &'a str,
+    extended: bool,
+    out: &mut String,
+) -> Result<&'a str, BookError> {
+    let mut tail = skip_ignored(rest, extended)?;
+    if let Some(next) = tail.strip_prefix(['+', '?']) {
+        out.push_str(&tail[..1]);
+        tail = skip_ignored(next, extended)?;
+    }
     if tail.starts_with(['+', '*', '?'])
         || (tail.starts_with('{') && counted_repeat(&tail[1..])?.is_some())
     {
@@ -175,11 +202,22 @@ fn chapter_pattern(source: Rule<'_>, engine: Engine) -> Result<String, BookError
     let mut class: Option<Class> = None;
     let mut options = Options::default();
     let mut groups = Vec::new();
-    while let Some(c) = chars.next() {
+    while !chars.as_str().is_empty() {
         let in_class = class.is_some();
         if pattern.len() + class.as_ref().map_or(0, Class::pending_len) >= PATTERN_LIMIT {
             return Err(BookError::Rule("规则过长".into()));
         }
+        if !in_class {
+            let rest = chars.as_str();
+            let tail = skip_ignored(rest, options.extended)?;
+            if tail.len() != rest.len() {
+                // 保留词法边界，避免把 \1 和注释后的 0 合成 \10。
+                pattern.push_str(if options.extended { " " } else { "(?#)" });
+                chars = tail.chars();
+                continue;
+            }
+        }
+        let c = chars.next().unwrap();
         if c != '\\' {
             if c == ']'
                 && let Some(finished) = class.take()
@@ -192,22 +230,7 @@ fn chapter_pattern(source: Rule<'_>, engine: Engine) -> Result<String, BookError
                 continue;
             }
             match c {
-                '#' if options.extended => {
-                    chars = chars
-                        .as_str()
-                        .split_once('\n')
-                        .map_or("", |(_, tail)| tail)
-                        .chars();
-                    continue;
-                }
                 '(' => {
-                    if let Some(body) = chars.as_str().strip_prefix("?#") {
-                        let (_, tail) = body
-                            .split_once(')')
-                            .ok_or_else(|| BookError::Rule("注释缺少右括号".into()))?;
-                        chars = tail.chars();
-                        continue;
-                    }
                     let (next, global) = group_options(chars.as_str(), options);
                     groups.push(if global { next } else { options });
                     options = next;
@@ -219,26 +242,18 @@ fn chapter_pattern(source: Rule<'_>, engine: Engine) -> Result<String, BookError
                 }
                 '*' | '+' | '?' | '{' => {
                     let rest = chars.as_str();
-                    let counted = c == '{'
-                        && rest
-                            .as_bytes()
-                            .first()
-                            .is_some_and(|c| c.is_ascii_digit() || *c == b',');
-                    if c != '{' || counted {
-                        let tail = if counted {
-                            counted_repeat(rest)?
-                        } else {
-                            Some(rest)
-                        };
-                        if let Some(tail) = tail {
-                            let tail = repeat_suffix(tail)?;
-                            pattern.push(c);
-                            pattern.push_str(&rest[..rest.len() - tail.len()]);
-                            chars = tail.chars();
-                            continue;
-                        }
-                        pattern.push('\\');
+                    let tail = if c == '{' {
+                        counted_repeat(rest)?
+                    } else {
+                        Some(rest)
+                    };
+                    if let Some(tail) = tail {
+                        pattern.push(c);
+                        pattern.push_str(&rest[..rest.len() - tail.len()]);
+                        chars = repeat_suffix(tail, options.extended, &mut pattern)?.chars();
+                        continue;
                     }
+                    pattern.push('\\');
                 }
                 '^' | '$' if chars.as_str().starts_with(['*', '+', '?']) => {
                     return Err(BookError::Rule("行首或行尾不能重复".into()));
@@ -398,15 +413,14 @@ fn nonempty_pattern(rule: Rule<'_>) -> Result<Option<fancy_regex::Regex>, BookEr
 
 fn linear_regex(rule: Rule<'_>) -> Result<Option<regex::Regex>, BookError> {
     // regex 将连续量词嵌套，fancy-regex 才能按 PCRE2 的占有量词语义处理。
-    if rule
-        .text()
+    let pattern = chapter_pattern(rule, Engine::Regex)?;
+    if pattern
         .as_bytes()
         .windows(2)
         .any(|pair| matches!(pair, [b'*' | b'+' | b'?' | b'}', b'+' | b'*']))
     {
         return Ok(None);
     }
-    let pattern = chapter_pattern(rule, Engine::Regex)?;
     match regex::RegexBuilder::new(&pattern).multi_line(true).build() {
         Ok(re) => Ok(Some(re)),
         Err(regex::Error::Syntax(_)) => Ok(None),

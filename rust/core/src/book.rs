@@ -444,6 +444,23 @@ mod tests {
     }
 
     #[test]
+    fn chapter_comments_separate_backreferences_and_preserve_quantifier_limits() {
+        for (mode, gap) in [("", "(?#注释)"), ("(?x)", "# 注释\n"), ("(?x)", " ")] {
+            let rule = format!(r"{mode}^卷(一)\1{gap}0章$");
+            assert_eq!(titles("卷一一0章", &rule), ["卷一一0章"]);
+            let rule = format!(r"{mode}^卷a*{gap}+a章$");
+            assert_eq!(titles("卷aa章", &rule), ["[全文]"]);
+            for suffix in ["*", "{2}"] {
+                let rule = format!("{mode}^卷a*{gap}{suffix}章$");
+                assert!(
+                    matches!(chapters("卷a章", &rule), Err(BookError::Rule(_))),
+                    "{rule}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn chapter_rules_require_qt_property_names() {
         for rule in [
             r"\p{IsHan}",
