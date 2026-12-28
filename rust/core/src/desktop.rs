@@ -659,7 +659,7 @@ impl Desktop {
                     * LIST_SIZE;
             }
             Item(i) => self.item(i, &layout),
-            ToggleSidebar => prefs.sidebar = !prefs.sidebar,
+            ToggleSidebar if self.reading.is_some() => prefs.sidebar = !prefs.sidebar,
             SidebarWidth(width) if width.is_finite() => {
                 prefs.sidebar_width = width.clamp(120., 600.)
             }

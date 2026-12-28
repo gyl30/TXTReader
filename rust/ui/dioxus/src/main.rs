@@ -351,7 +351,7 @@ fn reader() -> Element {
                 header {
                     button {title:"打开文件 Ctrl+O",onclick:move |_|open(doc),"打开"}
                     button {onclick:move |_|send(Action::Tab(Tab::Recent)),"最近"}
-                    button {aria_pressed:s.sidebar,onclick:move |_|send(Action::ToggleSidebar),"目录"}
+                    button {disabled:!s.loaded,aria_pressed:s.sidebar,onclick:move |_|send(Action::ToggleSidebar),"目录"}
                     button {disabled:!s.loaded,onclick:move |_|send(Action::Chapter(-1)),"上章"}
                     button {disabled:!s.loaded,onclick:move |_|send(Action::Chapter(1)),"下章"}
                     button {disabled:!s.loaded,aria_pressed:s.marked,title:"切换书签 M",onclick:move |_|send(Action::ToggleMark),"{mark_label}"}

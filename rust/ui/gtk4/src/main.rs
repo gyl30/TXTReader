@@ -73,7 +73,7 @@ struct Ui {
     bar: Row,
     format: gtk::ToggleButton,
     style: Row,
-    chapters: [Button; 2],
+    navigation: [Button; 3],
     matches: [Button; 2],
     mark: Button,
     auto: Button,
@@ -132,7 +132,7 @@ impl Ui {
             let _ = open.send(Message::Open);
         });
         action(&bar, tx, "最近", Action::Tab(Tab::Recent));
-        let [_, prev_chapter, next_chapter, mark] =
+        let [toggle_sidebar, prev_chapter, next_chapter, mark] =
             commands::READING.map(|cmd| command(&bar, tx, cmd));
         let spacer = row();
         spacer.set_hexpand(true);
@@ -435,7 +435,7 @@ impl Ui {
             format,
             style,
             matches,
-            chapters: [prev_chapter, next_chapter],
+            navigation: [toggle_sidebar, prev_chapter, next_chapter],
             mark,
             auto,
             speed,
@@ -590,7 +590,7 @@ impl Ui {
             .set_visible(!s.fullscreen && self.format.is_active());
         self.mark.set_label(s.mark_label());
         if old.is_none_or(|p| p.loaded != s.loaded) {
-            for button in [&self.chapters[0], &self.chapters[1], &self.mark, &self.auto] {
+            for button in self.navigation.iter().chain([&self.mark, &self.auto]) {
                 button.set_sensitive(s.loaded);
             }
         }

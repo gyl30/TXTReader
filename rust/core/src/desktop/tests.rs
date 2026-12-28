@@ -89,6 +89,26 @@ fn dropped_txt_suffix_matches_qt_including_hidden_files() {
 }
 
 #[test]
+fn welcome_does_not_change_the_reading_sidebar_preference() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    assert!(!d.screen().enabled(&ToggleSidebar));
+    d.dispatch(ToggleSidebar);
+    d.dispatch(Open(novel(dir.path())));
+    assert!(d.screen().sidebar);
+    assert!(d.screen().enabled(&ToggleSidebar));
+    d.dispatch(ToggleSidebar);
+    assert!(!d.screen().sidebar);
+    drop(d);
+
+    let mut d = session(dir.path());
+    d.dispatch(ToggleSidebar);
+    d.dispatch(Item(0));
+    assert!(d.screen().loaded);
+    assert!(!d.screen().sidebar);
+}
+
+#[test]
 fn welcome_keeps_recent_books_when_reading_shortcuts_are_pressed() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());

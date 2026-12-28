@@ -214,7 +214,9 @@ impl Screen {
             Action::Background => !self.dynamic,
             Action::NextMatch(_) => self.has_matches,
             Action::Speed(_) => self.scrolling,
-            Action::Chapter(_) | Action::ToggleMark | Action::Auto => self.loaded,
+            Action::ToggleSidebar | Action::Chapter(_) | Action::ToggleMark | Action::Auto => {
+                self.loaded
+            }
             _ => true,
         }
     }

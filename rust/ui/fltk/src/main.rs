@@ -146,7 +146,7 @@ struct Ui {
     formatting: bool,
     find_bar: Flex,
     finding: bool,
-    chapters: [Button; 2],
+    navigation: [Button; 3],
     matches: [Button; 2],
     mark: Button,
     auto: Button,
@@ -186,7 +186,7 @@ impl Ui {
         top.set_pad(5);
         button(&mut top, "打开", 50, tx, Choose);
         button(&mut top, "最近", 50, tx, Send(Action::Tab(Tab::Recent)));
-        let [_, prev_chapter, next_chapter, mark] = commands::READING.map(|cmd| {
+        let [toggle_sidebar, prev_chapter, next_chapter, mark] = commands::READING.map(|cmd| {
             let width = if matches!(cmd.action, Action::ToggleMark) {
                 82
             } else {
@@ -392,7 +392,7 @@ impl Ui {
             find_bar,
             finding: false,
             matches,
-            chapters: [prev_chapter, next_chapter],
+            navigation: [toggle_sidebar, prev_chapter, next_chapter],
             mark,
             auto,
             speed,
@@ -532,7 +532,7 @@ impl Ui {
         if previous.is_none_or(|p| p.loaded != state.loaded) {
             enabled(&mut self.mark, state.loaded);
             enabled(&mut self.auto, state.loaded);
-            for b in &mut self.chapters {
+            for b in &mut self.navigation {
                 enabled(b, state.loaded);
             }
         }

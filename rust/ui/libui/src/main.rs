@@ -95,7 +95,7 @@ struct Ui {
     delete: Button,
     clear: Button,
     matches: [Button; 2],
-    chapters: [Button; 2],
+    nav_buttons: [Button; 3],
     copy_button: Button,
     theme: Button,
     background: Button,
@@ -125,10 +125,9 @@ impl Ui {
         let mut bar = row();
         button(&mut bar, "打开", tx, || Message::Open);
         action(&mut bar, tx, "最近", Action::Tab(Tab::Recent));
-        action(&mut bar, tx, "目录", Action::ToggleSidebar);
-        let chapters = [("上章", -1), ("下章", 1)]
-            .map(|(title, n)| action(&mut bar, tx, title, Action::Chapter(n)));
-        let mark = action(&mut bar, tx, "添加书签", Action::ToggleMark);
+        let [sidebar, prev, next, mark] =
+            commands::READING.map(|cmd| action(&mut bar, tx, cmd.label, cmd.action));
+        let nav_buttons = [sidebar, prev, next];
         bar.append(Label::new(""), Stretchy);
         let _find = button(&mut bar, "搜索", tx, || Message::ToggleFind);
         let _format = button(&mut bar, "排版", tx, || Message::Format);
@@ -285,7 +284,7 @@ impl Ui {
             finding: false,
             mark,
             auto,
-            chapters,
+            nav_buttons,
             speed,
             previous,
             next,
@@ -396,7 +395,7 @@ impl Ui {
         if old.is_none_or(|o| o.loaded != s.loaded) {
             state(&mut self.mark, true, s.loaded);
             state(&mut self.auto, true, s.loaded);
-            for b in &mut self.chapters {
+            for b in &mut self.nav_buttons {
                 state(b, true, s.loaded);
             }
         }

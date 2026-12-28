@@ -57,7 +57,7 @@ function render(screen) {
         article.hidden = !screen.loaded;
         $("#progress").hidden = !screen.loaded;
         for (const button of document.querySelectorAll('[data-op="Page"]')) button.hidden = !screen.loaded;
-        for (const button of document.querySelectorAll('[data-op="Chapter"], [data-op="Mark"], #auto')) {
+        for (const button of document.querySelectorAll('[data-op="Sidebar"], [data-op="Chapter"], [data-op="Mark"], #auto')) {
             button.disabled = !screen.loaded;
         }
     }
