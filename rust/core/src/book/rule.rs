@@ -167,6 +167,18 @@ fn skip_ignored(mut rest: &str, extended: bool) -> Result<&str, BookError> {
     }
 }
 
+fn starts_repeat(rest: &str) -> Result<bool, BookError> {
+    Ok(rest.starts_with(['+', '*', '?'])
+        || (rest.starts_with('{') && counted_repeat(&rest[1..])?.is_some()))
+}
+
+fn check_anchor(rest: &str, options: Options) -> Result<(), BookError> {
+    if starts_repeat(skip_ignored(rest, options.extended)?)? {
+        return Err(BookError::Rule("定位符不能重复".into()));
+    }
+    Ok(())
+}
+
 fn repeat_suffix<'a>(
     rest: &'a str,
     extended: bool,
@@ -177,9 +189,7 @@ fn repeat_suffix<'a>(
         out.push_str(&tail[..1]);
         tail = skip_ignored(next, extended)?;
     }
-    if tail.starts_with(['+', '*', '?'])
-        || (tail.starts_with('{') && counted_repeat(&tail[1..])?.is_some())
-    {
+    if starts_repeat(tail)? {
         return Err(BookError::Rule("量词重复".into()));
     }
     Ok(tail)
@@ -231,11 +241,26 @@ fn chapter_pattern(source: Rule<'_>, engine: Engine) -> Result<String, BookError
             }
             match c {
                 '(' => {
-                    let (next, global) = group_options(chars.as_str(), options);
-                    groups.push(if global { next } else { options });
+                    let rest = chars.as_str();
+                    let (next, global) = group_options(rest, options);
+                    // PCRE2 的前后查找是原子的。fancy-regex 只允许把量词加在外层组上。
+                    let atomic = matches!(engine, Engine::Fancy)
+                        && ["?=", "?!", "?<=", "?<!"]
+                            .iter()
+                            .any(|prefix| rest.starts_with(prefix));
+                    if atomic {
+                        pattern.push_str("(?>");
+                    }
+                    groups.push((if global { next } else { options }, atomic));
                     options = next;
                 }
-                ')' => options = groups.pop().unwrap_or_default(),
+                ')' => {
+                    let (outer, atomic) = groups.pop().unwrap_or_default();
+                    options = outer;
+                    if atomic {
+                        pattern.push(')');
+                    }
+                }
                 '[' => {
                     class = Some(Class::open(&mut pattern, &mut chars, unicode, options.fold));
                     continue;
@@ -255,9 +280,7 @@ fn chapter_pattern(source: Rule<'_>, engine: Engine) -> Result<String, BookError
                     }
                     pattern.push('\\');
                 }
-                '^' | '$' if chars.as_str().starts_with(['*', '+', '?']) => {
-                    return Err(BookError::Rule("行首或行尾不能重复".into()));
-                }
+                '^' | '$' => check_anchor(chars.as_str(), options)?,
                 c if c.is_whitespace() && !c.is_ascii() => {
                     write!(&mut pattern, r"\x{{{:x}}}", c as u32).unwrap();
                     continue;
@@ -275,6 +298,9 @@ fn chapter_pattern(source: Rule<'_>, engine: Engine) -> Result<String, BookError
             && class.consume_escape(escape)?
         {
             continue;
+        }
+        if !in_class && matches!(escape, 'A' | 'z' | 'Z' | 'b' | 'B' | 'G' | 'K') {
+            check_anchor(chars.as_str(), options)?;
         }
         let replacement = match escape {
             'X' if !in_class && matches!(engine, Engine::Fancy) => GRAPHEME,

@@ -461,6 +461,29 @@ mod tests {
     }
 
     #[test]
+    fn chapter_rules_accept_repeated_lookarounds_but_not_repeated_anchors() {
+        let text = "卷一章\n卷A章";
+        for anchor in [r"^", r"$", r"\A", r"\z", r"\Z", r"\b", r"\B"] {
+            for repeat in ["?", "(?#注释)*", " +", "{1,2}"] {
+                let rule = format!("(?x){anchor}{repeat}卷");
+                assert!(
+                    matches!(chapters(text, &rule), Err(BookError::Rule(_))),
+                    "{rule}"
+                );
+            }
+        }
+        for rule in [
+            r"(?=(卷))+\1一章",
+            r"卷(?<=卷){2}一章",
+            r"(?!卷)?卷一章",
+            r"卷(?<!卷)*一章",
+        ] {
+            assert_eq!(titles(text, rule), ["卷一章"], "{rule}");
+        }
+        assert_eq!(titles(text, r"(?!卷)+卷一章"), ["[全文]"]);
+    }
+
+    #[test]
     fn chapter_rules_require_qt_property_names() {
         for rule in [
             r"\p{IsHan}",
