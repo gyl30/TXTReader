@@ -236,7 +236,7 @@ pub struct Desktop {
     clear_pending: bool,
     history: History,
     system_theme: Option<crate::theme::SystemTheme>,
-    store: Option<Store>,
+    store: Option<history::Autosave>,
     reading: Option<Reading>,
     opening: Latest<Opened>,
     searches: Searches,
@@ -296,7 +296,7 @@ impl Desktop {
             clear_pending: false,
             history,
             system_theme: None,
-            store,
+            store: store.map(Store::background),
             notice,
             feedback: None,
             reading: None,
@@ -788,8 +788,16 @@ impl Desktop {
             Some(deadline) => Instant::now() >= deadline,
             None => self.last_save.elapsed().as_secs() >= 2,
         };
-        if changed_book || due {
-            self.flush();
+        if let Some(store) = &mut self.store {
+            let requested = (changed_book || due) && self.dirty;
+            if requested {
+                self.sidebar_save_at = None;
+                self.last_save = Instant::now();
+                self.dirty = false;
+            }
+            if let Err(e) = store.update(&self.history, requested) {
+                self.notice = format!("保存记录失败：{e}");
+            }
         }
     }
 
@@ -1055,7 +1063,10 @@ impl Desktop {
     }
 
     fn pending_work(&self) -> bool {
-        self.opening.busy() || self.searches.busy() || self.needs_reflow()
+        self.opening.busy()
+            || self.searches.busy()
+            || self.needs_reflow()
+            || self.store.as_ref().is_some_and(history::Autosave::busy)
     }
 
     pub fn busy(&self) -> bool {
@@ -1340,10 +1351,8 @@ impl Desktop {
     }
 
     pub fn flush(&mut self) {
-        if self.dirty
-            && let Some(store) = &self.store
-        {
-            match store.save(&self.history) {
+        if let Some(store) = &mut self.store {
+            match store.flush(&self.history, self.dirty) {
                 Ok(()) => self.dirty = false,
                 Err(e) => self.notice = format!("保存记录失败：{e}"),
             }

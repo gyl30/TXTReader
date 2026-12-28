@@ -1,4 +1,7 @@
+mod autosave;
 mod revision;
+
+pub use autosave::Autosave;
 
 use crate::{background::PAPERS, theme::Theme};
 use revision::{Revision, Samples};
@@ -7,6 +10,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -236,7 +240,7 @@ mod native_path {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
     #[serde(with = "native_path")]
     path: PathBuf,
@@ -328,12 +332,12 @@ impl Record {
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct History {
     pub preferences: Preferences,
     pub recent: Vec<Record>,
     #[serde(default)]
-    archive: Vec<Record>,
+    archive: Arc<Vec<Record>>,
     #[serde(default)]
     pub default_rule: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -491,7 +495,7 @@ impl History {
                 self.archive_record(displaced, i);
             }
         }
-        self.archive.retain_mut(|record| {
+        Arc::make_mut(&mut self.archive).retain_mut(|record| {
             if record.path == path {
                 record.content_only = true;
                 record.rule.clear();
@@ -559,7 +563,7 @@ impl History {
             next.bookmarks = std::mem::take(&mut record.bookmarks);
         }
         if record.has_state() {
-            self.archive.push(record);
+            Arc::make_mut(&mut self.archive).push(record);
         }
     }
 
@@ -599,14 +603,14 @@ impl History {
                 record.bookmarks.clear();
             }
         }
-        for record in &mut self.archive {
+        let archive = Arc::make_mut(&mut self.archive);
+        for record in &mut *archive {
             if seen.contains(&record.digest) {
                 record.position = 0;
                 record.bookmarks.clear();
             }
         }
-        self.archive
-            .extend(self.recent.drain(keep..).rev().filter(Record::has_state));
+        archive.extend(self.recent.drain(keep..).rev().filter(Record::has_state));
     }
 }
 
@@ -980,7 +984,7 @@ mod tests {
         history.current_mut().position = 0;
         history.current_mut().bookmarks.clear();
         // Earlier versions archived an evicted copy with its stale reading state.
-        history.archive.push(history.recent.pop().unwrap());
+        Arc::make_mut(&mut history.archive).push(history.recent.pop().unwrap());
         history.write_to(&path).unwrap();
         let mut history = History::read_from(&path).unwrap();
         fs::remove_file(&latest).unwrap();

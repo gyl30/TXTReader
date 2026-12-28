@@ -2014,3 +2014,39 @@ fn deleting_other_bookmarks_stays_in_the_current_group_until_empty() {
     assert_eq!(d.screen().items.len(), LIST_SIZE);
     assert!(!d.screen().can_next_group);
 }
+
+#[test]
+fn autosave_reports_write_failure_and_flush_retries_the_latest_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = session(dir.path());
+    let path = dir.path().join("history.json");
+    std::fs::create_dir(&path).unwrap();
+    desktop.dispatch(SidebarWidth(310.));
+    desktop.sidebar_save_at = Some(Instant::now());
+    desktop.dispatch(Tick);
+    assert!(desktop.screen().status.contains("保存记录失败"));
+    std::fs::remove_dir(&path).unwrap();
+    assert!(!desktop.busy());
+    desktop.flush();
+    let (history, writer) = Store::load_from(dir.path()).unwrap();
+    assert!(writer.is_none());
+    assert_eq!(history.preferences.sidebar_width, 310.);
+}
+
+#[test]
+fn exiting_after_rapid_updates_keeps_the_latest_bookmarks_and_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = session(dir.path());
+    desktop.dispatch(Open(novel(dir.path())));
+    for _ in 0..25 {
+        desktop.0.dispatch(ToggleMark);
+    }
+    desktop.0.dispatch(Page(1));
+    let position = desktop.history.current().position;
+    assert!(position > 0);
+    drop(desktop);
+    let (history, writer) = Store::load_from(dir.path()).unwrap();
+    assert!(writer.is_some());
+    assert_eq!(history.current().bookmarks, [0]);
+    assert_eq!(history.current().position, position);
+}

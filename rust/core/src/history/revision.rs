@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 const COUNT: usize = 12;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Samples([u64; COUNT]);
 
 fn fingerprint(bytes: &[u8]) -> u64 {

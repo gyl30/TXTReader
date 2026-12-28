@@ -15,7 +15,7 @@ use encoding_rs::Encoding;
 
 use crate::{
     appearance,
-    history::{History, Store},
+    history::{Autosave, History, Store},
     reader::Reader,
     viewport::MenuAction,
 };
@@ -59,7 +59,7 @@ pub struct App {
     prefix: Option<JumpKey>,
     notice: Option<String>,
     feedback: Option<Notice>,
-    store: Option<Store>,
+    store: Option<Autosave>,
     save_at: Option<Instant>,
 }
 
@@ -90,7 +90,7 @@ impl App {
             icon,
             system_theme: Some(monitor),
             history,
-            store,
+            store: store.map(Store::background),
             notice,
             ..Self::default()
         };
@@ -201,9 +201,8 @@ impl App {
     }
 
     fn flush(&mut self) {
-        if let Some(store) = &self.store
-            && self.save_at.take().is_some()
-            && let Err(err) = store.save(&self.history)
+        if let Some(store) = &mut self.store
+            && let Err(err) = store.flush(&self.history, self.save_at.take().is_some())
         {
             self.notice = Some(format!("保存阅读记录失败：{err}"));
         }
@@ -344,12 +343,17 @@ impl App {
         } else if before != self.history.preferences {
             self.changed();
         }
-        if let Some(deadline) = self.save_at {
-            let wait = deadline.saturating_duration_since(Instant::now());
-            if wait.is_zero() {
-                self.flush();
-            } else {
-                ctx.request_repaint_after(wait);
+        if let Some(store) = &mut self.store {
+            let now = Instant::now();
+            let requested = self.save_at.take_if(|deadline| *deadline <= now).is_some();
+            if let Err(err) = store.update(&self.history, requested) {
+                self.notice = Some(format!("保存阅读记录失败：{err}"));
+                ctx.request_repaint();
+            } else if store.busy() {
+                ctx.request_repaint_after(Duration::from_millis(20));
+            }
+            if let Some(deadline) = self.save_at {
+                ctx.request_repaint_after(deadline.saturating_duration_since(now));
             }
         }
     }
