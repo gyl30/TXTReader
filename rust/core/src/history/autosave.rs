@@ -39,16 +39,17 @@ impl Autosave {
         if !due && self.worker.is_none() {
             return Ok(());
         }
-        let result = self.wait().and_then(|()| {
-            if due {
-                let store = self.store.clone();
-                let snapshot = history.clone();
-                self.worker = Some(thread::Builder::new().spawn(move || store.save(&snapshot))?);
-            }
-            Ok(())
-        });
-        // A persistent I/O error must not keep an idle window awake.
-        self.retry_on_flush = result.is_err();
+        let result = self.wait();
+        if due {
+            let store = self.store.clone();
+            let snapshot = history.clone();
+            let job = thread::Builder::new().spawn(move || store.save(&snapshot));
+            self.retry_on_flush = job.is_err();
+            self.worker = Some(job?);
+        } else {
+            // A persistent I/O error must not keep an idle window awake.
+            self.retry_on_flush = result.is_err();
+        }
         result
     }
 
@@ -75,6 +76,34 @@ impl Autosave {
 mod tests {
     use super::*;
     use std::{sync::mpsc, time::Duration};
+
+    #[test]
+    fn failed_write_does_not_discard_a_queued_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut history, store) = Store::load_from(dir.path()).unwrap();
+        let mut autosave = store.unwrap().background();
+        let (release, gate) = mpsc::channel();
+        autosave.worker = Some(thread::spawn(move || {
+            gate.recv_timeout(Duration::from_secs(5)).unwrap();
+            Err(io::Error::other("旧记录写入失败"))
+        }));
+        history.preferences.sidebar_width = 325.;
+        autosave.update(&history, true).unwrap();
+        release.send(()).unwrap();
+
+        let start = std::time::Instant::now();
+        let mut errors = 0;
+        while autosave.busy() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            if autosave.update(&history, false).is_err() {
+                errors += 1;
+            }
+            thread::yield_now();
+        }
+        assert_eq!(errors, 1);
+        let (after, _) = Store::load_from(dir.path()).unwrap();
+        assert_eq!(after.preferences.sidebar_width, 325.);
+    }
 
     #[test]
     fn requests_during_a_stalled_write_keep_only_the_latest_state() {
