@@ -89,7 +89,7 @@ impl Book {
         if text.contains('\r') {
             text = text.replace("\r\n", "\n").replace('\r', "\n");
         }
-        let chapters = chapters(&text, rule)?;
+        let chapters = index::collect_chapters(&text, rule::Rule::Saved(rule))?;
         Ok(Self {
             text,
             encoding,
@@ -413,6 +413,53 @@ mod tests {
         assert_eq!(titles(text, r"^卷\P{Xwd}号$"), ["[前言]", "卷　号"]);
         assert_eq!(titles(text, r"^卷\p{Xsp}号$"), ["[前言]", "卷　号"]);
         assert_eq!(titles(text, r"(*UCP)^卷[[:alpha:]]$"), ["卷一"]);
+    }
+
+    #[test]
+    fn chapter_rules_require_qt_property_names() {
+        for rule in [
+            r"\p{IsHan}",
+            r"\p{han}",
+            r"[\P{sc:Han}]",
+            r"(?=卷)卷\p{Script=Han}",
+            r"\p{scx:Han}",
+            r"\p{IsGreek}",
+            r"\p{Letter}",
+            r"\p{Hani}",
+            r"\pl",
+        ] {
+            assert!(
+                matches!(chapters("卷一", rule), Err(BookError::Rule(_))),
+                "{rule}"
+            );
+        }
+        let text = "卷一\n卷A\n卷Σ\n卷。";
+        assert_eq!(titles(text, r"^卷\p{Han}$"), ["卷一"]);
+        assert_eq!(titles(text, r"^卷\p{Greek}$"), ["[前言]", "卷Σ"]);
+        assert_eq!(titles(text, r"^卷\pL$"), ["卷一", "卷A", "卷Σ"]);
+        assert_eq!(titles(r"\p{IsHan}", r"\Q\p{IsHan}\E"), [r"\p{IsHan}"]);
+    }
+
+    #[test]
+    fn reopening_a_book_keeps_older_rust_property_aliases() {
+        let file = NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "卷一\n卷A\n卷二").unwrap();
+        for rule in [r"^卷\p{IsHan}$", r"^卷\p{sc:Han}$", r"^卷\p{han}$"] {
+            let book = Book::open(file.path(), rule, None).unwrap();
+            let titles: Vec<_> = book.chapters.iter().map(Chapter::label).collect();
+            assert_eq!(titles, ["卷一", "卷二"]);
+        }
+    }
+
+    #[test]
+    fn negated_chapter_properties_also_work_inside_character_classes() {
+        let text = "卷一\n卷A\n卷。\n卷\u{e000}";
+        assert_eq!(
+            titles(text, r"^卷\p{^Xan}$"),
+            ["[前言]", "卷。", "卷\u{e000}"]
+        );
+        assert_eq!(titles(text, r"^卷[\P{^Xwd}]$"), ["卷一", "卷A"]);
+        assert_eq!(titles(text, r"^卷\p{Unknown}$"), ["[前言]", "卷\u{e000}"]);
     }
 
     #[test]

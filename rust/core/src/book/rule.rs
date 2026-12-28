@@ -1,7 +1,7 @@
 mod class;
 use super::BookError;
 use class::Class;
-use std::fmt::Write;
+use std::{collections::HashSet, fmt::Write, sync::LazyLock};
 
 const PATTERN_LIMIT: usize = 10 * 1024 * 1024;
 
@@ -23,15 +23,39 @@ const HORIZONTAL_SPACE: &str = r"\t\p{Zs}\x{180e}";
 const UNICODE_SPACE: &str = r"\s\x{180e}";
 const UNICODE_WORD: &str = r"\p{L}\p{N}_";
 
-fn unicode_property(name: &str) -> Option<&'static str> {
-    match name {
+#[derive(Clone, Copy)]
+pub(super) enum Rule<'a> {
+    Input(&'a str),
+    Saved(&'a str),
+}
+
+impl<'a> Rule<'a> {
+    pub fn text(self) -> &'a str {
+        match self {
+            Self::Input(text) | Self::Saved(text) => text,
+        }
+    }
+}
+
+// Qt 6.2.4 (PCRE2 10.39) 的类别缩写和文字系统名称区分大小写。
+// 旧版 Rust 保存的规则可能使用宽松别名，重新打开时仍交给原引擎解析。
+static QT_PROPERTIES: LazyLock<HashSet<&str>> = LazyLock::new(|| {
+    include_str!("rule/properties.txt")
+        .split_ascii_whitespace()
+        .collect()
+});
+
+fn unicode_property(rule: Rule<'_>, name: &str) -> Result<Option<&'static str>, BookError> {
+    Ok(match name {
         "Xan" => Some(r"\p{L}\p{N}"),
         "Xsp" | "Xps" => Some(UNICODE_SPACE),
         "Xwd" => Some(UNICODE_WORD),
         "Xuc" => Some(r"$@`\x{a0}-\x{10ffff}"),
         "L&" => Some(r"\p{LC}"),
-        _ => None,
-    }
+        "Unknown" => Some(r"\p{Cn}\p{Co}"),
+        _ if matches!(rule, Rule::Saved(_)) || QT_PROPERTIES.contains(name) => None,
+        _ => return Err(BookError::Rule("无效的 Unicode 属性名".into())),
+    })
 }
 
 fn case_option(rest: &str, fold: bool) -> (bool, bool) {
@@ -125,7 +149,8 @@ fn repeat_suffix(rest: &str) -> Result<&str, BookError> {
 }
 
 // QRegularExpression 启用 UTF，但默认未启用 PCRE2_UCP。fancy-regex 的 \h 表示十六进制数字。
-fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> {
+fn chapter_pattern(source: Rule<'_>, engine: Engine) -> Result<String, BookError> {
+    let mut rule = source.text();
     let mut unicode = false;
     while let Some(rest) = rule
         .strip_prefix("(*UTF)")
@@ -215,33 +240,33 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
             'X' if !in_class && matches!(engine, Engine::Fancy) => GRAPHEME,
             'p' | 'P' => {
                 let rest = chars.as_str();
-                if let Some(body) = rest.strip_prefix('{') {
-                    let (name, tail) = body
-                        .split_once('}')
-                        .ok_or_else(|| BookError::Rule("Unicode 属性缺少右括号".into()))?;
-                    let out = match &mut class {
-                        Some(class) => class.property_output(&mut pattern),
-                        None => &mut pattern,
-                    };
-                    if fold && !in_class {
-                        out.push_str("(?-i:");
-                    }
-                    if let Some(class) = unicode_property(name) {
-                        let negated = if escape == 'P' { "^" } else { "" };
-                        write!(out, "[{negated}{class}]").unwrap();
-                    } else {
-                        write!(out, r"\{escape}{{{name}}}").unwrap();
-                    }
-                    if fold && !in_class {
-                        out.push(')');
-                    }
-                    chars = tail.chars();
+                let (name, tail) = if let Some(body) = rest.strip_prefix('{') {
+                    body.split_once('}')
+                        .ok_or_else(|| BookError::Rule("Unicode 属性缺少右括号".into()))?
+                } else if rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+                    rest.split_at(1)
                 } else {
-                    let property = chars
-                        .next()
-                        .filter(char::is_ascii_alphabetic)
-                        .ok_or_else(|| BookError::Rule("缺少 Unicode 属性".into()))?;
-                    write!(&mut pattern, r"\{escape}{property}").unwrap();
+                    return Err(BookError::Rule("缺少 Unicode 属性".into()));
+                };
+                chars = tail.chars();
+                let negative = (escape == 'P') ^ name.starts_with('^');
+                let name = name.strip_prefix('^').unwrap_or(name);
+                let out = match &mut class {
+                    Some(class) => class.property_output(&mut pattern),
+                    None => &mut pattern,
+                };
+                if fold && !in_class {
+                    out.push_str("(?-i:");
+                }
+                if let Some(body) = unicode_property(source, name)? {
+                    let negated = if negative { "^" } else { "" };
+                    write!(out, "[{negated}{body}]").unwrap();
+                } else {
+                    let kind = if negative { 'P' } else { 'p' };
+                    write!(out, r"\{kind}{{{name}}}").unwrap();
+                }
+                if fold && !in_class {
+                    out.push(')');
                 }
                 continue;
             }
@@ -327,7 +352,7 @@ fn chapter_pattern(mut rule: &str, engine: Engine) -> Result<String, BookError> 
     Ok(pattern)
 }
 
-fn nonempty_pattern(rule: &str) -> Result<Option<fancy_regex::Regex>, BookError> {
+fn nonempty_pattern(rule: Rule<'_>) -> Result<Option<fancy_regex::Regex>, BookError> {
     let pattern = chapter_pattern(rule, Engine::Fancy)?;
     match fancy_regex::RegexBuilder::new(&pattern)
         .find_not_empty(true)
@@ -346,9 +371,10 @@ fn nonempty_pattern(rule: &str) -> Result<Option<fancy_regex::Regex>, BookError>
     }
 }
 
-fn linear_regex(rule: &str) -> Result<Option<regex::Regex>, BookError> {
+fn linear_regex(rule: Rule<'_>) -> Result<Option<regex::Regex>, BookError> {
     // regex 将连续量词嵌套，fancy-regex 才能按 PCRE2 的占有量词语义处理。
     if rule
+        .text()
         .as_bytes()
         .windows(2)
         .any(|pair| matches!(pair, [b'*' | b'+' | b'?' | b'}', b'+' | b'*']))
@@ -365,7 +391,7 @@ fn linear_regex(rule: &str) -> Result<Option<regex::Regex>, BookError> {
 
 pub(super) fn for_each_match<'a>(
     text: &'a str,
-    rule: &str,
+    rule: Rule<'_>,
     mut append: impl FnMut(usize, &'a str) -> Result<(), BookError>,
 ) -> Result<(), BookError> {
     match linear_regex(rule)? {

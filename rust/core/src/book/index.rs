@@ -1,4 +1,4 @@
-use super::{BookError, Chapter, MAX_CHAPTERS};
+use super::{BookError, Chapter, MAX_CHAPTERS, rule::Rule};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -27,7 +27,11 @@ struct Heading<'a> {
 }
 
 pub fn chapters(text: &str, rule: &str) -> Result<Vec<Chapter>, BookError> {
-    let mut headings = if rule.is_empty() {
+    collect_chapters(text, Rule::Input(rule))
+}
+
+pub(super) fn collect_chapters(text: &str, rule: Rule<'_>) -> Result<Vec<Chapter>, BookError> {
+    let mut headings = if rule.text().is_empty() {
         automatic_headings(text)?
     } else {
         custom_headings(text, rule)?
@@ -91,7 +95,7 @@ fn repeats_previous(
     }
 }
 
-fn custom_headings<'a>(text: &'a str, rule: &str) -> Result<Vec<Heading<'a>>, BookError> {
+fn custom_headings<'a>(text: &'a str, rule: Rule<'_>) -> Result<Vec<Heading<'a>>, BookError> {
     let mut headings = Vec::new();
     let mut matches = 0;
     super::rule::for_each_match(text, rule, |offset, matched| {
