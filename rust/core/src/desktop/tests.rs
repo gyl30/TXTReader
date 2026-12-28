@@ -74,7 +74,7 @@ fn dropping_non_txt_keeps_the_book_and_does_not_restrict_manual_open() {
         assert!(after.status.contains("txt"));
     }
     d.dispatch(Open(dir.path().join("文稿.log")));
-    assert_eq!(d.screen().body, "另一份正文");
+    assert_eq!(d.screen().body.as_ref(), "另一份正文");
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn dropped_txt_suffix_matches_qt_including_hidden_files() {
         let path = dir.path().join(name);
         std::fs::write(&path, name).unwrap();
         d.dispatch(DropFile(path));
-        assert_eq!(d.screen().body, name);
+        assert_eq!(d.screen().body.as_ref(), name);
     }
 }
 
@@ -219,7 +219,7 @@ fn paging_visits_every_byte_once_and_stops_at_end() {
     d.dispatch(Tick);
     assert!(d.screen().progress > 0.);
     d.dispatch(Jump(1.));
-    assert!(text.ends_with(&d.screen().body));
+    assert!(text.ends_with(d.screen().body.as_ref()));
     assert_eq!(d.screen().progress, 1.);
 }
 
@@ -1064,7 +1064,7 @@ fn scrolling_moves_within_a_row_without_invalidating_text_or_losing_the_tail() {
     let original = d.screen();
     d.dispatch(Auto);
     let growing = d.screen();
-    assert!(growing.body.starts_with(&original.body));
+    assert!(growing.body.starts_with(original.body.as_ref()));
     assert!(growing.body.len() > original.body.len());
     d.scroll = Some(Instant::now() - std::time::Duration::from_millis(100));
     d.dispatch(Tick);
@@ -1097,9 +1097,9 @@ fn page_turns_follow_the_rendered_wraps_and_ignore_old_frames() {
     first.report_visible(second);
     d.dispatch(Page(1));
     let page = d.screen();
-    assert_eq!(page.body, &text[second..]);
+    assert_eq!(page.body.as_ref(), &text[second..]);
     assert!(!page.indent);
-    assert_eq!(first.headings, [0]);
+    assert_eq!(first.headings.as_ref(), [0]);
     let third = page.body.find("002").unwrap();
     page.report_visible(third);
     first.report_visible(1);
@@ -1195,7 +1195,7 @@ fn measured_clipping_reveals_the_active_match_and_book_end() {
     d.screen().report_visible("甲乙\n丙丁\n".len());
     assert!(d.needs_reflow());
     d.dispatch(Tick);
-    assert_eq!(d.screen().body, "最后一行\n");
+    assert_eq!(d.screen().body.as_ref(), "最后一行\n");
     assert_eq!(d.screen().progress, 1.);
 }
 
@@ -1224,10 +1224,10 @@ fn blank_paragraphs_do_not_fill_pages_or_shift_bookmarks_and_matches() {
     let mut d = session(dir.path());
     d.dispatch(Open(path));
     let first = d.screen();
-    assert_eq!(first.body, "第1章 天\n风🌉\n第2章 海\n浪起\n");
+    assert_eq!(first.body.as_ref(), "第1章 天\n风🌉\n第2章 海\n浪起\n");
     let sea = first.body.find("第2章").unwrap();
     let wind = first.body.find('风').unwrap();
-    assert_eq!(first.headings, [0, sea]);
+    assert_eq!(first.headings.as_ref(), [0, sea]);
     d.dispatch(ToggleMark);
     assert_eq!(d.recent()[0].bookmarks, [text.find('第').unwrap()]);
     d.dispatch(ToggleMark);
@@ -1239,7 +1239,7 @@ fn blank_paragraphs_do_not_fill_pages_or_shift_bookmarks_and_matches() {
     assert_eq!(d.screen().bookmarks, [wind]);
     first.report_visible(wind);
     d.dispatch(Page(1));
-    assert_eq!(d.screen().body, &first.body[wind..]);
+    assert_eq!(d.screen().body.as_ref(), &first.body[wind..]);
     assert!(d.screen().marked);
     assert_eq!(d.recent()[0].position, text.find('风').unwrap());
     d.dispatch(Page(-1));
@@ -1250,7 +1250,7 @@ fn blank_paragraphs_do_not_fill_pages_or_shift_bookmarks_and_matches() {
     assert_eq!(&s.body[s.highlights[0].clone()], "浪起");
     d.dispatch(Tab(crate::Tab::Chapters));
     d.dispatch(Item(1));
-    assert_eq!(d.screen().body, "第2章 海\n浪起\n");
+    assert_eq!(d.screen().body.as_ref(), "第2章 海\n浪起\n");
     d.dispatch(End);
     assert_eq!(d.screen().progress, 1.);
     assert!(d.screen().body.ends_with("浪起\n"));
@@ -1267,7 +1267,7 @@ fn single_row_pages_step_over_empty_paragraphs_in_both_directions() {
         width: 360.,
         height: 32.,
     });
-    assert_eq!(d.screen().body, "甲\n");
+    assert_eq!(d.screen().body.as_ref(), "甲\n");
     d.screen().report_visible("甲".len());
     for (action, row) in [
         (Page(1), "乙"),
@@ -1626,7 +1626,7 @@ fn only_a_changed_valid_rule_resets_search_and_auto_scroll() {
     assert!(!page.scrolling && !page.has_matches);
     assert!(page.query.is_empty() && page.highlights.is_empty());
     assert_eq!(page.progress, before.progress);
-    assert!(before.body.starts_with(&page.body));
+    assert!(before.body.starts_with(page.body.as_ref()));
     assert_eq!(d.recent()[0].bookmarks.len(), 1);
 }
 
@@ -2049,4 +2049,27 @@ fn exiting_after_rapid_updates_keeps_the_latest_bookmarks_and_progress() {
     assert!(writer.is_some());
     assert_eq!(history.current().bookmarks, [0]);
     assert_eq!(history.current().position, position);
+}
+
+#[test]
+fn screen_refresh_shares_the_same_page_until_its_content_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    d.dispatch(Search("溪流".into()));
+    let first = d.screen();
+    assert!(!first.body.is_empty() && !first.headings.is_empty() && !first.highlights.is_empty());
+    d.dispatch(ToggleMark);
+    let marked = d.screen();
+    assert!(!first.marked && marked.marked);
+    assert!(Arc::ptr_eq(&first.body, &marked.body));
+    assert!(Arc::ptr_eq(&first.headings, &marked.headings));
+    assert!(Arc::ptr_eq(&first.highlights, &marked.highlights));
+    let json = serde_json::to_value(&first).unwrap();
+    assert_eq!(json["body"], first.body.as_ref());
+    assert_eq!(json["headings"][0], first.headings[0]);
+    assert_eq!(json["highlights"][0]["start"], first.highlights[0].start);
+    d.dispatch(Search(String::new()));
+    assert!(d.screen().highlights.is_empty());
+    assert!(!first.highlights.is_empty());
 }

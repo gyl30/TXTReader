@@ -83,7 +83,7 @@ impl Page {
             heading_ink: color(screen.heading_ink),
             heading_space: screen.heading_space(),
             paragraph_gap: screen.paragraph_gap(),
-            source: std::mem::take(&mut screen.body).into(),
+            source: std::mem::take(&mut screen.body),
             tracked,
             hits,
             active,

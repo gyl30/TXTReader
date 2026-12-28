@@ -282,7 +282,7 @@ fn rich_text(hwnd: HWND, s: &Screen, replace: bool) {
         fmt.Base.dwEffects = CFE_EFFECTS::default();
         // RichEdit uses UTF-16 offsets. Count each span only once.
         let (mut byte, mut units) = (0, 0);
-        for mark in &s.highlights {
+        for mark in s.highlights.iter() {
             let active = s.active_hit == Some(mark.start);
             fmt.crBackColor = rgb(if active { s.match_bg } else { s.match_tint });
             fmt.Base.crTextColor = rgb(if active { s.match_fg } else { s.ink });

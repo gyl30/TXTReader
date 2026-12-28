@@ -18,24 +18,26 @@ fn fuzz_tracking_preserves_graphemes_and_source_selections() {
     let mut screen = super::session(dir.path()).screen();
     screen.loaded = true;
     for (seed, mut rng) in crate::fuzz::cases() {
-        screen.body.clear();
-        screen.headings.clear();
+        let mut body = String::new();
+        let mut headings = Vec::new();
         screen.indent = rng.bool();
         screen.font_size = rng.u8(12..=96) as f32;
         screen.letter_spacing = rng.u8(0..=24) as f32 * 0.5;
         for line in 0..rng.usize(1..=5) {
             if line != 0 {
-                screen.body.push('\n');
+                body.push('\n');
                 if rng.bool() {
-                    screen.headings.push(screen.body.len());
+                    headings.push(body.len());
                 }
             }
-            screen.body.push('山');
+            body.push('山');
             for _ in 0..rng.usize(0..=40) {
-                screen.body.push_str(rng.choice(GLYPHS).unwrap());
+                body.push_str(rng.choice(GLYPHS).unwrap());
             }
         }
 
+        screen.body = body.into();
+        screen.headings = headings.into();
         let page = TrackedText::for_screen(&screen);
         let mut previous = 0;
         let mut boundaries = vec![0];

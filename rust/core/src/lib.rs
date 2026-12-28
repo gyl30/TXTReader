@@ -147,11 +147,11 @@ pub struct RecentFile {
 #[derive(Clone, Debug, Serialize)]
 pub struct Screen {
     pub title: String,
-    pub body: String,
+    pub body: Arc<str>,
     #[serde(skip)]
     pub visible: VisiblePage,
     pub indent: bool,
-    pub headings: Vec<usize>,
+    pub headings: Arc<[usize]>,
     pub status: String,
     pub chapter_label: String,
     pub progress_label: String,
@@ -197,7 +197,7 @@ pub struct Screen {
     pub has_matches: bool,
     pub progress: f32,
     pub loaded: bool,
-    pub highlights: Vec<Range<usize>>,
+    pub highlights: Arc<[Range<usize>]>,
 }
 
 #[cfg(all(feature = "tray", target_os = "linux"))]

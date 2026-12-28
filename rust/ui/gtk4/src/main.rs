@@ -591,7 +591,7 @@ impl Ui {
                 bytes = end;
                 buffer.iter_at_offset(chars)
             };
-            for span in &s.highlights {
+            for span in s.highlights.iter() {
                 let a = index(span.start);
                 let b = index(span.end);
                 let marker = if Some(span.start) == s.active_hit {

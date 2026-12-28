@@ -132,13 +132,13 @@ struct PageParagraph {
 struct Page {
     start: usize,
     stop: usize,
-    body: String,
+    body: Arc<str>,
     paragraphs: Vec<PageParagraph>,
     indent: bool,
-    headings: Vec<usize>,
+    headings: Arc<[usize]>,
     at_end: bool,
     active_hit: Option<usize>,
-    highlights: Vec<Range<usize>>,
+    highlights: Arc<[Range<usize>]>,
 }
 
 impl Page {
@@ -152,35 +152,41 @@ impl Page {
             at_end,
             ..Self::default()
         };
+        let mut body = String::new();
         for range in paragraph_ranges(text, start..stop) {
             page.paragraphs.push(PageParagraph {
-                display_start: page.body.len(),
+                display_start: body.len(),
                 source: range.clone(),
             });
-            page.body.push_str(&text[range.clone()]);
+            body.push_str(&text[range.clone()]);
             if text[range.end..stop].contains('\n') {
-                page.body.push('\n');
+                body.push('\n');
             }
         }
+        page.body = body.into();
+        let mut headings = Vec::new();
         for c in r.book.chapters[r.chapter()..]
             .iter()
             .take_while(|c| c.offset < stop)
         {
             let at = page.display(c.offset);
             if at < page.body.len() && c.is_heading_at(text, start.max(c.offset)) {
-                page.headings.push(at);
+                headings.push(at);
             }
         }
+        page.headings = headings.into();
         page.indent = paragraph.is_some();
+        let mut highlights = Vec::new();
         for (hit, active) in r.search.highlights(text, start..stop) {
             let local = page.display(hit.start)..page.display(hit.end);
             if !local.is_empty() {
                 if active {
                     page.active_hit = Some(local.start);
                 }
-                page.highlights.push(local);
+                highlights.push(local);
             }
         }
+        page.highlights = highlights.into();
         page
     }
 
@@ -1140,10 +1146,10 @@ impl Desktop {
         let items = self.list_items(end);
         let mut screen = Screen {
             title: crate::APPLICATION_TITLE.into(),
-            body: String::new(),
+            body: Arc::default(),
             visible: self.cache.visible.clone(),
             indent: false,
-            headings: Vec::new(),
+            headings: Arc::default(),
             status: "就绪".into(),
             chapter_label: "就绪".into(),
             progress_label: "进度: --%".into(),
@@ -1210,7 +1216,7 @@ impl Desktop {
             rule: book::editor_rule(&self.history.default_rule).to_owned(),
             progress: 0.,
             loaded: self.reading.is_some(),
-            highlights: vec![],
+            highlights: Arc::default(),
         };
         if let Some(r) = &self.reading {
             let record = self.history.current();

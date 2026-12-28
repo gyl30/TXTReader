@@ -43,10 +43,10 @@ fn open(mut doc: Signal<Desktop>) {
 // Keep the text and list subtrees mounted when only the animated paper changes.
 #[component]
 fn Page(
-    body: String,
-    highlights: Vec<Range<usize>>,
+    body: Arc<str>,
+    highlights: Arc<[Range<usize>]>,
     active: Option<usize>,
-    headings: Vec<usize>,
+    headings: Arc<[usize]>,
     indent: bool,
 ) -> Element {
     let mut offset = 0;

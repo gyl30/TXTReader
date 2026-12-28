@@ -195,8 +195,9 @@ fn update(
     // 前端按顺序应用快照。只传回浏览器还未渲染的正文和列表。
     if let Some([body, items]) = known {
         if body == screen.body_revision {
-            screen.body.clear();
-            screen.highlights.clear();
+            screen.body = Default::default();
+            screen.highlights = Default::default();
+            screen.headings = Default::default();
         }
         if items == screen.items_revision {
             screen.items = Default::default();

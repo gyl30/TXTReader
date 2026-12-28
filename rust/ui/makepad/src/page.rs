@@ -8,7 +8,7 @@ use makepad_widgets::{
     },
     *,
 };
-use std::{ops::Range, rc::Rc};
+use std::{ops::Range, rc::Rc, sync::Arc};
 use txtreader_core::{Screen, tracking::TrackedText};
 
 #[derive(Live, LiveHook, Widget)]
@@ -23,7 +23,7 @@ pub struct ReadingText {
     #[rust]
     area: Area,
     #[rust]
-    text: String,
+    text: Arc<str>,
     #[rust]
     tracked: TrackedText,
     #[rust]
@@ -41,7 +41,7 @@ pub struct ReadingText {
     #[rust]
     max_width: f32,
     #[rust]
-    hits: Vec<Range<usize>>,
+    hits: Arc<[Range<usize>]>,
     #[rust]
     active: Option<usize>,
     #[rust]
@@ -49,7 +49,7 @@ pub struct ReadingText {
     #[rust]
     heading_ink: u32,
     #[rust]
-    headings: Vec<usize>,
+    headings: Arc<[usize]>,
     #[rust]
     heading_space: f32,
     #[rust]
@@ -82,7 +82,7 @@ impl ReadingText {
         self.scroll_y = page.scroll_y;
         let style = &mut self.draw_text.text_style;
         if self.revision != page.body_revision
-            || self.text != page.body
+            || !Arc::ptr_eq(&self.text, &page.body)
             || style.font_size != size
             || self.letter_spacing != page.letter_spacing
         {
@@ -102,7 +102,7 @@ impl ReadingText {
             || self.heading_space != page.heading_space()
             || self.foreground != page.match_fg
             || self.active != page.active_hit
-            || self.hits != page.highlights
+            || !Arc::ptr_eq(&self.hits, &page.highlights)
         {
             self.layout = None;
             self.font_family.clone_from(&page.font_family);
@@ -245,7 +245,7 @@ impl Widget for ReadingText {
                 );
             }
         };
-        for range in &self.hits {
+        for range in self.hits.iter() {
             let bg = if Some(range.start) == self.active {
                 self.background
             } else {
