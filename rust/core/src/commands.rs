@@ -167,6 +167,9 @@ impl Screen {
     }
     pub fn enabled(&self, action: &Action) -> bool {
         match action {
+            Action::DeleteMarkAt(i) => {
+                self.sidebar && self.tab == Tab::Marks && *i < self.items.len()
+            }
             Action::DeleteMark => self.sidebar && self.tab == Tab::Marks && self.selected.is_some(),
             Action::ClearRecent => self.tab == Tab::Recent && self.clear_count > 0,
             Action::OpenRecent(index) => *index < self.recent_files.len(),

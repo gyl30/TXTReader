@@ -132,7 +132,7 @@ mod tests {
             encoding: "UTF-8",
             chapters: crate::book::chapters(text, "").unwrap(),
         });
-        assert_eq!(book.bookmark_label(offset), "[全文] · 长剑");
+        assert_eq!(book.bookmark_label(offset), "[全文]\n长剑");
         assert_eq!(excerpt(text, offset), "握紧了手中的长剑");
         assert_eq!(excerpt(text, "第一行\n".len()), "他握紧了手中的长剑");
     }

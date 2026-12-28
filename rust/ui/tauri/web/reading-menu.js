@@ -94,7 +94,25 @@ function installReadingMenu(send) {
         button.onclick = () => { close(); run(); };
         menu.append(button);
     }
+    function show(event) {
+        menu.hidden = false;
+        menu.style.left = Math.max(0, Math.min(event.clientX, innerWidth - menu.offsetWidth)) + "px";
+        menu.style.top = Math.max(0, Math.min(event.clientY, innerHeight - menu.offsetHeight)) + "px";
+    }
     document.addEventListener("contextmenu", event => {
+        const entry = event.target.closest('#list[data-marks=true] button');
+        if (entry) {
+            event.preventDefault();
+            close();
+            const list = entry.parentElement;
+            const row = Array.prototype.indexOf.call(list.children, entry);
+            const revision = Number(list.dataset.revision);
+            menu.setAttribute("aria-label", "书签操作");
+            item("删除书签", true, () => send(["delete", row, 0, revision]));
+            show(event);
+            return;
+        }
+        menu.setAttribute("aria-label", "正文操作");
         if (!event.target.closest("article")) return;
         event.preventDefault();
         close();
@@ -115,9 +133,7 @@ function installReadingMenu(send) {
             selection.addRange(selected);
             document.execCommand("copy");
         });
-        menu.hidden = false;
-        menu.style.left = Math.max(0, Math.min(event.clientX, innerWidth - menu.offsetWidth)) + "px";
-        menu.style.top = Math.max(0, Math.min(event.clientY, innerHeight - menu.offsetHeight)) + "px";
+        show(event);
     });
     document.addEventListener("mousedown", event => {
         if (!menu.hidden && !menu.contains(event.target)) close();

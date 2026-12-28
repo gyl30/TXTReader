@@ -1,7 +1,7 @@
 mod fuzz;
 mod tracking;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::Action::*;
@@ -1311,12 +1311,22 @@ fn bookmark_labels_identify_the_chapter_even_with_repeated_text() {
         assert!(list.items[i].contains(title));
         assert!(list.items[i].contains("山色空濛。"));
     }
-    d.dispatch(Item(1));
+    assert_eq!(list.items[1], "第1章 山海\n山色空濛。");
+    assert_eq!(list.item_hints[0], "第1章 山海\n本章开头\n进度: 0.00%");
+    let position = d.history.current().position;
+    d.dispatch(DeleteMarkAt(usize::MAX));
+    assert_eq!(d.screen().items.len(), 3);
+    let current = d.screen().items_revision;
+    d.delete_bookmark(0, current);
+    d.delete_bookmark(0, current);
+    assert_eq!(d.history.current().position, position);
+    assert_eq!(d.screen().items[0], list.items[1]);
+    d.dispatch(Item(0));
     d.feedback.as_mut().unwrap().until = Instant::now();
     d.dispatch(Tick);
     assert_eq!(d.screen().chapter_label, "第1章 山海");
     d.dispatch(DeleteMark);
-    assert_eq!(d.screen().items[1], list.items[2]);
+    assert_eq!(d.screen().items[0], list.items[2]);
 }
 
 #[test]
@@ -1333,7 +1343,7 @@ fn bookmarks_keep_the_opening_text_under_synthetic_titles() {
         d.dispatch(ToggleMark);
         d.dispatch(Tab(crate::Tab::Marks));
         let marks = d.screen();
-        assert_eq!(marks.items[0], format!("{title} · 风从河面吹来。"));
+        assert_eq!(marks.items[0], format!("{title}\n风从河面吹来。"));
     }
 }
 
@@ -1919,4 +1929,65 @@ fn sidebar_resize_survives_restart_without_changing_page_or_visibility() {
     drop(d);
     let d = session(dir.path());
     assert_eq!(d.preferences().sidebar_width, 314.);
+}
+
+#[test]
+fn only_recent_open_restores_the_books_rule() {
+    for from_recent in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let a = novel(dir.path());
+        let b = dir.path().join("other.txt");
+        std::fs::write(&b, "溪流 1\n正文\n溪流 2").unwrap();
+        let mut d = session(dir.path());
+        d.dispatch(Open(a.clone()));
+        d.dispatch(Open(b.clone()));
+        d.dispatch(Rule("溪流 [0-9]".into()));
+        if from_recent {
+            d.dispatch(OpenRecent(1));
+            assert_eq!(d.screen().rule, book::DEFAULT_CHAPTER_RULE);
+            d.dispatch(Tab(crate::Tab::Recent));
+            d.dispatch(Item(1));
+            assert_eq!(d.screen().rule, "溪流 [0-9]");
+        }
+        d.dispatch(DropFile(a));
+        assert_eq!(d.screen().rule, "溪流 [0-9]");
+        d.dispatch(Rule("^第".into()));
+        d.dispatch(Open(b));
+        assert_eq!(d.screen().rule, "^第");
+    }
+}
+
+#[test]
+fn wide_sidebar_leaves_space_for_reading_and_survives_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(SidebarWidth(790.));
+    d.flush();
+    drop(d);
+    let width = session(dir.path()).preferences().sidebar_width;
+    assert_eq!(width, 790.);
+    assert_eq!(history::sidebar_width(width, 1024.), 790.);
+    assert_eq!(history::sidebar_width(width, 800.), 640.);
+}
+
+#[test]
+fn deleting_other_bookmarks_stays_in_the_current_group_until_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let file = dir.path().join("分页.txt");
+    let text = (0..LIST_SIZE + 2)
+        .map(|i| format!("第{i}行。\n"))
+        .collect::<String>();
+    std::fs::write(&file, &text).unwrap();
+    d.dispatch(Open(file));
+    d.history.current_mut().bookmarks = text.match_indices('第').map(|(at, _)| at).collect();
+    d.dispatch(Tab(crate::Tab::Marks));
+    d.dispatch(ListPage(1));
+    let page = d.screen();
+    assert_eq!(page.items.len(), 2);
+    d.dispatch(DeleteMarkAt(0));
+    assert_eq!(d.screen().items.as_slice(), &page.items[1..]);
+    d.dispatch(DeleteMarkAt(0));
+    assert_eq!(d.screen().items.len(), LIST_SIZE);
+    assert!(!d.screen().can_next_group);
 }

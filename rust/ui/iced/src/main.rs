@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod chrome;
 mod page;
 mod skin;
 mod toolbar;
@@ -18,6 +19,7 @@ fn main() -> iced::Result {
         .title(|r: &Reader| format!("{} · Iced · {}", r.screen.title, r.screen.theme.name()))
         .window(window::Settings {
             size: Size::new(1024., 768.),
+            decorations: false,
             min_size: Some(Size::new(720., 430.)),
             exit_on_close_request: !cfg!(all(feature = "tray", target_os = "linux")),
             ..Default::default()
@@ -66,6 +68,8 @@ struct Reader {
     anchor: Option<usize>,
     mark_focus: Option<(u64, usize)>,
     pointer: Point,
+    sidebar_pointer: Point,
+    mark_menu: Option<usize>,
     context: Option<(Point, Option<std::ops::Range<usize>>)>,
     input: String,
     rule_mode: bool,
@@ -86,6 +90,9 @@ enum Message {
     #[cfg(all(feature = "tray", target_os = "linux"))]
     Tray(txtreader_core::tray::Event),
     Send(Action),
+    Caption(txtreader_core::theme::CaptionButton),
+    MoveWindow,
+    ResizeWindow(window::Direction),
     Pick,
     Text(String),
     Press,
@@ -94,6 +101,8 @@ enum Message {
     ClearFocus,
     Pointer(Point),
     Context,
+    MarkMenu(usize),
+    SidebarPointer(Point),
     Enter,
     Focus(bool),
     FontMenu,
@@ -132,6 +141,8 @@ impl Reader {
                 mark_focus: None,
                 pointer: Point::ORIGIN,
                 context: None,
+                mark_menu: None,
+                sidebar_pointer: Point::ORIGIN,
                 screen,
                 desktop,
                 input: String::new(),
@@ -214,6 +225,12 @@ impl Reader {
     }
 
     fn update(&mut self, msg: Message) -> Task<Message> {
+        if !matches!(
+            msg,
+            Message::Send(Action::Tick) | Message::SidebarPointer(_) | Message::Key(..)
+        ) {
+            self.mark_menu = None;
+        }
         let focus_marks = matches!(&msg, Message::Key(key,false,_) if key == "'")
             || matches!(msg, Message::Send(Action::Tab(Tab::Marks)));
         let old = self.screen.fullscreen;
@@ -254,6 +271,34 @@ impl Reader {
                 }
                 return Task::none();
             }
+            Message::Caption(button) => {
+                use txtreader_core::theme::CaptionButton::*;
+                return match button {
+                    Minimize => window::oldest().and_then(|id| window::minimize(id, true)),
+                    Maximize => window::oldest().and_then(window::toggle_maximize),
+                    Close => {
+                        #[cfg(all(feature = "tray", target_os = "linux"))]
+                        return self.update(Message::Tray(txtreader_core::tray::Event::Toggle));
+                        #[cfg(not(all(feature = "tray", target_os = "linux")))]
+                        iced::exit()
+                    }
+                };
+            }
+            Message::MoveWindow => return window::oldest().and_then(window::drag),
+            Message::ResizeWindow(edge) => {
+                return window::oldest().and_then(move |id| window::drag_resize(id, edge));
+            }
+            Message::SidebarPointer(point) => {
+                if self.mark_menu.is_none() {
+                    self.sidebar_pointer = point;
+                }
+                return Task::none();
+            }
+            Message::MarkMenu(i) => {
+                self.context = None;
+                self.mark_menu = Some(i);
+                return Task::none();
+            }
             Message::Context => {
                 self.mark_focus = None;
                 self.context = Some((self.pointer, self.page.line(self.page_point().y)));
@@ -266,7 +311,10 @@ impl Reader {
             Message::DragTo(point) => {
                 if self.dragging {
                     self.desktop.dispatch(Action::SidebarWidth(
-                        (point.x - 4.).min(self.window_width / 2.),
+                        txtreader_core::history::sidebar_width(
+                            point.x - 4.,
+                            self.window_width - 8.,
+                        ),
                     ));
                 }
             }
@@ -283,6 +331,7 @@ impl Reader {
                 focus = operation::focus("reader");
             }
             Message::ClearFocus => {
+                self.mark_menu = None;
                 self.dragging = false;
                 if self.recent {
                     return self.update(Message::DismissRecent);
@@ -407,6 +456,7 @@ impl Reader {
                 return Task::none();
             }
             Message::Key(k, ctrl, shift) => match (ctrl, k.as_str()) {
+                (_, "escape") if self.mark_menu.take().is_some() => return Task::none(),
                 (_, "escape") if self.context.take().is_some() => return Task::none(),
                 (false, "delete")
                     if !shift
@@ -444,6 +494,9 @@ impl Reader {
             },
         }
         let next = self.desktop.screen();
+        if next.items_revision != self.screen.items_revision || !next.sidebar || self.recent {
+            self.mark_menu = None;
+        }
         if next.clear_count == 0 && self.screen.clear_pending {
             self.recent = false;
         }
@@ -511,6 +564,9 @@ impl Reader {
         let skin = Skin::from(s);
         let chrome = !s.fullscreen;
         let mut layout = column![];
+        if chrome {
+            layout = layout.push(self.caption());
+        }
         let control = |label: &'static str, a| {
             let enabled = s.enabled(&a);
             button(text(label).size(13).wrapping(text::Wrapping::None))
@@ -528,11 +584,23 @@ impl Reader {
                 list = list.push(text(s.empty_hint).size(14));
             }
             for (i, label) in s.items.iter().enumerate() {
+                let item = button(text(label).size(15))
+                    .width(Fill)
+                    .on_press(Message::Send(Action::Item(i)))
+                    .style(skin.item(s.selected == Some(i)));
+                let mut area = mouse_area(item);
+                if s.tab == Tab::Marks {
+                    area = area.on_right_press(Message::MarkMenu(i));
+                }
+                use iced::widget::tooltip;
                 list = list.push(
-                    button(text(label).size(15))
-                        .width(Fill)
-                        .on_press(Message::Send(Action::Item(i)))
-                        .style(skin.item(s.selected == Some(i))),
+                    tooltip(
+                        area,
+                        text(&s.item_hints[i]).size(13),
+                        tooltip::Position::FollowCursor,
+                    )
+                    .delay(Duration::from_millis(400))
+                    .style(move |_| skin.sidebar()),
                 );
             }
             let mut tabs = row![].spacing(5);
@@ -546,7 +614,10 @@ impl Reader {
             let mut side = column![]
                 .extend(s.show_tabs().then(|| tabs.into()))
                 .push(scrollable(list).height(Fill))
-                .width(s.sidebar_width.min(self.window_width / 2.))
+                .width(txtreader_core::history::sidebar_width(
+                    s.sidebar_width,
+                    self.window_width - 8.,
+                ))
                 .spacing(6);
             if s.paged() {
                 side = side.push(
@@ -557,9 +628,7 @@ impl Reader {
                     .spacing(5),
                 );
             }
-            if s.tab == Tab::Marks {
-                side = side.push(control("删除书签", Action::DeleteMark));
-            }
+
             if s.enabled(&Action::ClearRecent) {
                 side = side.push(
                     button(text(s.clear_label()))
@@ -567,13 +636,31 @@ impl Reader {
                         .on_press(Message::Send(Action::ClearRecent)),
                 );
             }
-            center = center
-                .push(container(side).style(move |_| skin.sidebar()))
-                .push(
-                    mouse_area(iced::widget::Space::new().width(6).height(Fill))
-                        .interaction(mouse::Interaction::ResizingHorizontally)
-                        .on_press(Message::Drag(true)),
+            let mut panel = stack![
+                mouse_area(container(side).style(move |_| skin.sidebar()))
+                    .on_move(Message::SidebarPointer)
+            ];
+            if let Some(i) = self.mark_menu {
+                let mut padding = iced::Padding::ZERO;
+                padding.left = self.sidebar_pointer.x.min((s.sidebar_width - 115.).max(0.));
+                padding.top = self
+                    .sidebar_pointer
+                    .y
+                    .min((self.area.unwrap_or_default().1 - 48.).max(0.));
+                panel = panel.push(
+                    container(iced::widget::opaque(
+                        container(control("删除书签", Action::DeleteMarkAt(i)))
+                            .padding(4)
+                            .style(move |_| skin.sidebar()),
+                    ))
+                    .padding(padding),
                 );
+            }
+            center = center.push(panel).push(
+                mouse_area(iced::widget::Space::new().width(6).height(Fill))
+                    .interaction(mouse::Interaction::ResizingHorizontally)
+                    .on_press(Message::Drag(true)),
+            );
         }
         let body = Element::new(page::Surface(&self.page, s));
         let viewport = container(
@@ -680,7 +767,7 @@ impl Reader {
             .into();
         }
         if !self.recent {
-            return stack![main].into();
+            return chrome::frame(main, s.fullscreen);
         }
         stack![
             main,
@@ -731,7 +818,11 @@ impl Reader {
         container(opaque(panel))
             .padding(
                 iced::Padding::ZERO
-                    .top(41)
+                    .top(if s.fullscreen {
+                        41.
+                    } else {
+                        41. + s.theme.caption(self.window_width).height
+                    })
                     .left(if self.compact { 33 } else { 45 }),
             )
             .into()

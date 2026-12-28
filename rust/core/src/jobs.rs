@@ -1,6 +1,6 @@
 use crate::{
     book::{Book, BookError, Chapter},
-    history::History,
+    history::{History, Record},
     search::Search,
 };
 use encoding_rs::Encoding;
@@ -107,7 +107,7 @@ impl Document {
         } else {
             excerpt
         };
-        format!("{} · {snippet}", chapter.label())
+        format!("{}\n{snippet}", chapter.label())
     }
 
     pub fn offset_at(&self, fraction: f32) -> usize {
@@ -192,7 +192,14 @@ impl OpenRequest {
     pub fn new(history: &History, path: PathBuf) -> Self {
         let path = std::path::absolute(&path).unwrap_or(path);
         let record = history.lookup(&path);
-        let rule = record.map_or(&history.default_rule, |r| &r.rule).clone();
+        Self::with_rule(path, history.default_rule.clone(), record)
+    }
+
+    pub fn recent(record: &Record) -> Self {
+        Self::with_rule(record.path().to_owned(), record.rule.clone(), Some(record))
+    }
+
+    fn with_rule(path: PathBuf, rule: String, record: Option<&Record>) -> Self {
         let encoding = record
             .and_then(|r| r.encoding.as_ref())
             .and_then(|s| Encoding::for_label(s.as_bytes()));

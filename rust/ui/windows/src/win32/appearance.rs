@@ -1,4 +1,4 @@
-use super::{get_text, rgb, tool_for};
+use super::{CaptionButton, caption_id, get_text, rgb, tool_for};
 use txtreader_core::{
     Screen,
     theme::{Palette, Theme},
@@ -33,7 +33,7 @@ pub fn apply(hwnd: HWND, s: &Screen) {
         SetWindowLongW(hwnd, PAPER, s.paper as i32);
         SetWindowLongW(hwnd, INK, s.ink as i32);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, theme as isize);
-        // Keep native window controls. Older systems ignore unsupported DWM attributes.
+        // Older systems ignore unsupported DWM attributes.
         for (attribute, value) in [
             (
                 DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -54,7 +54,7 @@ pub fn apply(hwnd: HWND, s: &Screen) {
 }
 
 pub fn panel(hwnd: HWND, msg: u32, dc: HDC) -> LRESULT {
-    let (_, p) = current(hwnd);
+    let (theme, p) = current(hwnd);
     let background = match msg {
         WM_CTLCOLOREDIT => p.base,
         WM_CTLCOLORLISTBOX => p.sidebar,
@@ -67,6 +67,9 @@ pub fn panel(hwnd: HWND, msg: u32, dc: HDC) -> LRESULT {
             let mut rect = RECT::default();
             if GetClientRect(hwnd, &mut rect).is_ok() {
                 FillRect(dc, &rect, brush);
+                if has_caption(hwnd) {
+                    draw_caption(hwnd, dc, theme, &p, rect);
+                }
                 SetDCBrushColor(dc, rgb(p.frame));
                 for _ in 0..p.frame_width {
                     FrameRect(dc, &rect, brush);
@@ -113,6 +116,15 @@ pub fn button(hwnd: HWND, item: &DRAWITEMSTRUCT) {
     let (theme, p) = current(hwnd);
     let mut rect = item.rcItem;
     let dc = item.hDC;
+    if let Some((kind, _)) = theme
+        .caption(0.)
+        .buttons
+        .into_iter()
+        .find(|(kind, _)| caption_id(*kind) == item.CtlID as usize)
+    {
+        draw_control(dc, rect, theme, &p, kind);
+        return;
+    }
     let tool = tool_for(item.CtlID as usize);
     if tool.is_some_and(Tool::separator_before) {
         let mut gap = rect;
@@ -275,5 +287,160 @@ impl Drop for Icon {
         unsafe {
             let _ = DestroyIcon(self.0);
         }
+    }
+}
+
+pub(super) fn row(hwnd: HWND, item: &DRAWITEMSTRUCT) {
+    if item.itemID == u32::MAX {
+        return;
+    }
+    let (_, p) = current(hwnd);
+    let selected = item.itemState.0 & ODS_SELECTED.0 != 0;
+    let index = Some(WPARAM(item.itemID as usize));
+    let dc = item.hDC;
+    let mut rect = item.rcItem;
+    unsafe {
+        let len = SendMessageW(item.hwndItem, LB_GETTEXTLEN, index, None).0;
+        if len < 0 {
+            return;
+        }
+        let mut text = vec![0u16; len as usize + 1];
+        SendMessageW(
+            item.hwndItem,
+            LB_GETTEXT,
+            index,
+            Some(LPARAM(text.as_mut_ptr() as isize)),
+        );
+        let save = SaveDC(dc);
+        SetDCBrushColor(dc, rgb(if selected { p.accent } else { p.sidebar }));
+        FillRect(dc, &rect, HBRUSH(GetStockObject(DC_BRUSH).0));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, rgb(if selected { p.accent_text } else { p.text }));
+        rect.left += 6;
+        rect.top += 4;
+        for line in text[..len as usize].split_mut(|&v| v == 10) {
+            DrawTextW(
+                dc,
+                line,
+                &mut rect,
+                DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+            rect.top += 19;
+        }
+        let _ = RestoreDC(dc, save);
+    }
+}
+
+fn has_caption(hwnd: HWND) -> bool {
+    (unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & WS_THICKFRAME.0) != 0
+}
+
+pub(super) fn in_caption(hwnd: HWND, coord: LPARAM) -> bool {
+    if !has_caption(hwnd) {
+        return false;
+    }
+    let mut p = POINT {
+        x: coord.0 as i16 as i32,
+        y: (coord.0 >> 16) as i16 as i32,
+    };
+    let mut rect = RECT::default();
+    unsafe {
+        if !ScreenToClient(hwnd, &mut p).as_bool() || GetClientRect(hwnd, &mut rect).is_err() {
+            return false;
+        }
+    }
+    let caption = current(hwnd).0.caption(rect.right as f32);
+    p.y < caption.height as i32
+        && !caption
+            .buttons
+            .iter()
+            .any(|(_, x)| (*x as i32..(*x + caption.button_width) as i32).contains(&p.x))
+}
+
+fn draw_caption(hwnd: HWND, dc: HDC, theme: Theme, p: &Palette, mut rect: RECT) {
+    rect.bottom = theme.caption(rect.right as f32).height as i32;
+    let stops = theme.title_stops(unsafe { super::GetActiveWindow() } == hwnd);
+    if stops.is_empty() {
+        gradient(dc, rect, p.title, p.title)
+    }
+    for pair in stops.windows(2) {
+        gradient(
+            dc,
+            RECT {
+                top: (pair[0].0 * rect.bottom as f32).round() as i32,
+                bottom: (pair[1].0 * rect.bottom as f32).round() as i32,
+                ..rect
+            },
+            pair[0].1,
+            pair[1].1,
+        );
+    }
+    let mut text = get_text(hwnd).encode_utf16().collect::<Vec<_>>();
+    let alignment = if theme == Theme::MacOs {
+        rect.left = 82;
+        rect.right -= 82;
+        DT_CENTER
+    } else {
+        rect.left = 10;
+        rect.right -= 148;
+        DT_LEFT
+    };
+    unsafe {
+        let save = SaveDC(dc);
+        SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, rgb(p.title_text));
+        DrawTextW(
+            dc,
+            &mut text,
+            &mut rect,
+            DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX | alignment,
+        );
+        let _ = RestoreDC(dc, save);
+    }
+}
+
+fn draw_control(dc: HDC, rect: RECT, theme: Theme, p: &Palette, button: CaptionButton) {
+    let (x, y) = (rect.right / 2, rect.bottom / 2);
+    unsafe {
+        let saved = SaveDC(dc);
+        if theme == Theme::MacOs {
+            gradient(dc, rect, 0xdddddd, 0xcdcdcd);
+            SelectObject(dc, GetStockObject(DC_BRUSH));
+            SelectObject(dc, GetStockObject(DC_PEN));
+            SetDCBrushColor(dc, rgb(button.light()));
+            SetDCPenColor(dc, rgb(0x888888));
+            let _ = Ellipse(dc, x - 8, y - 8, x + 8, y + 8);
+        } else {
+            if theme == Theme::Xp {
+                let (top, bottom) = if button == CaptionButton::Close {
+                    (0xf88b6b, 0xc8300e)
+                } else {
+                    (0x7daaf8, 0x1c4fc9)
+                };
+                gradient(dc, rect, top, bottom);
+                FrameRect(dc, &rect, HBRUSH(GetStockObject(WHITE_BRUSH).0));
+            } else {
+                gradient(dc, rect, p.title, p.title);
+            }
+            SelectObject(dc, GetStockObject(DC_PEN));
+            SetDCPenColor(dc, rgb(p.title_text));
+            let line = |a, b, c, d| {
+                let _ = MoveToEx(dc, x + a, y + b, None);
+                let _ = LineTo(dc, x + c, y + d);
+            };
+            match button {
+                CaptionButton::Close => {
+                    line(-5, -5, 6, 6);
+                    line(-5, 5, 6, -6)
+                }
+                CaptionButton::Minimize => line(-5, 4, 6, 4),
+                CaptionButton::Maximize => {
+                    SelectObject(dc, GetStockObject(NULL_BRUSH));
+                    let _ = Rectangle(dc, x - 5, y - 5, x + 6, y + 6);
+                }
+            }
+        }
+        let _ = RestoreDC(dc, saved);
     }
 }

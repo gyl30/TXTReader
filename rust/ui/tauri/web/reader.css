@@ -68,7 +68,7 @@ header, nav, #searchbar, footer { flex-shrink: 0; }
 main { display: flex; flex: 1; min-height: 0; }
 aside {
     display: flex; flex-direction: column; overflow: auto;
-    background: var(--sidebar); width: var(--sidebar-width); box-sizing: border-box; min-width: 160px; max-width: min(600px, 50%);
+    background: var(--sidebar); width: var(--sidebar-width); box-sizing: border-box; min-width: 160px; max-width: calc(100% - 166px);
     border-right: 1px solid var(--border);
 }
 aside[hidden] + #splitter { display: none; }
@@ -78,6 +78,7 @@ section:first-child button { flex: 1; }
 section:last-child { justify-content: center; border-top: 1px solid var(--border); }
 #empty-hint { padding: 12px 8px; text-align: center; white-space: pre-line; }
 #list { overflow: auto; flex: 1; }
+#list[data-marks=true] button { white-space: pre-line; overflow-wrap: anywhere; }
 #reader:is([data-theme=light],[data-theme=dark]) {
     section:first-child { gap: 0; padding: 0; }
     section:first-child button { border-radius: 0; border-bottom: 2px solid transparent; }

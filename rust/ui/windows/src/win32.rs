@@ -5,6 +5,7 @@ mod tray;
 use std::{ffi::OsString, mem::size_of, os::windows::ffi::OsStringExt, path::PathBuf};
 use txtreader_core::{
     Action, Desktop, Screen, Tab, commands,
+    theme::CaptionButton,
     toolbar::{self, Tool},
 };
 use windows::{
@@ -15,9 +16,9 @@ use windows::{
         UI::{
             Controls::{
                 DRAWITEMSTRUCT, Dialogs::*, EM_SETCUEBANNER, EM_SETSEL, ICC_BAR_CLASSES,
-                INITCOMMONCONTROLSEX, InitCommonControlsEx, ODT_BUTTON, RichEdit::*,
-                TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_UPDATETIPTEXTW,
-                TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
+                INITCOMMONCONTROLSEX, InitCommonControlsEx, ODT_BUTTON, ODT_LISTBOX, RichEdit::*,
+                TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH,
+                TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
             },
             Input::KeyboardAndMouse::*,
             Shell::{DragFinish, DragQueryFileW, HDROP},
@@ -26,6 +27,15 @@ use windows::{
     },
     core::{Error, HSTRING, PCWSTR, PWSTR, Result, w},
 };
+
+const FRAME: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPEDWINDOW.0 & !WS_CAPTION.0);
+fn caption_id(button: CaptionButton) -> usize {
+    match button {
+        CaptionButton::Close => SC_CLOSE as usize,
+        CaptionButton::Minimize => SC_MINIMIZE as usize,
+        CaptionButton::Maximize => SC_MAXIMIZE as usize,
+    }
+}
 
 const APPLY: usize = 4;
 const LIST: usize = 5;
@@ -43,6 +53,13 @@ use Action::*;
 unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_NCHITTEST => {
+                let hit = DefWindowProcW(hwnd, msg, w, l);
+                if hit.0 == HTCLIENT as isize && appearance::in_caption(hwnd, l) {
+                    return LRESULT(HTCAPTION as isize);
+                }
+                return hit;
+            }
             WM_DESTROY => {
                 tray::remove(hwnd);
                 PostQuitMessage(0);
@@ -59,6 +76,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             }
             WM_DRAWITEM if l.0 != 0 => {
                 let item = &*(l.0 as *const DRAWITEMSTRUCT);
+                if item.CtlType == ODT_LISTBOX && item.CtlID == LIST as u32 {
+                    appearance::row(hwnd, item);
+                    return LRESULT(1);
+                }
                 if item.CtlType == ODT_BUTTON {
                     appearance::button(hwnd, item);
                     return LRESULT(1);
@@ -303,26 +324,36 @@ struct Button {
 
 impl Button {
     fn hint(&self, hwnd: HWND, tips: HWND, active: bool, first: bool) {
-        let info = TTTOOLINFOW {
-            cbSize: size_of::<TTTOOLINFOW>() as u32,
-            uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+        set_hint(
             hwnd,
-            uId: self.handle.0 as usize,
-            lpszText: PWSTR(self.hints[usize::from(active)].as_ptr().cast_mut()),
-            ..Default::default()
-        };
-        unsafe {
-            SendMessageW(
-                tips,
-                if first {
-                    TTM_ADDTOOLW
-                } else {
-                    TTM_UPDATETIPTEXTW
-                },
-                None,
-                Some(LPARAM(&raw const info as isize)),
-            );
-        }
+            tips,
+            self.handle,
+            &self.hints[usize::from(active)],
+            first,
+        );
+    }
+}
+
+fn set_hint(hwnd: HWND, tips: HWND, handle: HWND, text: &HSTRING, first: bool) {
+    let info = TTTOOLINFOW {
+        cbSize: size_of::<TTTOOLINFOW>() as u32,
+        uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+        hwnd,
+        uId: handle.0 as usize,
+        lpszText: PWSTR(text.as_ptr().cast_mut()),
+        ..Default::default()
+    };
+    unsafe {
+        SendMessageW(
+            tips,
+            if first {
+                TTM_ADDTOOLW
+            } else {
+                TTM_UPDATETIPTEXTW
+            },
+            None,
+            Some(LPARAM(&raw const info as isize)),
+        );
     }
 }
 
@@ -333,6 +364,8 @@ struct Window {
     body: HWND,
     tips: HWND,
     list: HWND,
+    hint: HSTRING,
+    hovered: Option<usize>,
     empty_hint: HWND,
 
     status: HWND,
@@ -351,6 +384,7 @@ impl Window {
             LoadLibraryExW(w!("Msftedit.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
             let instance = HINSTANCE(GetModuleHandleW(None)?.0);
             let class = WNDCLASSW {
+                style: CS_DBLCLKS,
                 hInstance: instance,
                 cbWndExtra: appearance::COLOR_BYTES,
                 lpszClassName: w!("TXTReaderRustWin32"),
@@ -367,7 +401,7 @@ impl Window {
                 WS_EX_ACCEPTFILES,
                 class.lpszClassName,
                 w!("TXTReader"),
-                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                FRAME | WS_CLIPCHILDREN,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 toolbar::DEFAULT_WIDTH as i32,
@@ -421,6 +455,13 @@ impl Window {
                 None,
                 Some(LPARAM(w!("搜索...").as_ptr() as isize)),
             );
+            for (kind, label) in [
+                (CaptionButton::Minimize, "最小化"),
+                (CaptionButton::Maximize, "最大化或还原"),
+                (CaptionButton::Close, "关闭"),
+            ] {
+                button(caption_id(kind), label, 0)?;
+            }
             for (index, tool) in Tool::ALL.into_iter().enumerate() {
                 button(
                     FIRST_TOOL + index,
@@ -462,8 +503,15 @@ impl Window {
                 w!("LISTBOX"),
                 "",
                 LIST,
-                LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL.0 as i32,
+                LBS_OWNERDRAWFIXED
+                    | LBS_HASSTRINGS
+                    | LBS_NOTIFY
+                    | LBS_NOINTEGRALHEIGHT
+                    | WS_VSCROLL.0 as i32,
             )?;
+            SendMessageW(tips, TTM_SETMAXTIPWIDTH, None, Some(LPARAM(460)));
+            let hint = HSTRING::new();
+            set_hint(hwnd, tips, list, &hint, true);
             let status = child(hwnd, w!("STATIC"), "", STATUS, 0)?;
             let _ = ShowWindow(hwnd, SW_SHOW);
             SetTimer(Some(hwnd), 1, 100, None);
@@ -474,6 +522,8 @@ impl Window {
                 body,
                 tips,
                 list,
+                hint,
+                hovered: None,
                 empty_hint,
                 status,
                 icon: None,
@@ -503,7 +553,7 @@ impl Window {
                 self.restore = Some(old);
                 (info.rcMonitor, WS_POPUP)
             } else {
-                (self.restore.take().unwrap(), WS_OVERLAPPEDWINDOW)
+                (self.restore.take().unwrap(), FRAME)
             };
             SetWindowLongPtrW(
                 self.hwnd,
@@ -531,9 +581,15 @@ impl Window {
         let full = s.fullscreen;
         let sidebar = s.sidebar;
         let bar = if full { 0 } else { toolbar::HEIGHT as i32 };
-        let extra = if full && self.editor.is_some() { 40 } else { 0 };
+        let caption = s.theme.caption(rect.right as f32);
+        let title = if full { 0 } else { caption.height as i32 };
+        let extra = if full && self.editor.is_some() {
+            40
+        } else {
+            title
+        };
         let left = if sidebar {
-            (s.sidebar_width as i32).min(rect.right / 2)
+            txtreader_core::history::sidebar_width(s.sidebar_width, (rect.right - 4) as f32) as i32
         } else {
             0
         };
@@ -586,6 +642,21 @@ impl Window {
         let mut top = 6;
         let mut tab = 6;
         for b in &self.buttons {
+            if let Some((_, x)) = caption
+                .buttons
+                .iter()
+                .find(|(kind, _)| caption_id(*kind) == b.id)
+            {
+                place(
+                    b.handle,
+                    *x as i32,
+                    (title - caption.button_height as i32) / 2,
+                    caption.button_width as i32,
+                    caption.button_height as i32,
+                    !full,
+                );
+                continue;
+            }
             let action = self.action(b.id);
             let (x, y, width, visible) = if let Some(tool) = tool_for(b.id) {
                 if tool == Tool::Previous {
@@ -597,7 +668,7 @@ impl Window {
                     place(
                         self.query,
                         x,
-                        10,
+                        title + 10,
                         input_end - x,
                         22,
                         !full || self.editor.is_some(),
@@ -611,7 +682,12 @@ impl Window {
                 } + if tool.separator_before() { 8 } else { 0 };
                 let x = top;
                 top += width;
-                (x, 5, width, (!full || self.editor.is_some()) && !rule)
+                (
+                    x,
+                    title + 5,
+                    width,
+                    (!full || self.editor.is_some()) && !rule,
+                )
             } else {
                 match action {
                     Some(Action::Tab(Tab::Chapters | Tab::Marks | Tab::Matches)) => {
@@ -674,7 +750,8 @@ impl Window {
         if resize
             || changed_book
             || self.previous.as_ref().is_none_or(|p| {
-                p.width != s.width
+                p.theme != s.theme
+                    || p.width != s.width
                     || p.fullscreen != s.fullscreen
                     || p.sidebar != s.sidebar
                     || p.sidebar_width != s.sidebar_width
@@ -755,6 +832,9 @@ impl Window {
         }
         if previous.is_none_or(|p| p.title != s.title) {
             set_text(self.hwnd, &s.title);
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, true);
+            }
         }
         if previous.is_none_or(|p| {
             p.chapter_label != s.chapter_label
@@ -773,8 +853,17 @@ impl Window {
         let list_changed = previous.is_none_or(|p| p.items_revision != s.items_revision);
         if list_changed {
             set_text(self.empty_hint, s.empty_hint);
+            self.hovered = None;
+            set_hint(self.hwnd, self.tips, self.list, &HSTRING::new(), false);
+            self.hint = HSTRING::new();
             unsafe {
                 SendMessageW(self.list, LB_RESETCONTENT, None, None);
+                SendMessageW(
+                    self.list,
+                    LB_SETITEMHEIGHT,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(if s.tab == Tab::Marks { 46 } else { 26 })),
+                );
                 for title in s.items.iter() {
                     let label = HSTRING::from(title);
                     SendMessageW(
@@ -907,6 +996,17 @@ impl Window {
     }
 
     fn command(&mut self, id: usize) {
+        if matches!(id as u32, SC_MINIMIZE | SC_MAXIMIZE | SC_CLOSE) {
+            unsafe {
+                let cmd = if id == SC_MAXIMIZE as usize && IsZoomed(self.hwnd).as_bool() {
+                    SC_RESTORE as usize
+                } else {
+                    id
+                };
+                let _ = PostMessageW(Some(self.hwnd), WM_SYSCOMMAND, WPARAM(cmd), LPARAM(0));
+            }
+            return;
+        }
         if let Some(tool) = tool_for(id) {
             self.invoke(tool);
             return;
@@ -1080,7 +1180,32 @@ impl Window {
                     let mut client = RECT::default();
                     GetClientRect(self.hwnd, &mut client)?;
                     self.reader
-                        .dispatch(SidebarWidth(point.x.min(client.right / 2) as f32));
+                        .dispatch(SidebarWidth(txtreader_core::history::sidebar_width(
+                            point.x as f32,
+                            (client.right - 4) as f32,
+                        )));
+                }
+            }
+            WM_MOUSEMOVE | WM_RBUTTONUP if msg.hwnd == self.list => {
+                let Some(s) = self.previous.as_ref() else {
+                    return Ok(false);
+                };
+                let row = reading::row_at(self.list, msg.lParam).filter(|&i| i < s.items.len());
+                if msg.message == WM_MOUSEMOVE {
+                    if self.hovered != row {
+                        let text =
+                            row.map_or_else(HSTRING::new, |i| HSTRING::from(&s.item_hints[i]));
+                        set_hint(self.hwnd, self.tips, self.list, &text, false);
+                        self.hint = text;
+                        self.hovered = row;
+                    }
+                    return Ok(false);
+                }
+                if s.tab == Tab::Marks
+                    && let Some(i) = row
+                    && reading::delete_popup(self.hwnd, msg.pt)?
+                {
+                    self.reader.dispatch(DeleteMarkAt(i));
                 }
             }
             WM_RBUTTONUP if msg.hwnd == self.body => {

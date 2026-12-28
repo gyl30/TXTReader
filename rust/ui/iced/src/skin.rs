@@ -15,7 +15,7 @@ impl From<&txtreader_core::Screen> for Skin {
     }
 }
 
-fn gradient(stops: &[(f32, u32)]) -> Background {
+pub(super) fn gradient(stops: &[(f32, u32)]) -> Background {
     stops
         .iter()
         .fold(

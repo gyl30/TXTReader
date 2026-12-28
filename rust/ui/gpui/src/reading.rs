@@ -1,9 +1,14 @@
 use super::*;
 use gpui::{Pixels, Point, TextLayout};
 
+pub(super) enum Target {
+    Body(Option<Range<usize>>),
+    Bookmark(usize),
+}
+
 pub(super) struct Menu {
     pub at: Point<Pixels>,
-    pub line: Option<Range<usize>>,
+    pub target: Target,
     pub revision: u64,
 }
 
@@ -157,7 +162,15 @@ impl Menu {
                 cx.notify();
             }));
         let mut items = div().flex().flex_col().gap_1();
-        if let Some(line) = &self.line {
+        if let Target::Bookmark(index) = self.target {
+            return popup.child(button(
+                s,
+                "删除书签",
+                Command::Send(Action::DeleteMarkAt(index)),
+                cx,
+            ));
+        }
+        if let Target::Body(Some(line)) = &self.target {
             let marked = txtreader_core::history::bookmark_slot(&s.bookmarks, line.clone()).is_ok();
             items = items.child(button(
                 s,

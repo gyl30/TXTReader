@@ -1,17 +1,18 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod caption;
 mod page;
 mod toolbar;
 use txtreader_core::toolbar::{DEFAULT_WIDTH, HEIGHT, MIN_HEIGHT, MIN_WIDTH};
 
 use fltk::{
     app,
-    browser::HoldBrowser,
     button::Button,
     dialog, draw,
     enums::{Color, Event, Font, FrameType, Key},
     frame::Frame,
     group::{Flex, Group},
+    group::{Scroll, ScrollType},
     input::Input,
     menu::MenuItem,
     prelude::*,
@@ -52,8 +53,6 @@ fn enabled(w: &mut impl WidgetExt, state: bool) {
     }
 }
 
-// FLTK 的浏览器默认给长标题加横向滚动条。按当前字体截到整字，
-// 选中条目的悬停提示仍使用完整文本。
 fn list_title(value: &str, width: i32) -> String {
     let mut text = value.replace(['\u{1f}', '\0'], " ");
     if draw::width(&text) > f64::from(width) {
@@ -137,6 +136,8 @@ fn key_event(input: &Input, tx: Tx) -> bool {
 
 struct Ui {
     win: Window,
+    header: Frame,
+    theme: std::rc::Rc<std::cell::Cell<Theme>>,
     toolbar: toolbar::Toolbar,
     finding: bool,
     tabs: Flex,
@@ -148,7 +149,8 @@ struct Ui {
     center: Flex,
     divider: Frame,
     side: Flex,
-    list: HoldBrowser,
+    list: Scroll,
+    tx: Tx,
     empty_hint: Frame,
     viewport: Group,
     body: page::Body,
@@ -162,9 +164,11 @@ impl Ui {
     fn new(tx: Tx) -> Self {
         use EventMsg::*;
         let mut win = Window::new(80, 40, DEFAULT_WIDTH as i32, 768, "TXTReader · FLTK");
+        win.set_border(false);
         let mut root = Flex::default_fill().column();
         root.set_margin(2);
         root.set_pad(2);
+        let header = Frame::default();
         let toolbar = toolbar::Toolbar::new(tx);
         root.fixed(&toolbar.row, HEIGHT as i32);
         let search = toolbar.search.clone();
@@ -183,15 +187,10 @@ impl Ui {
         empty_hint.set_align(
             fltk::enums::Align::Inside | fltk::enums::Align::Top | fltk::enums::Align::Wrap,
         );
-        let mut list = HoldBrowser::default();
-        list.set_format_char('\u{1f}');
-        list.set_text_size(14);
+        let mut list = Scroll::default();
+        list.set_type(ScrollType::Vertical);
         list.set_frame(FrameType::FlatBox);
-        list.set_callback(move |list| {
-            if list.value() > 0 {
-                tx.send(Send(Action::Item((list.value() - 1) as usize)));
-            }
-        });
+        list.end();
         let footer = Flex::default().row();
         let side_action = |label, action| {
             let mut button = Button::default().with_label(label);
@@ -211,7 +210,10 @@ impl Ui {
             Event::Push => true,
             Event::Drag => {
                 tx.send(Send(Action::SidebarWidth(
-                    (app::event_x() - f.parent().unwrap().x()) as f32,
+                    txtreader_core::history::sidebar_width(
+                        (app::event_x() - f.parent().unwrap().x()) as f32,
+                        (f.parent().unwrap().w() - f.w()) as f32,
+                    ),
                 )));
                 true
             }
@@ -241,7 +243,14 @@ impl Ui {
         win.resizable(&root);
         win.size_range(MIN_WIDTH as i32, MIN_HEIGHT as i32, 0, 0);
         let input = search.clone();
-        win.handle(move |_, e| {
+        let theme = std::rc::Rc::new(std::cell::Cell::new(Theme::Light));
+        let current = theme.clone();
+        let bar = header.clone();
+        let mut gesture = caption::Gesture::default();
+        win.handle(move |win, e| {
+            if gesture.event(win, &bar, current.get(), e) {
+                return true;
+            }
             if e == Event::KeyUp {
                 tx.send(KeyUp(app::event_key()));
             }
@@ -251,6 +260,8 @@ impl Ui {
         win.show();
         Self {
             win,
+            header,
+            theme,
             toolbar,
             finding: false,
             tabs,
@@ -263,6 +274,7 @@ impl Ui {
             divider,
             side,
             list,
+            tx,
             empty_hint,
             viewport,
             body,
@@ -310,6 +322,89 @@ impl Ui {
         self.win.redraw();
     }
 
+    fn update_list(&mut self, state: &Screen, previous: Option<&Screen>, resized: bool) {
+        let changed = resized
+            || previous
+                .is_none_or(|p| p.items_revision != state.items_revision || p.tab != state.tab);
+        let marks = state.tab == Tab::Marks;
+        let height = if marks { 46 } else { 28 };
+        if changed {
+            self.empty_hint.set_label(state.empty_hint);
+            visible(&mut self.empty_hint, !state.empty_hint.is_empty());
+            visible(&mut self.list, state.empty_hint.is_empty());
+            self.side.recalc();
+            self.list.clear();
+            self.list.scroll_to(0, 0);
+            self.list.begin();
+            draw::set_font(Font::Helvetica, 14);
+            let width = self.side.w() - app::scrollbar_size();
+            let tx = self.tx;
+            for (index, item) in state.items.iter().enumerate() {
+                let mut row = Button::new(
+                    self.list.x(),
+                    self.list.y() + index as i32 * height,
+                    width,
+                    height,
+                    None,
+                );
+                let label = item
+                    .lines()
+                    .map(|v| list_title(v, width - 14))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                row.set_align(
+                    fltk::enums::Align::Left
+                        | fltk::enums::Align::Inside
+                        | fltk::enums::Align::Clip,
+                );
+                row.set_label(&label.replace('@', "@@"));
+                row.set_tooltip(&state.item_hints[index]);
+                row.set_frame(FrameType::FlatBox);
+                row.handle(move |_, event| {
+                    if event != Event::Push || app::event_button() != 3 {
+                        return false;
+                    }
+                    if marks
+                        && MenuItem::new(&["删除书签"])
+                            .popup(app::event_x(), app::event_y())
+                            .is_some()
+                    {
+                        tx.send(EventMsg::Send(Action::DeleteMarkAt(index)));
+                    }
+                    true
+                });
+                row.emit(tx, EventMsg::Send(Action::Item(index)));
+            }
+            self.list.end();
+        }
+        if changed
+            || previous.is_none_or(|p| {
+                p.selected != state.selected || p.theme != state.theme || p.paper != state.paper
+            })
+        {
+            let p = state.theme.reader_palette(state.paper, state.ink);
+            for i in 0..self.list.children() {
+                let mut row = self.list.child(i).unwrap();
+                let selected = state.selected == Some(i as usize);
+                row.set_color(Color::from_hex(if selected { p.accent } else { p.sidebar }));
+                row.set_label_color(Color::from_hex(if selected {
+                    p.accent_text
+                } else {
+                    p.text
+                }));
+            }
+            if let Some(index) = state.selected {
+                let top = index as i32 * height;
+                let y = self
+                    .list
+                    .yposition()
+                    .clamp((top + height - self.list.h()).min(top), top);
+                self.list.scroll_to(0, y);
+            }
+            self.list.redraw();
+        }
+    }
+
     fn update(&mut self, state: &Screen, previous: Option<&Screen>) {
         if previous.is_some_and(|old| old.book_revision != state.book_revision) {
             self.finding = false;
@@ -323,6 +418,18 @@ impl Ui {
             self.finding = false;
             app::set_focus(&self.body.frame);
         }
+        if previous.is_none_or(|p| {
+            p.theme != state.theme
+                || p.title != state.title
+                || p.paper != state.paper
+                || p.ink != state.ink
+        }) {
+            self.theme.set(state.theme);
+            caption::paint(&mut self.header, state);
+            self.root
+                .fixed(&self.header, state.theme.caption(0.).height as i32);
+        }
+        visible(&mut self.header, !state.fullscreen);
         let show_tools = !state.fullscreen || self.finding;
         let layout_changed = self.toolbar.row.visible() != show_tools
             || previous.is_none_or(|p| {
@@ -339,7 +446,9 @@ impl Ui {
         visible(&mut self.toolbar.row, show_tools);
         visible(&mut self.side, state.sidebar);
         visible(&mut self.divider, state.sidebar);
-        let sidebar_width = (state.sidebar_width as i32).min(self.win.w() / 2);
+        let sidebar_width =
+            txtreader_core::history::sidebar_width(state.sidebar_width, (self.win.w() - 8) as f32)
+                as i32;
         let resized = state.sidebar && self.side.w() != sidebar_width;
         if resized {
             self.center.fixed(&self.side, sidebar_width);
@@ -386,35 +495,7 @@ impl Ui {
                 .set_label(&format!("{}  {}", state.search_label, state.progress_label));
             self.status.set_tooltip(&state.status);
         }
-        if resized
-            || previous
-                .is_none_or(|p| p.items_revision != state.items_revision || p.tab != state.tab)
-        {
-            self.empty_hint.set_label(state.empty_hint);
-            visible(&mut self.empty_hint, !state.empty_hint.is_empty());
-            visible(&mut self.list, state.empty_hint.is_empty());
-            self.side.recalc();
-            self.list.clear();
-            draw::set_font(Font::Helvetica, self.list.text_size());
-            let width = self.side.w() - app::scrollbar_size() - 14;
-            for item in state.items.iter() {
-                self.list.add(&list_title(item, width));
-            }
-        }
-        if previous.is_none_or(|p| {
-            resized || p.selected != state.selected || p.items_revision != state.items_revision
-        }) {
-            if self.list.value() > 0 {
-                self.list.deselect(self.list.value());
-            }
-            if let Some(index) = state.selected {
-                self.list.select(index as i32 + 1);
-                self.list.make_visible(index as i32 + 1);
-                self.list.set_tooltip(&state.items[index]);
-            } else {
-                self.list.set_tooltip("");
-            }
-        }
+        self.update_list(state, previous, resized);
         if previous.is_none_or(|p| p.query != state.query || p.has_matches != state.has_matches)
             && !self.toolbar.search.has_focus()
         {
@@ -458,6 +539,8 @@ fn main() {
         }
         tray
     };
+    #[cfg(all(feature = "tray", target_os = "linux"))]
+    let mut resume_search = false;
     let mut held_toggle = None;
     loop {
         if !ui.win.shown() {
@@ -495,9 +578,17 @@ fn main() {
                                 return;
                             }
                             model.flush();
+                            resume_search = ui.toolbar.search.has_focus();
                             ui.win.hide();
                         }
-                        _ if !ui.win.shown() => ui.win.show(),
+                        _ if !ui.win.shown() => {
+                            ui.win.show();
+                            if resume_search {
+                                app::set_focus(&ui.toolbar.search);
+                            } else {
+                                app::set_focus(&ui.body.frame);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -509,15 +600,13 @@ fn main() {
                 }
                 EventMsg::Key(_, key, false, false)
                     if key == "delete"
-                        && ui.list.has_focus()
                         && state.sidebar
                         && state.enabled(&Action::DeleteMark)
-                        && ui
-                            .list
-                            .value()
-                            .checked_sub(1)
-                            .and_then(|i| usize::try_from(i).ok())
-                            == state.selected =>
+                        && app::focus().is_some_and(|focus| {
+                            state
+                                .selected
+                                .is_some_and(|i| ui.list.find(&focus) == i as i32)
+                        }) =>
                 {
                     model.dispatch(Action::DeleteMark);
                 }
@@ -637,8 +726,11 @@ fn main() {
             }
             ui.update(&next, Some(&state));
             if focus_marks && next.sidebar && next.tab == Tab::Marks {
-                app::set_focus(&ui.list);
-            } else if ui.list.has_focus() && (!next.sidebar || next.fullscreen != state.fullscreen)
+                if let Some(selected) = next.selected.and_then(|i| ui.list.child(i as i32)) {
+                    app::set_focus(&selected);
+                }
+            } else if app::focus().is_some_and(|focus| focus.inside(&ui.list))
+                && (!next.sidebar || next.fullscreen != state.fullscreen)
             {
                 app::set_focus(&ui.body.frame);
             }

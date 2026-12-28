@@ -1,7 +1,7 @@
 use super::*;
 use txtreader_core::toolbar::{self, Tool};
 
-struct Hint(String, txtreader_core::theme::Palette);
+pub(super) struct Hint(pub String, pub txtreader_core::theme::Palette);
 
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -28,7 +28,7 @@ impl Reader {
             .p_1()
             .flex()
             .flex_col()
-            .top(px(toolbar::HEIGHT as f32))
+            .top(px(toolbar::HEIGHT as f32 + s.theme.caption(width).height))
             .left(px(if width < toolbar::TEXT_WIDTH as f32 {
                 33.
             } else {

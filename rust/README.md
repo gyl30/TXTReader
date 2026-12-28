@@ -17,21 +17,21 @@ cargo +stable run --locked -p txtreader-gpui -- "小说.txt"
 
 | 界面 | `cargo build --locked -p` 后的包名 | 外部包 | 主要要求或差异 |
 |---|---|---:|---|
-| egui / eframe | `txtreader` | 220 | 默认使用 OpenGL。支持连续滚动、字体选择、字距、拖选复制和手动编码 |
-| FLTK-rs | `txtreader-fltk` | 83 | CMake ≥ 3.28、C++ 编译器、X11、Xft、Xinerama、Xcursor 和 Fontconfig 开发包。行距影响分页，控件自行决定行高 |
+| egui / eframe | `txtreader` | 245 | 默认使用 OpenGL。支持连续滚动、字体选择、字距、拖选复制和手动编码 |
+| FLTK-rs | `txtreader-fltk` | 110 | CMake ≥ 3.28、C++ 编译器、X11、Xft、Xinerama、Xcursor 和 Fontconfig 开发包。行距影响分页，控件自行决定行高 |
 | windows-rs | `txtreader-windows` | 88 | 仅 Windows，原生 Win32 和 RichEdit，支持字距、系统字体对话框和原生托盘。已交叉链接，未做 Windows 桌面实测 |
-| libui | `txtreader-libui` | 104 | libclang、GTK 3 开发包。侧栏列表导航，Linux 使用 GTK 3 按钮和回车搜索，其他平台使用文字按钮和即时搜索 |
+| libui | `txtreader-libui` | 131 | libclang、GTK 3 开发包。侧栏列表导航，Linux 使用 GTK 3 按钮和回车搜索，其他平台使用文字按钮和即时搜索 |
 | CXX-Qt | `txtreader-cxx-qt` | 77 | Qt 6 Widgets、Svg、qmake6 和 C++ 编译器。Rust 管理阅读状态，C++ 创建 Qt 控件，支持字距、字体选择和系统托盘 |
-| GTK4-rs | `txtreader-gtk4` | 126 | GTK 4 开发包。使用原生文本控件和字体选择器，支持字距 |
-| Makepad | `txtreader-makepad` | 157 | Linux 需要 X11、Xcursor、ALSA 和 PulseAudio 开发包。X11 下支持全屏，其他平台仅隐藏工具栏和状态栏 |
-| winit 自绘 | `txtreader-winit` | 165 | softbuffer、tiny-skia 和 cosmic-text 软件绘制。支持字距，输入框仅有基本编辑操作，正文支持拖选和复制 |
-| Iced | `txtreader-iced` | 207 | tiny-skia 软件渲染。按排版位置识别右键点击行 |
-| Floem | `txtreader-floem` | 280 | 使用 Vger，关闭默认代码编辑器功能。支持拖选复制。X11 下支持全屏，其他平台用最大化代替全屏 |
-| Xilem | `txtreader-xilem` | 295 | Masonry 和 Vello，需要可用的 wgpu 图形后端。通过窗口事件处理阅读快捷键和拖放 |
-| Slint | `txtreader-slint` | 337 | winit 后端和软件渲染器，支持字距，无需 Qt |
-| Tauri | `txtreader-tauri` | 335 | Linux 需要 WebKitGTK 4.1 和 GTK 3 开发包。使用仓库内的 HTML、CSS、JS，支持字距，无需 Node 构建 |
-| Dioxus | `txtreader-dioxus` | 365 | Linux 需要 WebKitGTK 4.1、GTK 3 和 libxdo 开发包。使用桌面 WebView，支持字距 |
-| GPUI | `txtreader-gpui` | 449 | Linux 需要 Vulkan、XCB、xkbcommon 和 xkbcommon-x11。文件对话框使用 rfd 的异步接口 |
+| GTK4-rs | `txtreader-gtk4` | 147 | GTK 4 开发包。使用原生文本控件和字体选择器，支持字距 |
+| Makepad | `txtreader-makepad` | 185 | Linux 需要 X11、Xcursor、ALSA 和 PulseAudio 开发包。X11 下支持全屏，其他平台仅隐藏工具栏和状态栏 |
+| winit 自绘 | `txtreader-winit` | 191 | softbuffer、tiny-skia 和 cosmic-text 软件绘制。支持字距，输入框仅有基本编辑操作，正文支持拖选和复制 |
+| Iced | `txtreader-iced` | 227 | tiny-skia 软件渲染。按排版位置识别右键点击行 |
+| Floem | `txtreader-floem` | 300 | 使用 Vger，关闭默认代码编辑器功能。支持拖选复制。X11 下支持全屏，其他平台用最大化代替全屏 |
+| Xilem | `txtreader-xilem` | 306 | Masonry 和 Vello，需要可用的 wgpu 图形后端。通过窗口事件处理阅读快捷键和拖放 |
+| Slint | `txtreader-slint` | 350 | winit 后端和软件渲染器，支持字距，无需 Qt |
+| Tauri | `txtreader-tauri` | 351 | Linux 需要 WebKitGTK 4.1 和 GTK 3 开发包。使用仓库内的 HTML、CSS、JS，支持字距，无需 Node 构建 |
+| Dioxus | `txtreader-dioxus` | 380 | Linux 需要 WebKitGTK 4.1、GTK 3 和 libxdo 开发包。使用桌面 WebView，支持字距 |
+| GPUI | `txtreader-gpui` | 455 | Linux 需要 Vulkan、XCB、xkbcommon 和 xkbcommon-x11。文件对话框使用 rfd 的异步接口 |
 
 按表中统计，Linux 上 CXX-Qt 引入的外部 Rust 包最少，其次是 FLTK。已有 Qt 6 环境且希望使用托盘和原生字体对话框时，可优先体验 CXX-Qt。只需要默认阅读器时，无需安装 Qt、GTK 或 WebKit 的开发包。
 
@@ -55,8 +55,8 @@ cargo tree --locked --target x86_64-unknown-linux-gnu -p txtreader-fltk \
 | Mac OS X | `macos` | 云白 | `#2F6CC0` |
 
 - **CXX-Qt** 直接编译仓库中的 Qt 主题、标题栏、窗口边框和图标代码，使用原有的 QSS 和资源文件。构建时需保留 `src/ui/`、`log.h` 和 `third/spdlog/include/`。
-- **egui、winit、Tauri、Dioxus** 自绘标题栏，包括 XP 的蓝色渐变和 Mac OS X 的左侧三色窗口按钮。控件由各自的框架渲染。
-- **FLTK、GTK4、libui、Makepad、Iced、Floem、Xilem、Slint、GPUI、Win32** 保留系统或框架标题栏，应用内控件和阅读区使用主题配色。libui 仅在 Linux 上为 GTK 3 控件着色，其他平台保留系统控件。Win32 的标题栏颜色受系统 DWM 支持情况影响。
+- 各桌面界面使用主题标题栏。XP 显示蓝色渐变，Mac OS X 将三色窗口按钮放在左侧。GTK4 使用主题化的 HeaderBar，其他框架自行绘制。字体、窗口阴影、系统缩放和边框随平台而异。
+- libui 在 Linux 上通过 GTK 3 设置窗口和控件样式，其他平台使用系统控件。Makepad 的主题标题栏仅适用于 Linux X11。
 
 旧版 Rust 配置中的暖色和亮色会迁移到亮色，夜间模式迁移到暗色，原纸色保留在迁移后的主题中。各目标通过 `txtreader-rust/history.json` 共享设置。切换构建目标前，请先退出当前实例以保存设置。
 
@@ -72,7 +72,7 @@ cargo tree --locked --target x86_64-unknown-linux-gnu -p txtreader-fltk \
 
 按 `[[` 和 `]]` 切换章节，按 `M` 切换当前行的书签，按 `'` 打开书签列表，按 `Ctrl+R` 编辑章节规则，按 `Ctrl+P` 切换全屏。普通目录隐藏标签，查看书签或搜索结果时显示。
 
-CXX-Qt 的控件由 C++ 桥接层创建，仍保留「上章」「下章」、独立查找栏及「排版」「更多」菜单。libui 的图标模式仅适用于 Linux。Makepad 的最小窗口尺寸由 X11 窗口管理器执行，Floem 在尺寸变化后校正过小的窗口。
+CXX-Qt 的工具栏和查找框由 Qt 桥接层创建。libui 的图标模式仅适用于 Linux。Makepad 的最小窗口尺寸由 X11 窗口管理器执行，Floem 在尺寸变化后校正过小的窗口。
 
 全屏保留侧栏的开关状态，隐藏工具栏和状态栏。按 `/` 临时展开工具栏并聚焦查找框，按回车提交或按 `Esc` 收起后仍处于全屏。再次按 `Esc` 退出全屏。在查找栏输入时仍可按 `Ctrl+P` 切换全屏。切换全屏会把焦点移回正文。清空查找内容会立即移除高亮，可直接输入新关键词。要删除书签，请先按单引号重新聚焦书签列表，再按 `Delete`。
 
@@ -80,8 +80,9 @@ CXX-Qt 的控件由 C++ 桥接层创建，仍保留「上章」「下章」、�
 - 自动滚动默认每 60 毫秒移动 1 像素。每次调速改变 1 毫秒，最快每 3 毫秒移动 1 像素。已有配置保留原速度。暂停后可从当前画面继续。
 - 其他目标使用共享的 [操作定义](core/src/commands.rs)。目录、书签和搜索结果每组最多 200 项。超过一组时显示分组导航，首尾不可用的方向会禁用。
 - 双键跳转 `gg`、`[[` 和 `]]` 等待下一次按键。按错第二键会取消跳转，该键不会再触发阅读操作。例如依次按 `g`、`m` 不会添加书签。
-- 点击「最近」弹出文件列表，按 `Esc` 取消，保持原来的侧栏和正文宽度。libui 在非 Linux 系统上沿用侧栏列表。拖动目录与正文之间的分隔条调整宽度，侧栏最小宽度为 160 个逻辑像素。停止拖动 500 毫秒后保存。
+- 点击「最近」弹出文件列表，按 `Esc` 取消，保持原来的侧栏和正文宽度。libui 在非 Linux 系统上沿用侧栏列表。拖动目录与正文之间的分隔条调整宽度，侧栏和正文各保留至少 160 个逻辑像素，侧栏可以超过窗口宽度的一半。停止拖动 500 毫秒后保存。
 - 清空最近阅读会显示实际影响条数。使用内联确认的界面需要再次点击「确认清空」，可用 `Esc` 取消。右键书签操作使用点击行，`M` 使用阅读区顶行。
+- 书签分两行显示章名和摘录。悬停可查看进度，右键可直接删除该行，正文位置不变。搜索结果的提示包含章名。CXX-Qt 沿用列表原有的悬停提示，用「删除书签」或 `Delete` 删除选中的书签。libui 的右键菜单和详细提示需要 GTK 3。
 - 正文和列表分别记录内容版本，翻页不会重建未变的列表，动态纸色变化也无需重新计算分页。各框架自行处理布局、键盘焦点和绘制。
 
 ## 与 C++ 版对照
@@ -95,19 +96,20 @@ CXX-Qt 的控件由 C++ 桥接层创建，仍保留「上章」「下章」、�
 - 窗口标题和最近阅读尝试还原因 Latin-1、Windows-1252、CP437、CP850 或 GB18030 误读而显示乱码的中文书名。文件读取、进度和书签始终使用原路径。已经丢失的字符无法还原。
 - 进度百分比保留两位小数，按顶行之前的 UTF-16 代码单元数计算。翻至末页后百分比仍反映顶行的位置。
 - 打开文件在后台解码和分章。正文达到 256 KiB 时，全文查找也在后台执行。连续提交只采用最后一次请求的结果。按 `Esc` 返回正文后仍可用 `n` 和 `Shift+N` 前后跳转，清空搜索框可清除结果。浏览其他查找结果组时，正文翻页和切章会保留正在浏览的组。按 `n` 或 `Shift+N` 后，列表跟随新的匹配位置。
-- 欢迎页也可以按 `Ctrl+R` 设置新书的默认章节规则。新书继承最近一次保存或成功打开书籍时使用的规则。读过的书优先沿用自身规则。规则编辑框会显示当前表达式，留空或未改动时保留原设置。修改规则后在后台重新读取原文件，能读到外部追加的章节。重读失败时保留原书和规则。成功分章后，阅读器会清空旧搜索、停止自动滚动并显示新目录。规则未变或校验失败时保留原状态。已保存的规则无效时，恢复自动识别。支持同一行多次匹配、跨行匹配、近邻去重和前后查找。自定义规则中的 `\d`、`\w`、`\s` 和单词边界默认按 ASCII 匹配，可在规则开头写 `(*UCP)` 启用 Unicode 属性。支持 POSIX 字符类、占有量词、八进制和十六进制转义、`\h`、`\v`、`\Q…\E` 和常用字素簇匹配 `\X`。可用 `\x{4E00}` 表示「一」，Qt 不接受 `\u4E00` 这种转义。Rust 保留匹配次数和回溯上限，部分 Qt 正则扩展语法不可用。新输入的 Unicode 属性名按 Qt 6.2.4（PCRE2 10.39）校验，区分大小写。请用 `\p{Han}` 匹配汉字。重新打开书籍时仍兼容旧版 Rust 已保存的 `\p{IsHan}`、`\p{sc:Han}` 等别名。
+- 欢迎页也可以按 `Ctrl+R` 设置新书的默认章节规则。通过文件对话框、命令行或拖放打开时，使用当前规则。从「最近」或欢迎页的历史列表打开时，恢复该书保存的规则。规则编辑框会显示当前表达式，留空或未改动时保留原设置。修改规则后在后台重新读取原文件，能读到外部追加的章节。重读失败时保留原书和规则。成功分章后，阅读器会清空旧搜索、停止自动滚动并显示新目录。规则未变或校验失败时保留原状态。已保存的规则无效时，恢复自动识别。支持同一行多次匹配、跨行匹配、近邻去重和前后查找。自定义规则中的 `\d`、`\w`、`\s` 和单词边界默认按 ASCII 匹配，可在规则开头写 `(*UCP)` 启用 Unicode 属性。支持 POSIX 字符类、占有量词、八进制和十六进制转义、`\h`、`\v`、`\Q…\E` 和常用字素簇匹配 `\X`。可用 `\x{4E00}` 表示「一」，Qt 不接受 `\u4E00` 这种转义。Rust 保留匹配次数和回溯上限，部分 Qt 正则扩展语法不可用。新输入的 Unicode 属性名按 Qt 6.2.4（PCRE2 10.39）校验，区分大小写。请用 `\p{Han}` 匹配汉字。重新打开书籍时仍兼容旧版 Rust 已保存的 `\p{IsHan}`、`\p{sc:Han}` 等别名。
 - 章节索引保留完整标题。自定义规则可能匹配整本书，因此目录、书签和状态栏的单个章名最多复制 4096 个 UTF-8 字节，截取时保留完整字符。
 - 自动解码支持 ISO-2022-JP、ISO-2022-KR 和 HZ-GB-2312。七位文本无法按对应编码完整解码时保留原文。章节的首个非空段落超过 60 个 UTF-16 代码单元时，按正文样式显示，仍保留目录项。
+- 进度和书签优先按完整正文摘要恢复，改名和末尾追加章节仍可续读。同路径的小幅修订会比对分散在正文中的片段摘要，尝试校正插入或删减文字后的偏移。记录不保存正文片段。多处改写可能导致定位偏差，无法确认是同一本书时保留原记录并从书首打开。旧配置首次打开未改动的原书后会补充片段摘要。
 - 书籍、书签和进度仍以规范化正文的 UTF-8 字节偏移存储。Rust 不会导入 Qt 旧记录。短文本和无 BOM 的 UTF-16 可能存在编码歧义，默认 egui 版可右键点击底栏章节名，选择编码后重新打开。
 - 各目标可调整字体和字距。没有原生字距属性的控件在显示时按字素簇插入间隔，宽度为近似值。阅读记录和复制操作使用原文偏移。
 
 ## 系统托盘
 
-CXX-Qt 和 Win32 使用各自的原生托盘接口。Linux 上的 egui、GTK4、FLTK、libui、Iced、Slint、Xilem、winit、GPUI、Tauri、Dioxus、Makepad 和 Floem 提供可选的 `tray` 特性。默认构建不会引入 `ksni`。例如可运行以下命令。
+CXX-Qt 和 Win32 使用各自的原生托盘接口。其余桌面目标默认开启 `tray`，在 Linux 上使用 `ksni`。如果要省去托盘依赖，构建时传入 `--no-default-features`。
 
 ```sh
-cargo run --locked -p txtreader --features tray -- "小说.txt"
-cargo run --locked -p txtreader-gtk4 --features tray
+cargo run --locked -p txtreader -- "小说.txt"
+cargo build --locked -p txtreader-gtk4 --no-default-features
 ```
 
 检测到托盘服务时关闭窗口会隐藏，点击图标恢复，菜单中的「退出」结束程序。未检测到服务时正常关闭。使用 winit 隐藏窗口的目标在 Wayland 会话中禁用此功能。
@@ -129,15 +131,16 @@ cargo +stable test --locked -p txtreader-gpui
 
 ### Linux 桌面回归
 
-`tests/desktop.py` 需要 Xvfb、xdotool、dbus-run-session，以及安装了 Xlib、dbus 和 PyGObject 的 Python 3。每次使用独立的显示环境、会话总线和临时阅读记录。普通模式检查双键跳转被打断、组合键、跨空白段的书签位置、章节边界、切换全屏后防误删、主动聚焦后在全屏内外删除书签和无托盘时退出。`--welcome` 检查未打开书籍时设置并保存章节规则。`--rule` 在阅读中追加章节，验证改规则后能读入新内容，并检查留空提交时原规则保持不变。`--drop` 需要 GTK 3 的 PyGObject 绑定，用真实的文件拖放检查欢迎页打开、拒绝错误后缀和正文换书。托盘模式检查图标显隐、关闭后恢复、继续查找、原书书签操作、菜单退出以及托盘服务消失后的恢复。CXX-Qt 使用原生 X11 托盘，测试时需要额外安装 twm 和 stalonetray。其他前端需在构建时启用 `tray`，测试会模拟 StatusNotifierWatcher。
+`tests/desktop.py` 需要 Xvfb、xdotool、dbus-run-session，以及安装了 Xlib、dbus 和 PyGObject 的 Python 3。每次使用独立的显示环境、会话总线和临时阅读记录。普通模式检查双键跳转被打断、组合键、跨空白段的书签位置、章节边界、切换全屏后防误删、主动聚焦后在全屏内外删除书签和无托盘时退出。`--welcome` 检查未打开书籍时设置并保存章节规则。`--rule` 在阅读中追加章节，验证改规则后能读入新内容，并检查留空提交时原规则保持不变。`--drop` 需要 GTK 3 的 PyGObject 绑定，用真实的文件拖放检查欢迎页打开、拒绝错误后缀、正文换书和再次拖入原书时使用的分章规则。`--revision` 会修改第一章的两个字，重开后检查第二章的进度和书签。托盘模式检查图标显隐、关闭后恢复、继续查找、原书书签操作、菜单退出以及托盘服务消失后的恢复。CXX-Qt 使用原生 X11 托盘，测试时需要额外安装 twm 和 stalonetray。其他前端默认启用 `tray`，测试会模拟 StatusNotifierWatcher。
 
 `--visual`、`--trimmed`、`--dynamic`、`--fullscreen`、`--tray` 和 `--tray-loss` 还需要支持 XCB 的 Pillow、中文字体和 100% 显示缩放。`--trimmed` 验证段首被裁掉的空白仍计入搜索结果，正文只高亮完整匹配。`--dynamic` 检查动态背景下的当前匹配、其他匹配和渐变后的高亮配色。`--fullscreen` 检查聚焦搜索框时正文是否保持原位、查找栏内切换全屏、全屏搜索高亮，以及提交空搜索或按 `Esc` 收起查找栏后是否恢复原画面。`--visual` 检查 XP 主题的章标题色、正文色、短段间距、自动滚动、暂停位置、窄窗搜索高亮和清空后重新查找。对 Iced 还会检查正文是否覆盖底栏。可将下方命令中的可执行文件换成其他 Rust 前端。
 
 ```sh
-cargo build --locked -p txtreader --features tray
+cargo build --locked -p txtreader
 python3 rust/tests/desktop.py target/debug/txtreader
 python3 rust/tests/desktop.py target/debug/txtreader --welcome
 python3 rust/tests/desktop.py target/debug/txtreader --rule
+python3 rust/tests/desktop.py target/debug/txtreader --revision
 python3 rust/tests/desktop.py target/debug/txtreader --drop
 python3 rust/tests/desktop.py target/debug/txtreader --fullscreen
 python3 rust/tests/desktop.py target/debug/txtreader --visual

@@ -5,9 +5,13 @@ use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use txtreader_core::Action;
 #[cfg(all(feature = "tray", target_os = "linux"))]
 use txtreader_core::tray::{Event as TrayEvent, Indicator};
+use txtreader_core::{
+    Action,
+    theme::{CaptionButton, Edge, resize_edge},
+};
+use xilem::winit::window::{CursorIcon, ResizeDirection};
 use xilem::{
     core::MessageProxy,
     masonry::{
@@ -24,9 +28,17 @@ use xilem::{
 };
 
 #[derive(Debug)]
+pub enum Frame {
+    Button(CaptionButton),
+    Drag,
+    Resize(ResizeDirection),
+    Cursor(CursorIcon),
+}
+#[derive(Debug)]
 pub enum Input {
     Key(String, bool, bool),
     Blur,
+    Frame(Frame),
     SidebarWidth(f32),
     DismissRecent,
     Choose,
@@ -35,7 +47,7 @@ pub enum Input {
     Search,
     Resize(f32, f32),
     Measured,
-    Hover(Option<(txtreader_core::toolbar::Tool, f64)>),
+    Hover(Option<super::toolbar::Hover>),
     #[cfg(all(feature = "tray", target_os = "linux"))]
     Tray(TrayEvent),
 }
@@ -48,6 +60,7 @@ struct Connection {
     fullscreen: AtomicBool,
     field: Mutex<Option<usize>>,
     theme: Mutex<Theme>,
+    frame: Mutex<Option<Frame>>,
     #[cfg(all(feature = "tray", target_os = "linux"))]
     pending: Mutex<Option<TrayEvent>>,
 }
@@ -67,6 +80,9 @@ impl Events {
     }
     pub fn focus_field(&self) {
         *self.0.field.lock().unwrap() = Some(0);
+    }
+    pub fn caption(&self, button: CaptionButton) {
+        *self.0.frame.lock().unwrap() = Some(Frame::Button(button));
     }
     pub fn theme(&self, value: Theme) {
         *self.0.theme.lock().unwrap() = value;
@@ -96,8 +112,9 @@ pub fn handle(s: &mut State, input: Input) {
         }
     }
     match input {
-        Input::DismissRecent => {}
+        Input::DismissRecent => s.mark_menu = None,
         Input::SidebarWidth(w) => s.desktop.dispatch(Action::SidebarWidth(w)),
+        Input::Frame(frame) => *s.events.0.frame.lock().unwrap() = Some(frame),
         Input::Blur => s.mark_focus = false,
         Input::Hover(tool) => s.hint = tool,
         Input::Key(k, ctrl, shift) => {
@@ -107,7 +124,7 @@ pub fn handle(s: &mut State, input: Input) {
                 return;
             }
             s.mark_focus = k == "'" && !ctrl;
-            if k == "escape" && s.menu.take().is_some() {
+            if k == "escape" && (s.mark_menu.take().is_some() || s.menu.take().is_some()) {
                 return;
             }
             if k == "escape" && (s.searching || s.editor.is_some()) {
@@ -174,6 +191,24 @@ impl<D: AppDriver> AppDriver for Driver<D> {
         action: ErasedAction,
     ) {
         self.inner.on_action(id, ctx, widget, action);
+        let frame = self.events.0.frame.lock().unwrap().take();
+        if let Some(frame) = frame {
+            let window = ctx.window(id).handle();
+            match frame {
+                Frame::Button(CaptionButton::Close) => return self.on_close_requested(id, ctx),
+                Frame::Button(CaptionButton::Minimize) => window.set_minimized(true),
+                Frame::Button(CaptionButton::Maximize) => {
+                    window.set_maximized(!window.is_maximized())
+                }
+                Frame::Drag => {
+                    let _ = window.drag_window();
+                }
+                Frame::Resize(direction) => {
+                    let _ = window.drag_resize_window(direction);
+                }
+                Frame::Cursor(icon) => window.set_cursor(icon),
+            }
+        }
         #[cfg(all(feature = "tray", target_os = "linux"))]
         if let Some(event) = self.events.0.pending.lock().unwrap().take() {
             if matches!(event, TrayEvent::Quit) {
@@ -246,10 +281,82 @@ pub struct Window<D> {
     pub driver: Driver<D>,
     pub mods: ModifiersState,
     pub scale: f64,
-    pub hover: Option<(txtreader_core::toolbar::Tool, f64)>,
+    pub hover: Option<super::toolbar::Hover>,
+    pub pointer: (f32, f32),
+    pub edge: Option<ResizeDirection>,
+    pub last_press: Option<std::time::Instant>,
 }
 
 impl<D> Window<D> {
+    fn frame_event(&mut self, event: &WindowEvent) -> bool {
+        if self.driver.events.0.fullscreen.load(Ordering::Relaxed) {
+            self.edge = None;
+            return false;
+        }
+        let Some(root) = self.masonry.roots().next() else {
+            return false;
+        };
+        let size = root.size().to_logical::<f32>(self.scale);
+        let events = &self.driver.events;
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                let point = position.to_logical::<f32>(self.scale);
+                self.pointer = (point.x, point.y);
+                let edge =
+                    resize_edge(point.x, point.y, size.width, size.height).map(|edge| match edge {
+                        Edge::North => ResizeDirection::North,
+                        Edge::South => ResizeDirection::South,
+                        Edge::East => ResizeDirection::East,
+                        Edge::West => ResizeDirection::West,
+                        Edge::NorthEast => ResizeDirection::NorthEast,
+                        Edge::NorthWest => ResizeDirection::NorthWest,
+                        Edge::SouthEast => ResizeDirection::SouthEast,
+                        Edge::SouthWest => ResizeDirection::SouthWest,
+                    });
+                if self.edge != edge {
+                    events.send(Input::Frame(Frame::Cursor(
+                        edge.map(CursorIcon::from).unwrap_or_default(),
+                    )));
+                    self.edge = edge;
+                }
+            }
+            WindowEvent::MouseInput {
+                state: xilem::winit::event::ElementState::Pressed,
+                button: xilem::winit::event::MouseButton::Left,
+                ..
+            } => {
+                if let Some(edge) = self.edge {
+                    events.send(Input::Frame(Frame::Resize(edge)));
+                    return true;
+                }
+                let (x, y) = self.pointer;
+                let theme = *events.0.theme.lock().unwrap();
+                let bar = theme.caption(size.width);
+                if y > 0.
+                    && y < bar.height
+                    && (if theme == Theme::MacOs {
+                        x > 82.
+                    } else {
+                        x < bar.buttons[0].1 - 9.
+                    })
+                {
+                    let double = self
+                        .last_press
+                        .take()
+                        .is_some_and(|t| t.elapsed().as_millis() < 400);
+                    if double {
+                        events.send(Input::Frame(Frame::Button(CaptionButton::Maximize)));
+                    } else {
+                        self.last_press = Some(std::time::Instant::now());
+                        events.send(Input::Frame(Frame::Drag));
+                    }
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        false
+    }
     fn shortcut(&mut self, event: &KeyEvent) -> bool {
         let Some(root) = self.masonry.roots().next() else {
             return false;
@@ -308,6 +415,9 @@ impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for Window<D> {
         self.masonry.handle_suspended(el);
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: HandleId, event: WindowEvent) {
+        if self.frame_event(&event) {
+            return;
+        }
         let mut blur = false;
         match &event {
             WindowEvent::MouseInput {
@@ -344,7 +454,10 @@ impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for Window<D> {
         let dismiss = matches!(
             event,
             WindowEvent::CursorLeft { .. }
-                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseInput {
+                    button: xilem::winit::event::MouseButton::Left,
+                    ..
+                }
                 | WindowEvent::Focused(false)
                 | WindowEvent::Resized(_)
                 | WindowEvent::KeyboardInput { .. }

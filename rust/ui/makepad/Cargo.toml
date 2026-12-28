@@ -12,6 +12,7 @@ fontdb = "0.23"
 makepad-widgets = "1"
 
 [features]
+default = ["tray"]
 tray = ["txtreader-core/tray"]
 
 [target.'cfg(target_os = "linux")'.dependencies]

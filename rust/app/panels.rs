@@ -1,8 +1,6 @@
-use std::path::PathBuf;
-
 use eframe::egui::{self, Button, Frame, Key, Label, Panel, ScrollArea, TextEdit, Ui, Window};
 
-use super::{App, Notice, RuleChange, Tab};
+use super::{App, Notice, OpenRequest, RuleChange, Tab};
 use crate::{book, reader::excerpt};
 use txtreader_core::commands;
 
@@ -27,8 +25,43 @@ fn search_groups(ui: &mut Ui, group: &mut usize, count: usize) -> bool {
     *group != before
 }
 
+fn sidebar_row(ui: &mut Ui, selected: bool, label: &str, height: f32) -> egui::Response {
+    let size = egui::vec2(ui.available_width(), height);
+    let Some((title, excerpt)) = label.split_once('\n') else {
+        return ui.add_sized(
+            size,
+            Button::selectable(selected, label)
+                .right_text("")
+                .truncate(),
+        );
+    };
+    let response = ui.add_sized(size, Button::selectable(selected, ""));
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, label)
+    });
+    let color = ui
+        .style()
+        .interact_selectable(&response, selected)
+        .text_color();
+    let rect = response.rect.shrink2(egui::vec2(8., 4.));
+    for (line, y) in [(title, 0.25), (excerpt, 0.75)] {
+        let galley = egui::WidgetText::from(line).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            rect.width(),
+            egui::TextStyle::Button,
+        );
+        let point = egui::pos2(
+            rect.left(),
+            rect.top() + rect.height() * y - galley.size().y / 2.,
+        );
+        ui.painter().galley(point, galley, color);
+    }
+    response
+}
+
 impl App {
-    pub(super) fn recent(&mut self, ui: &mut Ui) -> Option<PathBuf> {
+    pub(super) fn recent(&mut self, ui: &mut Ui) -> Option<OpenRequest> {
         let mut selected = None;
         if self.history.recent.is_empty() {
             ui.add_enabled(false, Button::new("（无最近文件）"));
@@ -42,7 +75,7 @@ impl App {
                 .on_hover_text(item.path().display().to_string())
                 .clicked()
             {
-                selected = Some(item.path().to_owned());
+                selected = Some(OpenRequest::recent(item));
             }
         }
         let count = self.history.recent.len();
@@ -158,8 +191,8 @@ impl App {
         let reader = self.reader.as_mut().unwrap();
         let marks = &self.history.current().bookmarks;
         let mut remove = None;
-        use crate::history::{MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH};
-        let max = (ui.available_width() - 160.).clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
+        use crate::history::{MIN_READING_WIDTH, MIN_SIDEBAR_WIDTH};
+        let max = (ui.available_width() - MIN_READING_WIDTH).max(MIN_SIDEBAR_WIDTH);
         let (paper, ink) = self.paper_cycle.colors(&self.history.preferences);
         let sidebar = crate::appearance::rgb(
             self.history
@@ -230,7 +263,7 @@ impl App {
                     start = self.search_group * SEARCH_GROUP_SIZE;
                     rows = (count - start).min(SEARCH_GROUP_SIZE);
                 }
-                let row_height = 30.;
+                let row_height = if tab == Tab::Marks { 48. } else { 30. };
                 let focus_mark = self.reveal && tab == Tab::Marks;
                 if self.reveal {
                     let y = selected.unwrap_or_default().saturating_sub(start) as f32
@@ -255,27 +288,23 @@ impl App {
                         };
                         let row = ui
                             .push_id((tab, offset), |ui| {
-                                ui.add_sized(
-                                    [ui.available_width(), row_height],
-                                    Button::selectable(selected == Some(i), &label)
-                                        .right_text("")
-                                        .truncate(),
-                                )
-                                .on_hover_ui(|ui| {
-                                    if tab == Tab::Matches {
-                                        ui.label(
-                                            reader.book.chapters[reader.book.chapter_at(offset)]
+                                sidebar_row(ui, selected == Some(i), &label, row_height)
+                                    .on_hover_ui(|ui| {
+                                        if tab == Tab::Matches {
+                                            ui.label(
+                                                reader.book.chapters
+                                                    [reader.book.chapter_at(offset)]
                                                 .label(),
-                                        );
-                                    }
-                                    ui.label(&label);
-                                    if tab == Tab::Marks {
-                                        ui.label(format!(
-                                            "进度: {:.2}%",
-                                            reader.book.percent(offset)
-                                        ));
-                                    }
-                                })
+                                            );
+                                        }
+                                        ui.label(&label);
+                                        if tab == Tab::Marks {
+                                            ui.label(format!(
+                                                "进度: {:.2}%",
+                                                reader.book.percent(offset)
+                                            ));
+                                        }
+                                    })
                             })
                             .inner;
                         if tab == Tab::Marks && ui.is_rect_visible(row.rect) {

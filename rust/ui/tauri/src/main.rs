@@ -32,6 +32,7 @@ enum Request {
     MarkAt(usize, usize, u64),
     FontFamily(String),
     Delete,
+    DeleteAt(usize, u64),
     Rule(String),
     Tick,
     Resize(f32, f32),
@@ -65,6 +66,7 @@ impl Request {
             },
             Self::FontFamily(name) => Action::FontFamily(name),
             Self::Delete => Action::DeleteMark,
+            Self::DeleteAt(row, revision) => return reader.delete_bookmark(row, revision),
             Self::Rule(s) => Action::Rule(s),
             Self::Tick => Action::Tick,
             Self::Resize(w, h) => Action::Resize {
@@ -197,6 +199,7 @@ fn update(
         }
         if items == screen.items_revision {
             screen.items = Default::default();
+            screen.item_hints = Default::default();
         }
     }
     window.set_title(&screen.title).map_err(|e| e.to_string())?;

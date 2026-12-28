@@ -40,8 +40,8 @@ pub fn stylesheet(s: &txtreader_core::Screen) -> String {
         Theme::Light | Theme::Dark => "",
         Theme::Xp => {
             r#"
-            headerbar { background: linear-gradient(#458ffa, #1462dd 20%, #0a5ad8 65%, #0640ae); }
-            headerbar windowcontrols button { color: white; background: linear-gradient(135deg,#7daaf8,#1c4fc9); border: 1px solid white; border-radius: 3px; padding: 0; margin: 0 1px; }
+            headerbar { min-height: 34px; background: linear-gradient(#3c8cf6, #2d74ea 8%, #1462dd 18%, #0a5ad8 55%, #0853cf 88%, #0640ae); }
+            headerbar windowcontrols button { color: white; background: linear-gradient(135deg,#7daaf8,#1c4fc9); border: 1px solid white; border-radius: 3px; min-width: 26px; min-height: 24px; padding: 0; margin: 0 1px; }
             headerbar windowcontrols button.close { background: linear-gradient(135deg,#ee9c80,#b53a13); }
             headerbar windowcontrols button:hover { box-shadow: inset 0 0 3px white; }
             .tools { background: linear-gradient(#faf9f5,#e3dfcb); }
@@ -55,8 +55,8 @@ pub fn stylesheet(s: &txtreader_core::Screen) -> String {
         }
         Theme::MacOs => {
             r#"
-            headerbar { background: linear-gradient(#f8f8f8,#ccc); }
-            headerbar windowcontrols button { border-radius: 50%; border: 1px solid alpha(black,0.25); padding: 0; min-width: 16px; min-height: 16px; margin: 4px; color: transparent; }
+            headerbar { min-height: 30px; background: linear-gradient(#ededed,#dedede 5%,#cdcdcd); }
+            headerbar windowcontrols button { border-radius: 50%; border: 1px solid alpha(black,0.25); padding: 0; min-width: 16px; min-height: 16px; margin: 1px; color: transparent; }
             headerbar windowcontrols button:hover { color: #2c2525; }
             headerbar windowcontrols button.close { background: linear-gradient(#ff9895,#ff524b); }
             headerbar windowcontrols button.minimize { background: linear-gradient(#ffdf8a,#ffbb22); }

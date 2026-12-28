@@ -17,6 +17,8 @@ slint::slint! {
     export struct Cursor { x:float, y:float }
     export struct Paragraph { content:string, start:int, top:float, heading:bool, bytes:int }
     export struct Tint { x:float, y:float, width:float, height:float }
+    export enum WindowAction { close, minimize, maximize }
+    export struct WindowButton { action: WindowAction, x: float, glyph: string, light:color }
     export struct RecentEntry { name:string, path:string }
     export struct ToolItem {
         index:int, label:string, hint:string, icon:image, enabled:bool,
@@ -31,6 +33,8 @@ slint::slint! {
         in property <bool> dark;
         in property <string> name;
         in property <color> window;
+        in property <color> title;
+        in property <color> title-text;
         in property <color> base;
         in property <color> text;
         in property <color> muted;
@@ -136,6 +140,14 @@ slint::slint! {
         }
     }
     export component Reader inherits Window {
+        no-frame:true;
+        resize-border-width:root.chrome ? 4px : 0px;
+        in property <[WindowButton]> window-buttons;
+        in property <float> button-width;
+        in property <float> button-height;
+        in property <float> title-height;
+        property <length> bar-height: root.chrome ? root.title-height * 1px : 0px;
+        callback window-action(WindowAction);
         in property <string> title-text;
         in property <image> app-icon;
         icon:app-icon;
@@ -147,6 +159,7 @@ slint::slint! {
         in property <color> heading-ink;
         in property <[Paragraph]> paragraphs;
         in property <[string]> items;
+        in property <[string]> item-hints;
         in property <string> empty-hint;
         in property <int> selected;
         in property <[ToolItem]> tools;
@@ -208,6 +221,7 @@ slint::slint! {
         property <[RecentEntry]> files;
         property <length> recent-x;
         callback select-row(int);
+        callback delete-row(int);
         callback key(string,bool,bool);
         callback resize-body(float,float);
         callback search(string);
@@ -317,6 +331,50 @@ slint::slint! {
                 }
             }
             VerticalLayout{
+                if root.chrome:Rectangle {
+                    height:root.bar-height;
+                    background:Skin.xp ? @linear-gradient(180deg,#3c8cf6,#2d74ea 8%,#1462dd 18%,#0a5ad8 55%,#0853cf 88%,#0640ae) :
+                        Skin.mac ? @linear-gradient(180deg,#ededed,#dedede 5%,#cdcdcd) : Skin.title;
+                    WindowMoveArea {
+                        Text {
+                            x:Skin.mac ? 80px : 12px;
+                            width:parent.width - 160px;
+                            vertical-alignment:center;
+                            horizontal-alignment:Skin.mac ? center : left;
+                            text:root.title-text;
+                            color:Skin.title-text;
+                            overflow:elide;
+                        }
+                        TouchArea {double-clicked=>{root.window-action(WindowAction.maximize);}}
+                        for btn in root.window-buttons:Rectangle {
+                            x:Skin.mac ? btn.x * 1px : parent.width + btn.x * 1px;
+                            width:root.button-width * 1px;
+                            height:root.button-height * 1px;
+                            y:(parent.height - self.height)/2;
+                            accessible-role:button;
+                            accessible-label:btn.action==WindowAction.close?"关闭":btn.action==WindowAction.maximize?"最大化或还原":"最小化";
+                            accessible-action-default=>{root.window-action(btn.action);}
+                            Rectangle {
+                                width:Skin.mac ? 14px : parent.width;
+                                height:Skin.mac ? 14px : parent.height;
+                                border-radius:Skin.mac ? 7px : Skin.xp ? 3px : 0px;
+                                border-width:Skin.mac || Skin.xp ? 1px : 0px;
+                                border-color:Skin.xp ? white : Skin.border;
+                                background:Skin.mac ? btn.light : Skin.xp ?
+                                    (btn.action==WindowAction.close ? #d9572f : #3a72e6) :
+                                    hover.has-hover ? (btn.action==WindowAction.close ? #d43c31 : Skin.hover) : transparent;
+                                Text {
+                                    horizontal-alignment:center;
+                                    vertical-alignment:center;
+                                    color:hover.has-hover && btn.action==WindowAction.close && !Skin.mac ? white : Skin.title-text;
+                                    text:Skin.mac && !hover.has-hover ? "" : btn.glyph;
+                                    font-size:Skin.mac ? 11px : 17px;
+                                }
+                            }
+                            hover:=TouchArea {clicked=>{root.window-action(btn.action);}}
+                        }
+                    }
+                }
                 Rectangle{
                     visible:root.chrome || root.searching || root.editing-rule;
                     height:self.visible ? 41px : 0px;
@@ -377,7 +435,7 @@ slint::slint! {
                 }
                 HorizontalLayout{
                     if root.sidebar:VerticalLayout{
-                        width:min(root.sidebar-width * 1px, root.available-width / 2);
+                        width:min(root.sidebar-width * 1px, root.available-width - 166px);
                         spacing:4px;
                         if root.loaded && root.show-tabs:HorizontalLayout{
                             Button{text:"目录";primary:root.current-tab==Command.chapters;clicked=>{root.command(Command.chapters);keys.focus();}}
@@ -401,7 +459,36 @@ slint::slint! {
                                         accessible-action-default=>{root.select-row(i);keys.focus();}
                                         background:i==root.selected ? (Skin.mac ? @linear-gradient(180deg,#4a83cb,#2459a8) : Skin.xp ? Skin.accent : Skin.selected) : touch.has-hover?Skin.hover:transparent;
                                         item-label:=Text{text:item;x:6px;width:parent.width - 12px;horizontal-alignment:left;wrap:word-wrap;color:i==root.selected && (Skin.xp || Skin.mac) ? Skin.accent-text : Skin.xp ? #1c4ba0 : Skin.text;}
-                                        touch:=TouchArea{clicked=>{root.select-row(i);if root.current-tab==Command.marks {marks-focus.focus();} else {keys.focus();}}}
+                                        mark-menu:=PopupWindow {
+                                            x:touch.mouse-x;
+                                            y:touch.mouse-y;
+                                            width:118px;
+                                            height:42px;
+                                            close-policy:close-on-click-outside;
+                                            Button {
+                                                x:4px;y:4px;width:110px;height:34px;
+                                                text:"删除书签";
+                                                clicked=>{mark-menu.close();root.delete-row(i);keys.focus();}
+                                            }
+                                        }
+                                        touch:=TouchArea{
+                                            clicked=>{root.select-row(i);if root.current-tab==Command.marks {marks-focus.focus();} else {keys.focus();}}
+                                            pointer-event(e)=>{
+                                                if root.current-tab==Command.marks && e.button==PointerEventButton.right && e.kind==PointerEventKind.down {
+                                                    mark-menu.show();
+                                                }
+                                            }
+                                        }
+                                        Tooltip {
+                                            Rectangle {
+                                                width:min(500px,detail.preferred-width + 14px);
+                                                height:detail.preferred-height + 10px;
+                                                background:Skin.base;
+                                                border-color:Skin.border;
+                                                border-width:1px;
+                                                detail:=Text{x:7px;width:parent.width - 14px;text:root.item-hints[i];color:Skin.text;wrap:word-wrap;}
+                                            }
+                                        }
                                     }
                                     Rectangle{vertical-stretch:1;}
                                 }
@@ -411,7 +498,6 @@ slint::slint! {
                             Button{enabled:root.prev-group;text:"上一组";clicked=>{root.command(Command.prev-group);keys.focus();}}
                             Button{enabled:root.next-group;text:"下一组";clicked=>{root.command(Command.next-group);keys.focus();}}
                         }
-                        if root.current-tab==Command.marks:Button{enabled:root.selected>=0;text:"删除书签";clicked=>{root.command(Command.delete-mark);keys.focus();}}
                         if root.show-clear:Button{text:root.clear-label;clicked=>{root.command(Command.clear-recent);keys.focus();}}
                     }
                     if root.sidebar:Rectangle {
@@ -422,7 +508,7 @@ slint::slint! {
                             mouse-cursor:ew-resize;
                             moved=>{
                                 if self.pressed {
-                                    root.resize-sidebar(min((self.absolute-position.x + self.mouse-x - self.pressed-x)/1px,root.available-width/2px));
+                                    root.resize-sidebar(min((self.absolute-position.x + self.mouse-x - self.pressed-x)/1px,root.available-width/1px - 166));
                                 }
                             }
                         }
@@ -536,7 +622,7 @@ slint::slint! {
         }
         recent-menu:=PopupWindow {
             x:root.recent-x;
-            y:36px;
+            y:root.bar-height + 36px;
             width:320px;
             height:(max(1,root.files.length) + 1)*30px + 10px;
             close-policy:close-on-click-outside;
@@ -598,7 +684,7 @@ slint::slint! {
         }
         font-popup:=PopupWindow {
             x:(root.width - self.width)/2;
-            y:48px;
+            y:root.bar-height + 48px;
             width:320px;
             height:90px;
             close-policy:close-on-click-outside;
@@ -622,7 +708,7 @@ slint::slint! {
         }
         if root.tooltip!="" && (root.chrome || root.searching):Rectangle{
             x:min(root.tip-x,root.width - self.width - 4px);
-            y:40px;
+            y:root.bar-height + 40px;
             height:26px;
             width:hint-label.preferred-width + 12px;
             background:Skin.base;
@@ -851,6 +937,7 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     ui.set_progress_label(s.progress_label.into());
     if revisions.items.replace(Some(s.items_revision)) != Some(s.items_revision) {
         ui.set_empty_hint(s.empty_hint.into());
+        ui.set_item_hints(strings(s.item_hints.iter().map(|v| v.as_str().into())));
         ui.set_items(strings(s.items.iter().map(|v| v.as_str().into())));
     }
     ui.set_selected(s.selected.map_or(-1, |v| v as i32));
@@ -875,12 +962,39 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
             ),
         );
         ui.set_app_icon(image);
+        use txtreader_core::theme::CaptionButton;
+        let bar = s.theme.caption(0.);
+        ui.set_window_buttons(
+            Rc::new(VecModel::from(
+                bar.buttons
+                    .map(|(kind, x)| {
+                        let (action, glyph) = match kind {
+                            CaptionButton::Close => (WindowAction::Close, "×"),
+                            CaptionButton::Minimize => (WindowAction::Minimize, "−"),
+                            CaptionButton::Maximize => (WindowAction::Maximize, "□"),
+                        };
+                        WindowButton {
+                            action,
+                            x,
+                            glyph: glyph.into(),
+                            light: rgb(kind.light()),
+                        }
+                    })
+                    .to_vec(),
+            ))
+            .into(),
+        );
+        ui.set_button_height(bar.button_height);
+        ui.set_button_width(bar.button_width);
+        ui.set_title_height(bar.height);
         skin.set_mode(s.theme.id().into());
         skin.set_name(s.theme.name().into());
     }
     if theme_changed || skin.get_window() != rgb(p.window) || skin.get_text() != rgb(p.text) {
         skin.set_dark(p.text & 0xff > 0x80);
         skin.set_window(rgb(p.window));
+        skin.set_title(rgb(p.title));
+        skin.set_title_text(rgb(p.title_text));
         skin.set_text(rgb(p.text));
         skin.set_base(rgb(p.base));
         skin.set_muted(rgb(p.muted));
@@ -979,6 +1093,18 @@ impl TextMap {
 
 fn main() -> Result<(), slint::PlatformError> {
     let ui = Reader::new()?;
+    let weak = ui.as_weak();
+    ui.on_window_action(move |action| {
+        let reader = weak.unwrap();
+        let window = reader.window();
+        match action {
+            WindowAction::Close => {
+                window.dispatch_event(slint::platform::WindowEvent::CloseRequested)
+            }
+            WindowAction::Minimize => window.set_minimized(true),
+            WindowAction::Maximize => window.set_maximized(!window.is_maximized()),
+        }
+    });
     let state = Rc::new(RefCell::new(Desktop::new()));
     ui.set_row_width(toolbar::TEXT_WIDTH as f32);
     #[cfg(all(feature = "tray", target_os = "linux"))]
@@ -1042,6 +1168,8 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         EventResult::Propagate
     });
+    let send = dispatch.clone();
+    ui.on_delete_row(move |i| send(Action::DeleteMarkAt(i as usize)));
     let send = dispatch.clone();
     ui.on_select_row(move |i| send(Action::Item(i as usize)));
     let send = dispatch.clone();

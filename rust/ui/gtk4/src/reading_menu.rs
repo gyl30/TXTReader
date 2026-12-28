@@ -80,3 +80,41 @@ pub fn show(body: &gtk::TextView, screen: &Screen, tx: &Sender<Message>, x: i32,
     menu.connect_closed(|popup| popup.unparent());
     menu.popup();
 }
+
+pub fn bookmark_menu(list: &gtk::ListBox, delete: &gtk::Button, tx: Sender<Message>) {
+    let click = gtk::GestureClick::new();
+    click.set_button(gdk::BUTTON_SECONDARY);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let delete = delete.clone();
+    click.connect_pressed(move |gesture, _, x, y| {
+        let Some(list) = gesture.widget().and_downcast::<gtk::ListBox>() else {
+            return;
+        };
+        let Some(row) = list.row_at_y(y as i32).filter(|_| delete.is_visible()) else {
+            return;
+        };
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        let menu = gtk::Popover::new();
+        menu.set_parent(&row);
+        menu.set_pointing_to(Some(&gdk::Rectangle::new(
+            x as i32,
+            y as i32 - row.allocation().y(),
+            1,
+            1,
+        )));
+        let remove = gtk::Button::with_label("删除书签");
+        let tx = tx.clone();
+        let weak = menu.downgrade();
+        let index = row.index() as usize;
+        remove.connect_clicked(move |_| {
+            if let Some(menu) = weak.upgrade() {
+                menu.popdown();
+                let _ = tx.send(Message::Act(Action::DeleteMarkAt(index)));
+            }
+        });
+        menu.set_child(Some(&remove));
+        menu.connect_closed(|popup| popup.unparent());
+        menu.popup();
+    });
+    list.add_controller(click);
+}

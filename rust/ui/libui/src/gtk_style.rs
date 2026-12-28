@@ -1,6 +1,6 @@
 //! Linux 下 libui 的原生控件是 GTK 3 控件。使用它已链接的样式接口，
 //! 其它平台仍保留系统控件，并由跨平台的阅读画布显示主题颜色。
-use libui::controls::{Area, Button, Entry, FontButton, Label, SearchEntry, Table};
+use libui::controls::{Area, Button, Entry, FontButton, Label, SearchEntry, Table, Window};
 use std::ffi::{CString, c_char, c_void};
 use txtreader_core::{
     Screen,
@@ -12,6 +12,14 @@ type Handle = *mut c_void;
 
 #[link(name = "gtk-3")]
 unsafe extern "C" {
+    fn gtk_header_bar_new() -> Handle;
+    fn gtk_header_bar_set_show_close_button(bar: Handle, show: i32);
+    fn gtk_header_bar_set_has_subtitle(bar: Handle, has: i32);
+    fn gtk_header_bar_set_decoration_layout(bar: Handle, layout: *const c_char);
+    fn gtk_window_set_titlebar(window: Handle, bar: Handle);
+    fn gtk_window_get_titlebar(window: Handle) -> Handle;
+    fn gtk_widget_show(widget: Handle);
+    fn gtk_widget_unrealize(widget: Handle);
     fn gtk_css_provider_new() -> Handle;
     fn gtk_css_provider_load_from_data(
         provider: Handle,
@@ -40,7 +48,19 @@ pub struct Style {
 }
 
 impl Style {
-    pub fn new() -> Self {
+    pub fn new(window: &Window) -> Self {
+        unsafe {
+            // libui eagerly realizes the hidden window to query its content size.
+            gtk_widget_unrealize(libui_ffi::uiControlHandle(window.ptr().cast()) as Handle);
+            let bar = gtk_header_bar_new();
+            gtk_header_bar_set_show_close_button(bar, 1);
+            gtk_header_bar_set_has_subtitle(bar, 0);
+            gtk_window_set_titlebar(
+                libui_ffi::uiControlHandle(window.ptr().cast()) as Handle,
+                bar,
+            );
+            gtk_widget_show(bar);
+        }
         // SAFETY: libui 已在主线程初始化。样式对象由此处持有，到 UI 结束之前释放。
         unsafe {
             let screen = gdk_screen_get_default();
@@ -55,9 +75,31 @@ impl Style {
         }
     }
 
-    pub fn apply(&self, s: &Screen) {
+    pub fn apply(&self, s: &Screen, window: &Window) {
         let theme = s.theme;
         let p = theme.reader_palette(s.paper, s.ink);
+        let layout = if theme == Theme::MacOs {
+            c"close,minimize,maximize:"
+        } else {
+            c":minimize,maximize,close"
+        };
+        unsafe {
+            let bar =
+                gtk_window_get_titlebar(libui_ffi::uiControlHandle(window.ptr().cast()) as Handle);
+            gtk_header_bar_set_decoration_layout(bar, layout.as_ptr());
+        }
+        let header = match theme {
+            Theme::Xp => "headerbar { background: linear-gradient(#3c8cf6, #1462dd 18%, #0a5ad8 55%, #0640ae); }
+            headerbar button.titlebutton { color: white; background: linear-gradient(135deg,#7daaf8,#1c4fc9); border: 1px solid white; border-radius: 3px; min-width: 26px; min-height: 24px; }
+            headerbar button.close { background: linear-gradient(135deg,#ee9c80,#b53a13); }",
+            Theme::MacOs => "headerbar { background: linear-gradient(#ededed, #dedede 5%, #cdcdcd); }
+            headerbar button.titlebutton { border-radius: 50%; border: 1px solid alpha(black,0.25); min-width: 16px; min-height: 16px; color: transparent; }
+            headerbar button.titlebutton:hover { color: #2c2525; }
+            headerbar button.close { background: linear-gradient(#ff9895,#ff524b); }
+            headerbar button.minimize { background: linear-gradient(#ffdf8a,#ffbb22); }
+            headerbar button.maximize { background: linear-gradient(#a6e988,#43bd31); }",
+            _ => "",
+        };
         let buttons = match theme {
             Theme::Xp => {
                 "background: linear-gradient(#fff,#ece9d8); border: 1px solid #466090; border-radius: 3px;"
@@ -87,11 +129,15 @@ impl Style {
             #reader-tools entry {{ min-width: 0; min-height: 20px; padding: 0 3px; font-size: 13px; }}
             menuitem:selected, selection {{ color: @contrast; background: @accent; }}
             entry, textview, textview text {{ background: @base; color: @ink; border-color: @edge; }}
+            headerbar {{ min-height: {}px; padding: 0 6px; background: #{:06x}; color: #{:06x}; border: none; box-shadow: none; }}
+            headerbar button.titlebutton {{ padding: 0; margin: 0 1px; background: transparent; color: inherit; border: none; }}
+            headerbar button.titlebutton:hover {{ background: @hover; }}
+            {header}
             treeview.view {{ background: #{:06x}; color: @ink; -GtkTreeView-vertical-separator: 12; }}
             treeview.view:selected {{ background: @accent; color: @contrast; }}
             #reader-status {{ padding: 3px 8px; border-top: 1px solid @edge; }}
             #reader-tools > label {{ color: @edge; padding-top: 6px; }}
-        ",p.window,p.base,p.text,p.accent,p.accent_text,p.hover,p.border,p.frame_width,p.frame,p.muted,p.sidebar);
+        ",p.window,p.base,p.text,p.accent,p.accent_text,p.hover,p.border,p.frame_width,p.frame,p.muted,theme.caption(0.).height,p.title,p.title_text,p.sidebar);
         // SAFETY: 缓冲区长度以字节计，GTK 在此调用内完成解析，不持有 css。
         unsafe {
             gtk_css_provider_load_from_data(
@@ -184,17 +230,6 @@ pub fn setup_view(footer: &libui::controls::HorizontalBox, label: &Label, list: 
             );
         }
         g_list_free(cells);
-    }
-}
-
-pub fn tooltip(list: &Table, title: Option<&String>) {
-    let title = title.and_then(|s| CString::new(s.replace('\0', " ")).ok());
-    // SAFETY: GTK 复制传入的字符串，空指针清除旧提示。
-    unsafe {
-        gtk_widget_set_tooltip_text(
-            libui_ffi::uiControlHandle(list.ptr().cast()) as Handle,
-            title.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
-        );
     }
 }
 
@@ -431,7 +466,7 @@ pub fn tool_button(button: &mut Button, tool: Tool, s: &Screen, compact: bool) {
     }
 }
 
-fn tree(list: &Table) -> Handle {
+pub(super) fn tree(list: &Table) -> Handle {
     // SAFETY: libui 的 uiTable 由一个 GtkScrolledWindow 和直接子控件 GtkTreeView 构成。
     unsafe { gtk_bin_get_child(libui_ffi::uiControlHandle(list.ptr().cast()) as Handle) }
 }

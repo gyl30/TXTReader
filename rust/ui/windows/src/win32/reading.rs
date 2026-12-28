@@ -234,3 +234,46 @@ pub(super) fn recent(owner: HWND, anchor: HWND, s: &Screen) -> Result<Option<Act
     }
     result
 }
+
+pub(super) fn row_at(list: HWND, point: LPARAM) -> Option<usize> {
+    unsafe {
+        let hit = SendMessageW(list, LB_ITEMFROMPOINT, None, Some(point)).0;
+        if hit >> 16 != 0 {
+            return None;
+        }
+        let row = hit as usize & 0xffff;
+        let mut bounds = RECT::default();
+        let ok = SendMessageW(
+            list,
+            LB_GETITEMRECT,
+            Some(WPARAM(row)),
+            Some(LPARAM(&raw mut bounds as isize)),
+        )
+        .0;
+        let p = POINT {
+            x: point.0 as i16 as i32,
+            y: (point.0 >> 16) as i16 as i32,
+        };
+        (ok > 0 && PtInRect(&bounds, p).as_bool()).then_some(row)
+    }
+}
+
+pub(super) fn delete_popup(hwnd: HWND, pos: POINT) -> Result<bool> {
+    unsafe {
+        let menu = CreatePopupMenu()?;
+        let result = AppendMenuW(menu, MF_STRING, 1, w!("删除书签")).map(|_| {
+            TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                pos.x,
+                pos.y,
+                None,
+                hwnd,
+                None,
+            )
+            .0 == 1
+        });
+        DestroyMenu(menu)?;
+        result
+    }
+}

@@ -176,6 +176,7 @@ impl Ui {
         let previous = action(&footer, tx, "上组", Action::ListPage(-1));
         let next = action(&footer, tx, "下组", Action::ListPage(1));
         let delete = action(&footer, tx, "删除书签", Action::DeleteMark);
+        reading_menu::bookmark_menu(&list, &delete, tx.clone());
         let clear = action(&footer, tx, "清空最近", Action::ClearRecent);
         sidebar.append(&footer);
         middle.set_start_child(Some(&sidebar));
@@ -514,15 +515,17 @@ impl Ui {
             hint.set_wrap(true);
             hint.set_margin_top(12);
             self.list.set_placeholder(Some(&hint));
-            for item in s.items.iter() {
+            for (item, hint) in s.items.iter().zip(s.item_hints.iter()) {
                 let label = Label::new(Some(item));
-                label.set_tooltip_text(Some(item));
+                let row = gtk::ListBoxRow::new();
+                row.set_tooltip_text(Some(hint));
                 label.set_xalign(0.);
                 label.set_margin_start(8);
                 label.set_margin_top(5);
                 label.set_margin_bottom(5);
                 label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                self.list.append(&label);
+                row.set_child(Some(&label));
+                self.list.append(&row);
             }
         }
         self.list.select_row(

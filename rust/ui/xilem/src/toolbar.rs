@@ -15,7 +15,13 @@ use xilem::{
 // Masonry has no built-in tooltip. Attach command identities to actual buttons so
 // hover hit testing follows the layout, even with DPI changes or disabled commands.
 #[derive(Default, Clone, PartialEq)]
-struct Hint(Option<Tool>);
+pub(super) struct Hint(pub Option<Target>);
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Target {
+    Tool(Tool),
+    Item(usize),
+}
+pub(super) type Hover = (Target, f64, f64);
 impl Property for Hint {
     fn static_default() -> &'static Self {
         &Hint(None)
@@ -23,12 +29,13 @@ impl Property for Hint {
 }
 impl HasProperty<Hint> for Button {}
 
-pub(super) fn hovered(node: WidgetRef<'_, dyn Widget>) -> Option<(Tool, f64)> {
+pub(super) fn hovered(node: WidgetRef<'_, dyn Widget>) -> Option<Hover> {
     if !node.ctx().has_hovered() {
         return None;
     }
     if let Some(tool) = node.get_prop::<Hint>().0 {
-        return Some((tool, node.ctx().window_origin().x));
+        let origin = node.ctx().window_origin();
+        return Some((tool, origin.x, origin.y + node.ctx().size().height));
     }
     node.children().into_iter().find_map(hovered)
 }
@@ -121,7 +128,7 @@ pub(super) fn view(s: &mut State, screen: &Screen, c: Controls) -> impl WidgetVi
                     _ => s.desktop.dispatch(tool.action().unwrap()),
                 })
                 .disabled(!enabled)
-                .prop(Hint(Some(tool)))
+                .prop(Hint(Some(Target::Tool(tool))))
                 .padding(0.)
                 .border_width(1.)
                 .border_color(Color::TRANSPARENT)
@@ -233,7 +240,15 @@ pub(super) fn recent_menu(s: &Screen, c: Controls, width: f32) -> impl WidgetVie
         45.
     };
     flex_col((
-        FlexSpacer::Fixed(f64::from(toolbar::HEIGHT).px()),
+        FlexSpacer::Fixed(
+            (f64::from(toolbar::HEIGHT)
+                + if s.fullscreen {
+                    0.
+                } else {
+                    f64::from(s.theme.caption(width).height)
+                })
+            .px(),
+        ),
         flex_row((FlexSpacer::Fixed(left.px()), menu)).gap(0.px()),
     ))
     .gap(0.px())

@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod chrome;
 mod events;
 mod page;
 mod toolbar;
@@ -21,7 +22,8 @@ use xilem::{
 struct State {
     desktop: Desktop,
     icons: toolbar::Icons,
-    hint: Option<(txtreader_core::toolbar::Tool, f64)>,
+    hint: Option<toolbar::Hover>,
+    mark_menu: Option<(u64, usize, f64)>,
     query: String,
     rule: String,
     family: String,
@@ -38,6 +40,7 @@ struct State {
 
 impl State {
     fn dismiss_recent(&mut self) {
+        self.mark_menu = None;
         if self.recent {
             self.desktop.dispatch(Action::CancelClearRecent);
             self.recent = false;
@@ -210,21 +213,22 @@ fn editor(s: &State, mode: Editor, c: Controls) -> impl WidgetView<State> + use<
 fn view(state: &mut State) -> impl WidgetView<State> + use<> {
     let margin = (state.desktop.preferences().font_size * 0.8).min(40.);
     let side = if state.desktop.sidebar_visible() {
-        state
-            .desktop
-            .preferences()
-            .sidebar_width
-            .min(state.size.0 / 2.)
-            + 8.
+        txtreader_core::history::sidebar_width(
+            state.desktop.preferences().sidebar_width,
+            state.size.0 - 24.,
+        ) + 8.
     } else {
         0.
     };
-    let bars = if state.desktop.fullscreen() { 0. } else { 71. }
-        + if state.desktop.fullscreen() && (state.searching || state.editor.is_some()) {
-            42.
-        } else {
-            0.
-        };
+    let bars = if state.desktop.fullscreen() {
+        0.
+    } else {
+        71. + state.desktop.preferences().theme.caption(0.).height
+    } + if state.desktop.fullscreen() && (state.searching || state.editor.is_some()) {
+        42.
+    } else {
+        0.
+    };
     state.desktop.dispatch(Action::Resize {
         width: state.size.0 - side - 30. - 2. * margin,
         height: state.size.1 - bars,
@@ -265,7 +269,7 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
             } else {
                 p.text
             };
-            button(
+            xilem::view::button_any_pointer(
                 sized_box(
                     label(title.clone())
                         .text_size(14.)
@@ -273,11 +277,22 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
                         .prop(LineBreaking::WordWrap),
                 )
                 .expand_width(),
-                move |s: &mut State| {
-                    s.desktop.dispatch(Action::Item(i));
-                    s.mark_focus = s.desktop.tab() == Tab::Marks;
+                move |s: &mut State, pointer| {
+                    use xilem::masonry::core::PointerButton;
+                    match pointer {
+                        Some(PointerButton::Secondary) if s.desktop.tab() == Tab::Marks => {
+                            let y = s.hint.map_or(120., |(_, _, y)| y);
+                            s.mark_menu = Some((s.desktop.screen().items_revision, i, y));
+                        }
+                        None | Some(PointerButton::Primary) => {
+                            s.desktop.dispatch(Action::Item(i));
+                            s.mark_focus = s.desktop.tab() == Tab::Marks;
+                        }
+                        _ => {}
+                    }
                 },
             )
+            .prop(toolbar::Hint(Some(toolbar::Target::Item(i))))
             .padding(Padding::from_vh(5., 8.))
             .border_width(0.)
             .active_background_color(color(p.selected))
@@ -302,7 +317,6 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
                     c.command(&screen, "下组", Action::ListPage(1)),
                 ))
             }),
-            (screen.tab == Tab::Marks).then(|| c.command(&screen, "删除书签", Action::DeleteMark)),
             screen
                 .enabled(&Action::ClearRecent)
                 .then(|| c.command(&screen, screen.clear_label(), Action::ClearRecent)),
@@ -354,13 +368,14 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
                 .min_bar_area(8.px())
                 .min_size(
                     f64::from(txtreader_core::history::MIN_SIDEBAR_WIDTH).px(),
-                    f64::from((available / 2.).max(available - 600.)).px(),
+                    f64::from(txtreader_core::history::MIN_READING_WIDTH).px(),
                 ),
         )
     } else {
         xilem::core::one_of::OneOf2::B(paper)
     };
     let main = flex_col((
+        (!screen.fullscreen).then(|| chrome::caption(&screen, c)),
         (state.editor.is_none() && (!screen.fullscreen || state.searching))
             .then(|| toolbar::view(state, &screen, c)),
         state.editor.map(|mode| editor(state, mode, c)),
@@ -398,25 +413,52 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
     .gap(0.px())
     .cross_axis_alignment(CrossAxisAlignment::Fill)
     .padding(Padding::horizontal(4.));
+    if state
+        .mark_menu
+        .is_some_and(|(rev, _, _)| !screen.sidebar || rev != screen.items_revision)
+    {
+        state.mark_menu = None;
+    }
+    let anchor = |x: f64, y: f64| {
+        UnitPoint::new(
+            (x / f64::from(state.size.0).max(1.)).clamp(0., 1.),
+            (y / (f64::from(state.size.1) - 64.).max(1.)).clamp(0., 1.),
+        )
+    };
     let hint = state
         .hint
-        .filter(|_| !state.recent && (!screen.fullscreen || state.searching))
-        .map(|(tool, x)| {
-            let tip = sized_box(toolbar::caption(
-                tool.hint(screen.scrolling, screen.dynamic),
-                p.text,
-            ))
+        .filter(|_| !state.recent && state.mark_menu.is_none())
+        .and_then(|(target, x, y)| {
+            let (text, x) = match target {
+                toolbar::Target::Tool(tool) => {
+                    (tool.hint(screen.scrolling, screen.dynamic).to_owned(), x)
+                }
+                toolbar::Target::Item(i) => {
+                    (screen.item_hints.get(i)?.clone(), f64::from(side) + 10.)
+                }
+            };
+            let tip = sized_box(
+                label(text)
+                    .text_size(13.)
+                    .color(color(p.text))
+                    .prop(LineBreaking::WordWrap),
+            )
             .padding(5.)
             .background_color(color(p.base))
             .border_color(color(p.border))
             .border_width(1.);
-            let anchor = UnitPoint::new(
-                (x / f64::from(state.size.0).max(1.)).clamp(0., 1.),
-                (42. / (f64::from(state.size.1) - 28.).max(1.)).min(1.),
-            );
-            xilem::view::zstack_item(tip, anchor)
+            Some(xilem::view::zstack_item(tip, anchor(x, y + 6.)))
         });
-    let dismiss = state.recent.then(|| {
+    let mark_menu = state.mark_menu.map(|(_, i, y)| {
+        xilem::view::zstack_item(
+            c.button("删除书签", false, true, move |s| {
+                s.mark_menu = None;
+                s.desktop.dispatch(Action::DeleteMarkAt(i));
+            }),
+            anchor(60., y),
+        )
+    });
+    let dismiss = (state.recent || state.mark_menu.is_some()).then(|| {
         button(sized_box(label("")).expand(), State::dismiss_recent)
             .padding(0.)
             .border_width(0.)
@@ -426,7 +468,7 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
     let recent = state
         .recent
         .then(|| toolbar::recent_menu(&screen, c, state.size.0));
-    let main = zstack((main, hint, dismiss, recent)).alignment(UnitPoint::TOP_LEFT);
+    let main = zstack((main, hint, dismiss, recent, mark_menu)).alignment(UnitPoint::TOP_LEFT);
     let main = sized_box(main)
         .expand()
         .background_color(color(p.window))
@@ -467,6 +509,7 @@ fn main() -> Result<(), xilem::winit::error::EventLoopError> {
         size: (1024., 768.),
         icons: toolbar::Icons::default(),
         hint: None,
+        mark_menu: None,
         events: events.clone(),
         rule: desktop.screen().rule,
         family: desktop.screen().font_family,
@@ -481,6 +524,7 @@ fn main() -> Result<(), xilem::winit::error::EventLoopError> {
         searching: false,
     };
     let window = WindowOptions::new("TXTReader · Xilem")
+        .with_decorations(false)
         .with_initial_window_icon(events::icon(theme))
         .with_initial_inner_size(LogicalSize::new(1024., 768.))
         .with_min_inner_size(LogicalSize::new(720., 430.));
@@ -505,5 +549,8 @@ fn main() -> Result<(), xilem::winit::error::EventLoopError> {
         mods: Default::default(),
         scale: 1.,
         hover: None,
+        pointer: (0., 0.),
+        edge: None,
+        last_press: None,
     })
 }

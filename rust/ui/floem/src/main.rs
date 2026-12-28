@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod chrome;
 mod skin;
 mod toolbar;
 use floem::{
@@ -21,7 +22,9 @@ fn main() -> std::process::ExitCode {
         return status;
     }
     let core = Desktop::new();
-    let mut config = WindowConfig::default().size((1024., 768.));
+    let mut config = WindowConfig::default()
+        .undecorated(true)
+        .size((1024., 768.));
     if let Ok(icon) =
         floem::window::Icon::from_rgba(core.screen().theme.app_icon().to_vec(), 32, 32)
     {
@@ -45,6 +48,7 @@ struct Model {
     typing: RwSignal<bool>,
     searching: RwSignal<bool>,
     was_maximized: RwSignal<bool>,
+    window_width: RwSignal<f32>,
     page: ViewId,
     list: RwSignal<Option<ViewId>>,
     edit: ViewId,
@@ -96,12 +100,8 @@ impl Model {
         let Some(window) = self.page.window_id() else {
             return;
         };
-        // On Linux floem-winit 0.29 exposes global coordinates only for X11,
-        // where WindowId is the XID. Wayland uses a surface pointer instead.
         #[cfg(target_os = "linux")]
-        if window.position_of_content_on_screen().is_some()
-            && let Ok(xid) = u32::try_from(u64::from(window))
-        {
+        if let Some(xid) = chrome::xid(window) {
             if let Err(error) = txtreader_core::x11::set_fullscreen(xid, enabled) {
                 eprintln!("切换全屏失败，{error}");
             }
@@ -297,7 +297,10 @@ impl Model {
                 }
             });
         let left = if compact { 33. } else { 45. };
-        let top = f64::from(txtreader_core::toolbar::HEIGHT);
+        let top = f64::from(txtreader_core::toolbar::HEIGHT)
+            + self
+                .screen
+                .with_untracked(|a| f64::from(a.theme.caption(0.).height));
         action::show_context_menu(menu.separator().entry(clear), Some((left, top).into()));
     }
 
@@ -328,7 +331,10 @@ impl Model {
                     && let Some(layout) = id.get_layout()
                 {
                     self.dispatch(Action::SidebarWidth(
-                        layout.location.x + point.x as f32 - offset - 1.,
+                        txtreader_core::history::sidebar_width(
+                            layout.location.x + point.x as f32 - offset - 1.,
+                            self.window_width.get_untracked() - 12.,
+                        ),
                     ));
                 }
             })
@@ -345,7 +351,7 @@ impl Model {
             },
             |item| item.clone(),
             move |(i, title)| {
-                text(title)
+                let row = text(title)
                     .style(move |st| {
                         s.with(|a| {
                             skin::item(
@@ -372,12 +378,27 @@ impl Model {
                             }
                         },
                     )
+                    .on_event_stop(EventListener::SecondaryClick, move |_| {
+                        if s.with_untracked(|a| a.tab == Tab::Marks) {
+                            let revision = s.with_untracked(|a| a.items_revision);
+                            let delete = MenuItem::new("删除书签").action(move || {
+                                if s.with_untracked(|a| a.items_revision == revision) {
+                                    self.dispatch(Action::DeleteMarkAt(i));
+                                }
+                            });
+                            action::show_context_menu(Menu::new("").entry(delete), None);
+                        }
+                    })
                     .on_click_stop(move |_| {
                         self.dispatch(Action::Item(i));
                         if !s.with_untracked(|a| a.tab == Tab::Marks) {
                             self.page.request_focus();
                         }
-                    })
+                    });
+                floem::views::tooltip(row, move || {
+                    text(s.with_untracked(|a| a.item_hints.get(i).cloned().unwrap_or_default()))
+                })
+                .style(|st| st.width_full())
             },
         )
         .style(|s| s.flex_col().width_full());
@@ -408,10 +429,6 @@ impl Model {
                 ("下组", Action::ListPage(1)),
             ])
             .style(move |st| st.apply_if(!s.with(Screen::paged), |st| st.hide())),
-            button("删除书签")
-                .disabled(move || !s.with(|s| s.enabled(&Action::DeleteMark)))
-                .action(move || self.dispatch(Action::DeleteMark))
-                .style(move |st| st.apply_if(s.with(|s| s.tab != Tab::Marks), |st| st.hide())),
             button(label(move || s.with(Screen::clear_label)))
                 .action(move || self.dispatch(Action::ClearRecent))
                 .style(move |st| {
@@ -419,14 +436,17 @@ impl Model {
                 }),
         ))
         .style(move |st| {
-            st.width(s.with(|s| s.sidebar_width))
-                .max_width(50.pct())
-                .background(color(
-                    s.with(|a| a.theme.reader_palette(a.paper, a.ink).sidebar),
-                ))
-                .height_full()
-                .gap(7)
-                .apply_if(!s.with(|s| s.sidebar), |st| st.hide())
+            st.width(txtreader_core::history::sidebar_width(
+                s.with(|s| s.sidebar_width),
+                self.window_width.get() - 12.,
+            ))
+            .flex_shrink(0.)
+            .background(color(
+                s.with(|a| a.theme.reader_palette(a.paper, a.ink).sidebar),
+            ))
+            .height_full()
+            .gap(7)
+            .apply_if(!s.with(|s| s.sidebar), |st| st.hide())
         })
     }
 }
@@ -675,6 +695,7 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
     let page = container(floem::views::clip(reading).style(|st| st.size_full().justify_center()))
         .keyboard_navigable();
     let model = Model {
+        window_width: RwSignal::new(1024.),
         core: RwSignal::new(core),
         screen: s,
         input,
@@ -901,7 +922,9 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
     });
     tick(model);
     model.page.request_focus();
+    use floem::window::ResizeDirection::*;
     v_stack((
+        model.caption(),
         toolbar,
         h_stack((model.sidebar(), model.splitter(), page)).style(|st| {
             st.width_full()
@@ -911,6 +934,14 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
                 .min_height(0)
         }),
         bottom,
+        model.edge(North),
+        model.edge(South),
+        model.edge(East),
+        model.edge(West),
+        model.edge(NorthEast),
+        model.edge(NorthWest),
+        model.edge(SouthEast),
+        model.edge(SouthWest),
     ))
     .style(move |st| {
         s.with(|a| skin::window(st, a, !a.fullscreen))
@@ -919,6 +950,7 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
     })
     .on_resize(move |r| {
         use txtreader_core::toolbar::{MIN_HEIGHT, MIN_WIDTH};
+        model.window_width.set(r.width() as f32);
         let w = r.width().max(f64::from(MIN_WIDTH));
         let h = r.height().max(f64::from(MIN_HEIGHT));
         if r.width() > 0. && r.height() > 0. && (w > r.width() || h > r.height()) {

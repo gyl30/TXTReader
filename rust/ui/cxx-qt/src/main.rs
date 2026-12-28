@@ -200,9 +200,7 @@ impl Model {
     }
 
     fn open_recent(&mut self, i: usize) {
-        if let Some(record) = self.0.recent().get(i) {
-            self.0.dispatch(Action::Open(record.path().to_owned()));
-        }
+        self.0.dispatch(Action::OpenRecent(i));
     }
 
     fn flush(&mut self) {

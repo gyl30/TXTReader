@@ -10,7 +10,6 @@ use crate::{
 use std::{
     collections::VecDeque,
     ops::Range,
-    path::PathBuf,
     sync::{Arc, OnceLock},
     time::Instant,
 };
@@ -205,10 +204,16 @@ impl Page {
 }
 
 #[derive(Default)]
+struct SidebarItems {
+    labels: Arc<Vec<String>>,
+    hints: Arc<Vec<String>>,
+}
+
+#[derive(Default)]
 struct ViewCache {
     visible: crate::VisiblePage,
     match_scroll: Option<f32>,
-    items: OnceLock<Arc<Vec<String>>>,
+    items: OnceLock<SidebarItems>,
     recent_files: OnceLock<Arc<Vec<crate::RecentFile>>>,
     page: OnceLock<Page>,
     items_revision: u64,
@@ -297,8 +302,10 @@ impl Desktop {
         }
     }
 
-    fn open(&mut self, path: PathBuf) {
-        self.start_open(OpenRequest::new(&self.history, path));
+    fn open_recent(&mut self, index: usize) {
+        if let Some(record) = self.history.recent.get(index) {
+            self.start_open(OpenRequest::recent(record));
+        }
     }
 
     fn start_open(&mut self, request: OpenRequest) {
@@ -310,7 +317,7 @@ impl Desktop {
     }
 
     #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
-    fn open_with_session(&mut self, path: PathBuf, session: TraySession) {
+    fn open_with_session(&mut self, path: std::path::PathBuf, session: TraySession) {
         let request = OpenRequest::new(&self.history, path);
         self.opening.submit(move || {
             let result = request.run();
@@ -472,7 +479,7 @@ impl Desktop {
         }
         let i = i + self.list_base;
         if self.tab == Tab::Recent {
-            self.open(self.history.recent[i].path().to_owned());
+            self.open_recent(i);
             return;
         }
         let Some(r) = &mut self.reading else { return };
@@ -502,6 +509,12 @@ impl Desktop {
 
     pub fn recent(&self) -> &[crate::history::Record] {
         &self.history.recent
+    }
+
+    pub fn delete_bookmark(&mut self, row: usize, items_revision: u64) {
+        if self.cache.items_revision == items_revision {
+            self.dispatch(Action::DeleteMarkAt(row));
+        }
     }
 
     pub fn report_visible(&self, revision: u64, end: usize) {
@@ -554,12 +567,6 @@ impl Desktop {
     pub fn dispatch(&mut self, action: Action) {
         use Action::*;
         let action = match action {
-            OpenRecent(index) => {
-                let Some(record) = self.history.recent.get(index) else {
-                    return;
-                };
-                Open(record.path().to_owned())
-            }
             CancelClearRecent => {
                 self.clear_pending = false;
                 return;
@@ -624,7 +631,10 @@ impl Desktop {
         let list_changed = new_book
             || new_search
             || (self.tab == crate::Tab::Marks
-                && matches!(action, ToggleMark | ToggleMarkAt { .. } | DeleteMark));
+                && matches!(
+                    action,
+                    ToggleMark | ToggleMarkAt { .. } | DeleteMark | DeleteMarkAt(_)
+                ));
         if !matches!(action, ClearRecent | Tick | Resize { .. } | SidebarWidth(_)) {
             self.clear_pending = false;
         }
@@ -632,10 +642,18 @@ impl Desktop {
         let changed_book = new_book
             || matches!(
                 action,
-                Open(_) | Item(_) | ToggleMark | ToggleMarkAt { .. } | DeleteMark | ClearRecent
+                Open(_)
+                    | OpenRecent(_)
+                    | Item(_)
+                    | ToggleMark
+                    | ToggleMarkAt { .. }
+                    | DeleteMark
+                    | DeleteMarkAt(_)
+                    | ClearRecent
             );
         match action {
-            Open(path) => self.open(path),
+            Open(path) => self.start_open(OpenRequest::new(&self.history, path)),
+            OpenRecent(index) => self.open_recent(index),
             Rule(rule) => return self.apply_rule(rule),
             Search(query) => {
                 if let Some(r) = &self.reading
@@ -659,8 +677,7 @@ impl Desktop {
             Item(i) => self.item(i, &layout),
             ToggleSidebar if self.reading.is_some() => prefs.sidebar = !prefs.sidebar,
             SidebarWidth(width) if width.is_finite() => {
-                prefs.sidebar_width =
-                    width.clamp(history::MIN_SIDEBAR_WIDTH, history::MAX_SIDEBAR_WIDTH)
+                prefs.sidebar_width = width.max(history::MIN_SIDEBAR_WIDTH)
             }
             FontFamily(name) => prefs.font_family = name,
             Font(n) => prefs.font_size = history::FONT_SIZE.adjust(prefs.font_size, n),
@@ -770,7 +787,8 @@ impl Desktop {
         let text = &r.book.text;
         let marks = self.history.current().bookmarks.len();
         let follow_selection = match self.tab {
-            crate::Tab::Chapters | crate::Tab::Marks => true,
+            crate::Tab::Chapters => true,
+            crate::Tab::Marks => !matches!(action, DeleteMarkAt(_)),
             crate::Tab::Matches => matches!(action, NextMatch(_)),
             crate::Tab::Recent => false,
         };
@@ -870,6 +888,19 @@ impl Desktop {
                 self.history
                     .current_mut()
                     .toggle_bookmark(page.source(line.start)..page.source(line.end));
+                self.dirty = true;
+            }
+            DeleteMarkAt(row) if self.tab == crate::Tab::Marks && sidebar => {
+                if row >= LIST_SIZE || self.list_base + row >= marks {
+                    return;
+                }
+                self.history
+                    .current_mut()
+                    .bookmarks
+                    .remove(self.list_base + row);
+                if marks == self.list_base + 1 {
+                    self.list_base = self.list_base.saturating_sub(LIST_SIZE);
+                }
                 self.dirty = true;
             }
             DeleteMark if self.tab == crate::Tab::Marks && sidebar => {
@@ -1027,34 +1058,45 @@ impl Desktop {
         self.history.recent.len()
     }
 
-    fn list_items(&self, end: usize) -> Arc<Vec<String>> {
-        self.cache
-            .items
-            .get_or_init(|| {
-                let items = if self.tab == Tab::Recent {
-                    self.history
-                        .recent
-                        .iter()
-                        .map(|record| record.display_name().to_owned())
-                        .collect()
-                } else if let Some(r) = &self.reading {
-                    let text = &r.book.text;
-                    (self.list_base..end)
-                        .map(|i| match self.tab {
-                            Tab::Chapters => r.book.chapters[i].label().to_owned(),
-                            Tab::Marks => {
-                                r.book.bookmark_label(self.history.current().bookmarks[i])
-                            }
-                            Tab::Matches => excerpt(text, r.search.hits.get(i).unwrap()),
-                            Tab::Recent => unreachable!(),
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                Arc::new(items)
-            })
-            .clone()
+    fn list_items(&self, end: usize) -> &SidebarItems {
+        self.cache.items.get_or_init(|| {
+            let (labels, hints) = (self.list_base..end)
+                .map(|i| {
+                    if self.tab == Tab::Recent {
+                        let record = &self.history.recent[i];
+                        return (
+                            record.display_name().to_owned(),
+                            record.path().display().to_string(),
+                        );
+                    }
+                    let r = self.reading.as_ref().unwrap();
+                    match self.tab {
+                        Tab::Chapters => {
+                            let title = r.book.chapters[i].label().to_owned();
+                            (title.clone(), title)
+                        }
+                        Tab::Marks => {
+                            let offset = self.history.current().bookmarks[i];
+                            let label = r.book.bookmark_label(offset);
+                            let hint = format!("{label}\n进度: {:.2}%", r.book.percent(offset));
+                            (label, hint)
+                        }
+                        Tab::Matches => {
+                            let offset = r.search.hits.get(i).unwrap();
+                            let title = r.book.chapters[r.book.chapter_at(offset)].label();
+                            let label = excerpt(&r.book.text, offset);
+                            let hint = format!("{title}\n{label}");
+                            (label, hint)
+                        }
+                        Tab::Recent => unreachable!(),
+                    }
+                })
+                .unzip();
+            SidebarItems {
+                labels: Arc::new(labels),
+                hints: Arc::new(hints),
+            }
+        })
     }
 
     pub fn screen(&self) -> Screen {
@@ -1062,6 +1104,7 @@ impl Desktop {
         let (paper, ink) = self.paper_cycle.colors(prefs);
         let end = (self.list_base + LIST_SIZE).min(self.count());
         let colors = background::highlights(prefs, paper);
+        let items = self.list_items(end);
         let mut screen = Screen {
             title: "TXTReader".into(),
             body: String::new(),
@@ -1072,7 +1115,8 @@ impl Desktop {
             chapter_label: "就绪".into(),
             progress_label: "进度: --%".into(),
             search_label: String::new(),
-            items: self.list_items(end),
+            items: items.labels.clone(),
+            item_hints: items.hints.clone(),
             empty_hint: match self.tab {
                 Tab::Marks if end == 0 => crate::commands::EMPTY_BOOKMARKS,
                 Tab::Matches if end == 0 => crate::commands::EMPTY_MATCHES,

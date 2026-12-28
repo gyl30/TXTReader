@@ -53,17 +53,21 @@ impl Reader {
                 p.accent,
             );
         }
-        self.canvas.label(
-            Bounds(x + 4., y, w - 5., h),
-            label,
-            if !enabled {
-                p.muted
-            } else if selected && !(flat && entry) {
-                p.accent_text
-            } else {
-                p.text
-            },
-        );
+        let ink = if !enabled {
+            p.muted
+        } else if selected && !(flat && entry) {
+            p.accent_text
+        } else {
+            p.text
+        };
+        if let Some((title, detail)) = label.split_once('\n') {
+            self.canvas
+                .label(Bounds(x + 4., y, w - 5., h / 2.), title, ink);
+            self.canvas
+                .label(Bounds(x + 4., y + h / 2., w - 5., h / 2.), detail, ink);
+        } else {
+            self.canvas.label(Bounds(x + 4., y, w - 5., h), label, ink);
+        }
         if enabled {
             self.controls.push((area, control));
         }
@@ -105,7 +109,8 @@ impl Reader {
         }
         let tab_height = if state.show_tabs() { 38. } else { 4. };
         let footer = state.paged() || matches!(state.tab, Panel::Recent | Panel::Marks);
-        let count = ((h - tab_height - if footer { 34. } else { 0. }) / 32.) as usize;
+        let row = if state.tab == Panel::Marks { 48. } else { 32. };
+        let count = ((h - tab_height - if footer { 34. } else { 0. }) / row) as usize;
         if !state.empty_hint.is_empty() {
             for (i, line) in state.empty_hint.lines().enumerate() {
                 self.canvas.label(
@@ -133,9 +138,9 @@ impl Reader {
                 state,
                 Bounds(
                     10.,
-                    top + tab_height + (i - self.list_offset) as f32 * 32.,
+                    top + tab_height + (i - self.list_offset) as f32 * row,
                     self.sidebar - 20.,
-                    30.,
+                    row - 2.,
                 ),
                 title,
                 Control::Run(Item(i)),
@@ -307,7 +312,7 @@ impl Reader {
             top += 40.;
         }
         self.sidebar = if self.desktop.sidebar_visible() {
-            prefs.sidebar_width.min(width * 0.5)
+            txtreader_core::history::sidebar_width(prefs.sidebar_width, width)
         } else {
             0.
         };

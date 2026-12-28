@@ -1,4 +1,7 @@
+mod revision;
+
 use crate::{background::PAPERS, theme::Theme};
+use revision::{Revision, Samples};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
@@ -11,7 +14,13 @@ use tempfile::NamedTempFile;
 
 const RECENT_LIMIT: usize = 10;
 pub const MIN_SIDEBAR_WIDTH: f32 = 160.;
-pub const MAX_SIDEBAR_WIDTH: f32 = 600.;
+pub const MIN_READING_WIDTH: f32 = 160.;
+
+pub fn sidebar_width(requested: f32, available: f32) -> f32 {
+    let maximum = (available - MIN_READING_WIDTH).max(MIN_SIDEBAR_WIDTH);
+    requested.clamp(MIN_SIDEBAR_WIDTH, maximum)
+}
+
 pub const SIDEBAR_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -209,6 +218,8 @@ pub struct Record {
     pub encoding: Option<String>,
     pub(crate) digest: String,
     length: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    samples: Option<Samples>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     content_only: bool,
 }
@@ -360,9 +371,7 @@ impl History {
         } else {
             DEFAULT_SPEED
         };
-        prefs.sidebar_width = prefs
-            .sidebar_width
-            .clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
+        prefs.sidebar_width = prefs.sidebar_width.max(MIN_SIDEBAR_WIDTH);
         // Older versions could archive stale progress even while a newer copy
         // was still listed or open. Reconcile those copies before detaching it.
         history.reconcile_archive(RECENT_LIMIT);
@@ -399,21 +408,39 @@ impl History {
 
     pub(crate) fn open_hashed(&mut self, path: PathBuf, text: &str, rule: String, digest: String) {
         self.archive_detached();
-        let previous = self
-            .recent
-            .iter()
-            .chain(self.archive.iter().rev())
-            .find(|record| record.digest == digest)
+        let latest = |digest: &str| {
+            self.recent
+                .iter()
+                .chain(self.archive.iter().rev())
+                .find(|record| record.digest == digest)
+        };
+        let previous = latest(&digest)
+            .map(|r| (r, Revision::default()))
             .or_else(|| {
-                self.lookup(&path)
-                    .filter(|record| record.was_extended(&path, text))
+                let original = self.lookup(&path)?;
+                let record = latest(&original.digest)?;
+                let revision = if original.was_extended(&path, text) {
+                    Revision::default()
+                } else {
+                    record.samples.as_ref()?.revision(record.length, text)?
+                };
+                Some((record, revision))
             });
         let mut position = 0;
         let mut bookmarks = Vec::new();
-        if let Some(record) = previous {
-            position = text.floor_char_boundary(record.position.min(text.len().saturating_sub(1)));
-            bookmarks.clone_from(&record.bookmarks);
-            bookmarks.retain(|&offset| offset < text.len() && text.is_char_boundary(offset));
+        if let Some((record, revision)) = previous {
+            position = text.floor_char_boundary(
+                revision
+                    .map(text, record.position)
+                    .min(text.len().saturating_sub(1)),
+            );
+            bookmarks.extend(
+                record
+                    .bookmarks
+                    .iter()
+                    .map(|&offset| revision.map(text, offset))
+                    .filter(|&offset| offset < text.len() && text.is_char_boundary(offset)),
+            );
             bookmarks.sort_unstable();
             bookmarks.dedup();
         }
@@ -445,6 +472,7 @@ impl History {
                 encoding: None,
                 digest,
                 length: text.len(),
+                samples: Samples::capture(text),
                 content_only: false,
             },
         );
@@ -566,6 +594,73 @@ mod tests {
         assert_eq!(bookmark_slot(&marks, 6..6), Ok(1));
         assert_eq!(bookmark_slot(&marks, 7..7), Err(2));
         assert_eq!(bookmark_slot(&marks, 10..12), Err(3));
+    }
+
+    #[test]
+    fn corrected_chapter_preserves_reading_but_another_book_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("same.txt");
+        let saved = dir.path().join("history.json");
+        let text = format!(
+            "第1章 江畔\n{}第2章 江畔\n{}",
+            "清晨小路上的风。\n".repeat(70),
+            "第二章的内容。\n".repeat(70)
+        );
+        let mut history = History::default();
+        history.open(file.clone(), &text, String::new());
+        let offset = text.find("第2章").unwrap();
+        history.current_mut().position = offset;
+        history.current_mut().bookmarks = vec![0, offset];
+        history.write_to(&saved).unwrap();
+        for replacement in ["傍晚", "夜", "一个清晨"] {
+            let changed = text.replacen("清晨", replacement, 1);
+            let mut restored = History::read_from(&saved).unwrap();
+            restored.open(file.clone(), &changed, String::new());
+            let expected = changed.find("第2章").unwrap();
+            assert_eq!(restored.current().position, expected);
+            assert_eq!(restored.current().bookmarks, [0, expected]);
+        }
+        let other = text.replace("清晨", "海上").replace("内容", "片段");
+        history.open(file, &other, String::new());
+        assert_eq!(history.current().position, 0);
+        assert!(history.current().bookmarks.is_empty());
+    }
+
+    #[test]
+    fn edits_before_a_short_chapter_do_not_split_multibyte_bookmarks() {
+        let text = format!(
+            "第1章 风起\n草木含烟。\n第2章 江湖\n{}",
+            "舟行千里。\n".repeat(300)
+        );
+        let second = text.find("第2章").unwrap();
+        for edit in ["草木!", "草木!!", "草"] {
+            let mut history = History::default();
+            history.open("甲".into(), &text, String::new());
+            history.current_mut().position = second;
+            history.current_mut().bookmarks = vec![0, second];
+            let revised = text.replace("草木", edit);
+            let new = revised.find("第2章").unwrap();
+            history.open("甲".into(), &revised, String::new());
+            assert_eq!(history.current().position, new);
+            assert_eq!(history.current().bookmarks, [0, new]);
+        }
+    }
+
+    #[test]
+    fn revising_an_older_copy_respects_bookmark_deletion_in_the_newer_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("甲.txt");
+        let b = dir.path().join("乙.txt");
+        let text = "灯下读书。".repeat(300);
+        fs::write(&a, &text).unwrap();
+        fs::write(&b, &text).unwrap();
+        let mut history = History::default();
+        history.open(a.clone(), &text, String::new());
+        history.current_mut().bookmarks.push(0);
+        history.open(b, &text, String::new());
+        history.current_mut().bookmarks.clear();
+        history.open(a, &text.replacen("灯下", "窗前", 1), String::new());
+        assert!(history.current().bookmarks.is_empty());
     }
 
     #[test]

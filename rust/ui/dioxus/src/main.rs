@@ -93,6 +93,9 @@ fn Page(
 fn SidebarEntries(
     mut doc: Signal<Desktop>,
     items: Arc<Vec<String>>,
+    hints: Arc<Vec<String>>,
+    marks: bool,
+    revision: u64,
     selected: Option<usize>,
 ) -> Element {
     use_effect(use_reactive((&selected, &items), move |_| {
@@ -101,9 +104,9 @@ fn SidebarEntries(
         );
     }));
     rsx! {
-        div { id:"list",role:"group",aria_label:"侧栏条目",
+        div { id:"list",role:"group",aria_label:"侧栏条目","data-marks":"{marks}", "data-revision":"{revision}",
             for (i,item) in items.iter().enumerate() {
-                button {title:"{item}",tabindex:if i==selected.unwrap_or(0) {0}else{-1}, class:if Some(i)==selected {"active"}else{""},
+                button {title:"{hints[i]}",tabindex:if i==selected.unwrap_or(0) {0}else{-1}, class:if Some(i)==selected {"active"}else{""},
                     aria_current:if Some(i)==selected {"true"}else{"false"},
                     onkeydown:move |e| {
                         if e.key()==Key::Delete && !e.is_auto_repeating() && e.modifiers().is_empty() && !e.is_composing()
@@ -203,6 +206,10 @@ fn reader() -> Element {
             while let Ok((kind, start, end, revision)) =
                 menu.recv::<(String, usize, usize, u64)>().await
             {
+                if kind == "delete" {
+                    doc.write().delete_bookmark(start, revision);
+                    continue;
+                }
                 if kind == "visible" {
                     doc.peek().report_visible(revision, start);
                     if doc.peek().needs_reflow() {
@@ -462,7 +469,7 @@ fn reader() -> Element {
                             }
                         }
                         if !s.empty_hint.is_empty() { p {role:"status",white_space:"pre-line", "{s.empty_hint}"} }
-                        SidebarEntries { doc, items:s.items.clone(), selected:s.selected }
+                        SidebarEntries { doc, items:s.items.clone(), hints:s.item_hints.clone(), marks:s.tab==Tab::Marks, revision:s.items_revision, selected:s.selected }
                         if s.paged() || s.enabled(&Action::ClearRecent) || s.tab==Tab::Marks {
                             section {
                                 if s.paged() {
@@ -475,7 +482,7 @@ fn reader() -> Element {
                         }
                     }
                     div { id:"splitter", role:"separator", tabindex:0, aria_label:"侧栏宽度",
-                        aria_orientation:"vertical",aria_valuemin:"160",aria_valuemax:"600",aria_valuenow:"{s.sidebar_width}" }
+                        aria_orientation:"vertical",aria_valuemin:"160",aria_valuenow:"{s.sidebar_width}" }
                 }
                 article {
                     id:"paper",tabindex:0,style:"{style}",aria_label:"正文",class:if s.scroll_y > 0. {"scrolling"}else{""},

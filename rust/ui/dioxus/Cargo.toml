@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
+default = ["tray"]
 tray = ["txtreader-core/tray", "dep:futures-channel", "dep:futures-util"]
 
 [dependencies]

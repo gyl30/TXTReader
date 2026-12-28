@@ -97,8 +97,8 @@ impl App {
                                 egui::Popup::menu(&response).show(|ui| {
                                     ui.set_width(260.);
                                     ScrollArea::vertical().max_height(280.).show(ui, |ui| {
-                                        if let Some(path) = self.recent(ui) {
-                                            self.open(ui.ctx(), path);
+                                        if let Some(request) = self.recent(ui) {
+                                            self.start_open(ui.ctx(), request);
                                             ui.close();
                                         }
                                     });

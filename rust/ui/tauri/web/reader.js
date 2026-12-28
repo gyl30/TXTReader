@@ -159,9 +159,12 @@ function render(screen) {
         const hint = $("#empty-hint");
         hint.textContent = screen.empty_hint;
         hint.hidden = !screen.empty_hint;
+        list.dataset.marks = screen.tab === "Marks";
+        list.dataset.revision = screen.items_revision;
         list.replaceChildren(...screen.items.map((text, index) => {
             const button = document.createElement("button");
-            button.textContent = button.title = text;
+            button.textContent = text;
+            button.title = screen.item_hints[index];
             button.tabIndex = -1;
             button.onclick = () => update("Item", index);
             return button;
@@ -300,6 +303,7 @@ installReadingMenu(([kind, start, end, revision]) => {
             .then(reflow => { if (reflow && state?.body_revision === revision) update("Tick"); })
             .catch(error => { $("#status").textContent = String(error); });
     } else if (kind === "marks") update("Marks");
+    else if (kind === "delete") update("DeleteAt", [start, revision]);
     else update("MarkAt", [start, end, revision]);
 });
 article.onwheel = event => {

@@ -17,6 +17,16 @@ document.addEventListener("keydown", event => {
 }, true);
 
 function watchSidebarWidth(save) {
+    const limit = splitter => Math.max(160, splitter.parentElement.clientWidth - splitter.offsetWidth - 160);
+    const observe = () => {
+        const splitter = document.getElementById("splitter");
+        if (!splitter) return;
+        splitter.setAttribute("aria-valuemax", limit(splitter));
+        splitter.setAttribute("aria-valuenow", splitter.previousElementSibling.offsetWidth);
+    };
+    new ResizeObserver(observe).observe(document.querySelector("main"));
+    new MutationObserver(observe).observe(document.querySelector("main"), {childList: true});
+    observe();
     document.addEventListener("pointerdown", event => {
         if (event.button !== 0 || event.target.id !== "splitter") return;
         event.preventDefault();
@@ -26,7 +36,7 @@ function watchSidebarWidth(save) {
         const width = side.offsetWidth;
         splitter.setPointerCapture(event.pointerId);
         splitter.onpointermove = move => {
-            const next = Math.max(160, Math.min(600, width + move.clientX - start));
+            const next = Math.max(160, Math.min(limit(splitter), width + move.clientX - start));
             side.style.width = next + "px";
         };
         splitter.onlostpointercapture = () => {
@@ -42,7 +52,7 @@ function watchSidebarWidth(save) {
     document.addEventListener("keydown", event => {
         if (event.target.id !== "splitter") return;
         const side = event.target.previousElementSibling;
-        const max = Math.min(600, side.parentElement.clientWidth / 2);
+        const max = limit(event.target);
         let width = side.offsetWidth;
         switch (event.key) {
             case "ArrowLeft": width -= 10; break;

@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 #[cfg(target_os = "linux")]
+mod chrome;
+#[cfg(target_os = "linux")]
 mod drop_x11;
 mod fonts;
 mod menu;
@@ -36,6 +38,27 @@ live_design! {
     }
     Divider=<SolidView>{width:1,height:17,margin:{left:3,right:4}}
 
+    WindowButton = <Button> {
+        abs_pos:vec2(0,0),width:24,height:24,padding:0,margin:0,spacing:0
+        draw_text:{text_style:{font_size:12.0}}
+        draw_bg:{
+            uniform traffic: 0.0
+            fn pixel(self) -> vec4 {
+                let sdf = Sdf2d::viewport(self.pos * self.rect_size)
+                let c = mix(self.color, self.color_hover, max(self.hover,self.down))
+                if self.traffic > 0.5 {
+                    sdf.circle(self.rect_size.x * 0.5, self.rect_size.y * 0.5, 6.5)
+                    sdf.fill_keep(c)
+                    sdf.stroke(#0004, 0.8)
+                } else {
+                    sdf.box(0.5,0.5,self.rect_size.x-1.,self.rect_size.y-1.,self.border_radius)
+                    sdf.fill_keep(c)
+                    sdf.stroke(self.border_color_1,self.border_size)
+                }
+                return sdf.result
+            }
+        }
+    }
     App = {{App}} {
         ui: <Root> {
             main = <Window> {
@@ -44,6 +67,20 @@ live_design! {
                     flow:Overlay,
                     <View>{
                         flow:Down
+                        titlebar=<SolidView>{
+                            visible:false,flow:Overlay,height:36,
+                            draw_bg:{
+                                uniform middle: #fff
+                                uniform bottom: #fff
+                                fn pixel(self) -> vec4 {
+                                    return mix(mix(self.color,self.middle,min(1.,self.pos.y * 10.)), self.bottom, self.pos.y)
+                                }
+                            }
+                            title_space=<View>{align:{x:0.0,y:0.5},book_title=<Label>{width:Fit,height:Fit,draw_text:{wrap:Ellipsis}}}
+                            quit_btn=<WindowButton>{}
+                            min_btn=<WindowButton>{}
+                            max_btn=<WindowButton>{}
+                        }
                         strip=<View>{
                             height:41,padding:{left:6,right:6},align:{y:0.5}
                             tools=<View>{
@@ -103,7 +140,7 @@ live_design! {
                                         empty_hint=<Label>{width:Fill, height:Fit, draw_text:{wrap:Word}}
                                     }
                                     list=<PortalList>{
-                                        Row=<View>{height:Fit,padding:2,entry=<Button>{width:Fill, height:Fit,flow:RightWrap,label_walk:{width:Fill,height:Fit}}}
+                                        Row=<View>{height:Fit,padding:2,entry=<Button>{width:Fill, height:Fit,align:{x:0,y:0.5},draw_text:{wrap:Word},label_walk:{width:Fill,height:Fit}}}
                                     }
                                     <View>{
                                         height:Fit,spacing:3,
@@ -191,6 +228,14 @@ pub struct App {
     recent_menu: Option<recent::RecentMenu>,
     #[rust]
     resizing_sidebar: bool,
+    #[rust]
+    hovered_item: Option<usize>,
+    #[rust]
+    chrome: Option<Result<u32, ()>>,
+    #[rust]
+    inactive: bool,
+    #[rust]
+    drag_response: Option<std::rc::Rc<std::cell::Cell<WindowDragQueryResponse>>>,
 }
 
 impl LiveRegister for App {
@@ -239,7 +284,7 @@ fn style_entry(cx: &mut Cx, button: &ButtonRef, state: &Screen, selected: bool) 
     } else {
         p.text
     });
-    let hover = color(p.hover);
+    let hover = if selected { bg } else { color(p.hover) };
     button.apply_over(cx,live!{
         padding:{top:7,bottom:7,left:5,right:5}
         draw_bg:{border_size:0.0,border_radius:3.0,color:(bg),color_hover:(hover),color_focus:(bg),color_down:(hover)}
@@ -403,6 +448,16 @@ impl App {
                 || s.loaded != state.loaded
                 || (state.theme == AppTheme::Light && (s.paper, s.ink) != (state.paper, state.ink))
         });
+        #[cfg(target_os = "linux")]
+        if palette_changed
+            || fullscreen_changed
+            || self
+                .snapshot
+                .as_ref()
+                .is_none_or(|s| s.title != state.title)
+        {
+            self.update_caption(cx, &state);
+        }
         if palette_changed {
             self.apply_theme(cx, &state);
         }
@@ -438,8 +493,10 @@ impl App {
         self.ui.view(id!(side)).set_visible(cx, state.sidebar);
         self.ui.view(id!(splitter)).set_visible(cx, state.sidebar);
         if state.sidebar {
-            let width =
-                f64::from(state.sidebar_width).min(f64::from(self.toolbar_width.max(720)) / 2.);
+            let width = f64::from(txtreader_core::history::sidebar_width(
+                state.sidebar_width,
+                self.toolbar_width.max(1) as f32 - 6.,
+            ));
             self.ui
                 .view(id!(side))
                 .apply_over(cx, live! {width:(width)});
@@ -529,8 +586,11 @@ impl App {
                 cx.set_cursor(MouseCursor::ColResize);
                 if self.resizing_sidebar {
                     let left = self.ui.view(id!(side)).area().rect(cx).pos.x;
-                    let width = (e.abs.x - left).min(f64::from(self.toolbar_width.max(720)) / 2.);
-                    self.run(cx, Command::SidebarWidth(width as f32));
+                    let width = txtreader_core::history::sidebar_width(
+                        (e.abs.x - left) as f32,
+                        self.toolbar_width as f32 - 6.,
+                    );
+                    self.run(cx, Command::SidebarWidth(width));
                 }
             }
             Event::MouseUp(_) if self.resizing_sidebar => {
@@ -753,6 +813,9 @@ impl AppMain for App {
         if self.layout_frame.is_event(event).is_some() {
             self.ui.redraw(cx);
         }
+        #[cfg(target_os = "linux")]
+        self.chrome_event(cx, event);
+        self.item_hint(cx, event);
         if self.recent_event(cx, event) || self.sidebar_event(cx, event) {
             return;
         }
@@ -786,6 +849,7 @@ impl AppMain for App {
                     if let Some(id) = get_xlib_app_global().window_map.keys().next()
                         && let Ok(xid) = u32::try_from(*id)
                     {
+                        self.attach_chrome(cx, xid);
                         cx.global::<drop_x11::Drops>().listen(xid);
                         #[cfg(feature = "tray")]
                         if let (Some(reader), Some(screen)) = (&self.reader, &self.snapshot) {
@@ -837,6 +901,15 @@ impl AppMain for App {
                     self.toolbar_width = width;
                     if let Some(screen) = self.snapshot.as_ref() {
                         self.update_toolbar(cx, screen);
+                        #[cfg(target_os = "linux")]
+                        self.update_caption(cx, screen);
+                        let width = f64::from(txtreader_core::history::sidebar_width(
+                            screen.sidebar_width,
+                            width as f32 - 6.,
+                        ));
+                        self.ui
+                            .view(id!(side))
+                            .apply_over(cx, live! {width:(width)});
                         self.layout_frame = cx.new_next_frame();
                     }
                 }

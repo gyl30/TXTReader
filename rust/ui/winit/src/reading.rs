@@ -7,6 +7,11 @@ pub(super) enum Menu {
         line: Option<std::ops::Range<usize>>,
         revision: u64,
     },
+    Bookmark {
+        point: (f32, f32),
+        index: usize,
+        revision: u64,
+    },
     Recent {
         anchor: Bounds,
         selected: Option<usize>,
@@ -14,9 +19,30 @@ pub(super) enum Menu {
 }
 
 impl Reader {
+    fn hovered_item(&self) -> Option<(Bounds, usize)> {
+        self.controls
+            .iter()
+            .find_map(|(bounds, control)| match control {
+                Control::Run(Action::Item(i)) if bounds.contains(self.pointer) => {
+                    Some((*bounds, *i))
+                }
+                _ => None,
+            })
+    }
+
     pub fn popup(&mut self) {
         self.dragging = false;
         self.list_focus = None;
+        if self.desktop.tab() == Tab::Marks
+            && let Some((_, index)) = self.hovered_item()
+        {
+            self.menu = Some(Menu::Bookmark {
+                point: self.pointer,
+                index,
+                revision: self.desktop.screen().body_revision,
+            });
+            return;
+        }
         self.menu = self
             .canvas
             .page
@@ -91,6 +117,56 @@ impl Reader {
     }
 
     pub fn draw_menu(&mut self, s: &Screen, w: f32, h: f32) {
+        if self.menu.is_none()
+            && !self.resizing
+            && let Some((bounds, index)) = self.hovered_item()
+            && let Some(text) = s.item_hints.get(index).filter(|v| !v.is_empty())
+        {
+            let p = s.theme.reader_palette(s.paper, s.ink);
+            let width = (text
+                .lines()
+                .map(str::chars)
+                .map(Iterator::count)
+                .max()
+                .unwrap_or(0) as f32
+                * 14.
+                + 16.)
+                .min(w - 8.);
+            let height = text.lines().count() as f32 * 23. + 6.;
+            let x = (self.sidebar + 4.).min(w - width - 4.);
+            let y = bounds.1.min(h - height - 4.);
+            self.canvas.fill(Bounds(x, y, width, height), p.border);
+            self.canvas
+                .fill(Bounds(x + 1., y + 1., width - 2., height - 2.), p.base);
+            for (i, line) in text.lines().enumerate() {
+                self.canvas.label(
+                    Bounds(x + 6., y + 3. + i as f32 * 23., width - 12., 23.),
+                    line,
+                    p.text,
+                );
+            }
+            return;
+        }
+        if let Some(Menu::Bookmark {
+            point,
+            index,
+            revision,
+        }) = self.menu
+        {
+            if s.tab != Tab::Marks || revision != s.body_revision || index >= s.items.len() {
+                self.menu = None;
+                return;
+            }
+            self.controls.clear();
+            self.button(
+                s,
+                Bounds(point.0.min(w - 148.), point.1.min(h - 36.), 144., 32.),
+                "删除书签",
+                Control::Run(Action::DeleteMarkAt(index)),
+                false,
+            );
+            return;
+        }
         if let Some(Menu::Recent { anchor, selected }) = &self.menu {
             self.draw_recent(s, *anchor, *selected, h);
             return;

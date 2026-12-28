@@ -268,7 +268,7 @@ def drop_check(wid, root, history):
             time.sleep(0.01)
 
     def drag(path):
-        path.write_text("第1章 测试\n拖放测试书籍。\n" * 4, encoding="utf-8")
+        path.write_text(f"第1章 测试\n{path.stem}\n" * 4, encoding="utf-8")
 
         def provide(_, context, data, info, when):
             data.set_uris([path.as_uri()])
@@ -303,6 +303,13 @@ def drop_check(wid, root, history):
     book = root / "拖放 50% #新书.TXT"
     drag(book)
     wait_for(lambda: current() == str(book), "拖入本地 TXT 后未打开对应路径")
+    subprocess.run(["xdotool", "windowfocus", wid], check=True)
+    send("ctrl+r", "ctrl+a", "1", "Return")
+    wait_for(lambda: json.loads(history.read_text())["recent"][0]["rule"] == "1",
+             "第二本书未保存新规则")
+    drag(initial)
+    wait_for(lambda: current() == str(initial), "再次拖入原书时未打开")
+    assert json.loads(history.read_text())["recent"][0]["rule"] == "1", "拖放错误恢复了旧规则"
     source.destroy()
     close_window(wid)
 
@@ -317,6 +324,8 @@ def run_reader(binary, root, check_tray, scenario):
         text = ("第1章 夜航\n风从河面吹来。\n船尾的灯亮了。\n岸边有人招手。\n"
                 "钟声传到对岸。\n渡口只剩一条小船。\n日落后，最后一班船缓缓驶出港口。\n"
                 "moon 河上的月光。\n" + "雾散了，远山清晰可见。\n" * 20)
+    if scenario == "revision":
+        text = "".join(f"第{n}章 江畔\n" + "清晨小路上的风。\n" * 70 for n in range(1, 6))
     if scenario == "trimmed":
         text = "第1章 夜航\n moon 河面上的月光。\n岸边 moon 清风。\n" + "清风拂过水面。\n" * 18
     if scenario == "dynamic":
@@ -349,6 +358,26 @@ def run_reader(binary, root, check_tray, scenario):
             send("ctrl+r", "ctrl+a")
             subprocess.run(["xdotool", "type", "--delay", "75", "abc"], check=True)
             send("Return")
+            close_window(wid)
+        elif scenario == "revision":
+            send("bracketright", "bracketright")
+            send("m")
+            expected = text.encode().index("第2章".encode())
+            assert wait_for(bookmarks, "第二章未保存书签") == [expected]
+            close_window(wid)
+            assert proc.wait(timeout=6) == 0
+            original = json.loads(path.read_text())["recent"][0]
+            sample.write_text(text.replace("清晨", "傍晚", 1), encoding="utf-8")
+            proc = subprocess.Popen([binary, sample])
+            wid = wait_for(window, "修订后未重新打开")
+            def reopened():
+                entry = json.loads(path.read_text())["recent"][0]
+                return entry if entry["digest"] != original["digest"] else None
+            saved = wait_for(reopened, "未载入修订后的文件")
+            assert saved["position"] == expected and saved["bookmarks"] == [expected], saved
+            subprocess.run(["xdotool", "windowfocus", wid], check=True)
+            send("m")
+            wait_for(lambda: not bookmarks(), "正文未恢复到第二章的书签位置")
             close_window(wid)
         elif scenario == "rule":
             wait_for(lambda: json.loads(path.read_text())["recent"], "测试书未打开")
@@ -553,7 +582,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tray", action="store_true")
     mode.add_argument("--tray-loss", action="store_true")
-    for scenario in ("visual", "welcome", "rule", "fullscreen", "drop", "dynamic", "trimmed"):
+    for scenario in ("visual", "welcome", "rule", "fullscreen", "drop", "dynamic", "trimmed", "revision"):
         mode.add_argument("--" + scenario, dest="scenario", action="store_const", const=scenario)
     args = parser.parse_args()
     if not os.environ.get("TXTREADER_TEST_DESKTOP"):

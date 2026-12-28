@@ -433,8 +433,9 @@ impl ApplicationHandler<AppEvent> for App {
                         .inner_size()
                         .to_logical::<f32>(window.scale_factor())
                         .width;
-                    ui.desktop
-                        .dispatch(Action::SidebarWidth(pos.x.min(width / 2.)));
+                    ui.desktop.dispatch(Action::SidebarWidth(
+                        txtreader_core::history::sidebar_width(pos.x, width),
+                    ));
                     window.request_redraw();
                 } else if ui.dragging
                     && let Some(index) = ui.canvas.page.as_ref().and_then(|p| p.hit(ui.pointer))

@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod chrome;
 mod editor;
 mod reading;
 mod toolbar;
@@ -10,7 +11,7 @@ use editor::Editor;
 use gpui::{
     App, Bounds, ClipboardItem, Context, Div, ElementInputHandler, FocusHandle, HighlightStyle,
     KeyDownEvent, MouseButton, StyledText, Window, WindowBounds, WindowOptions, canvas, div,
-    prelude::*, px, relative, rgb, size,
+    prelude::*, px, rgb, size,
 };
 use std::{ops::Range, rc::Rc, sync::Arc, time::Duration};
 use txtreader_core::tracking::TrackedText;
@@ -19,6 +20,8 @@ use txtreader_core::{Action, Desktop, Screen, Tab, commands, theme::Theme};
 fn window_options(bounds: WindowBounds) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(bounds),
+        titlebar: None,
+        window_decorations: Some(gpui::WindowDecorations::Client),
         window_min_size: Some(size(px(720.), px(430.))),
         ..Default::default()
     }
@@ -405,7 +408,7 @@ impl Reader {
             })
     }
 
-    fn sidebar(&self, s: &Screen, cx: &mut Context<Self>) -> Div {
+    fn sidebar(&self, s: &Screen, width: f32, cx: &mut Context<Self>) -> Div {
         let p = s.theme.reader_palette(s.paper, s.ink);
         let mut list = div().id("list").flex_1().overflow_y_scroll();
         if !s.empty_hint.is_empty() {
@@ -422,7 +425,6 @@ impl Reader {
                     .focus_visible(move |v| v.border_1().border_color(rgb(p.accent)))
                     .py_1()
                     .px_2()
-                    .truncate()
                     .w_full()
                     .cursor_pointer()
                     .text_color(rgb(if s.theme == Theme::Xp {
@@ -446,7 +448,35 @@ impl Reader {
                     .when(s.selected != Some(index), |v| {
                         v.hover(move |v| v.bg(rgb(p.hover)))
                     })
-                    .child(title.clone())
+                    .children(
+                        title
+                            .lines()
+                            .map(|line| div().w_full().truncate().child(line.to_owned())),
+                    )
+                    .when_some(
+                        s.item_hints.get(index).filter(|hint| !hint.is_empty()),
+                        |item, hint| {
+                            let hint = hint.clone();
+                            item.tooltip(move |_, cx| {
+                                cx.new(|_| toolbar::Hint(hint.clone(), p)).into()
+                            })
+                        },
+                    )
+                    .when(s.tab == Tab::Marks, |item| {
+                        let revision = s.body_revision;
+                        item.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
+                                this.focus.focus(window, cx);
+                                this.menu = Some(reading::Menu {
+                                    at: e.position,
+                                    target: reading::Target::Bookmark(index),
+                                    revision,
+                                });
+                                cx.notify();
+                            }),
+                        )
+                    })
                     .when(s.tab == Tab::Marks && s.selected == Some(index), |item| {
                         item.track_focus(&self.mark_focus).on_key_down(cx.listener(
                             |this, e: &KeyDownEvent, window, cx| {
@@ -475,8 +505,7 @@ impl Reader {
         let mut side = div()
             .flex()
             .flex_col()
-            .w(px(s.sidebar_width))
-            .max_w(relative(0.5))
+            .w(px(width))
             .bg(rgb(p.sidebar))
             .flex_none()
             .gap_2()
@@ -596,7 +625,7 @@ impl Reader {
                     this.focus.focus(window, cx);
                     this.menu = Some(reading::Menu {
                         at: e.position,
-                        line: page.line(e.position.y),
+                        target: reading::Target::Body(page.line(e.position.y)),
                         revision,
                     });
                     cx.notify();
@@ -721,21 +750,24 @@ impl Render for Reader {
             window.toggle_fullscreen();
         }
         let chrome = !state.fullscreen;
-        let width = f32::from(viewport.width)
-            - if chrome {
-                2. * f32::from(state.theme.palette().frame_width)
-            } else {
-                0.
-            }
+        let frame = if chrome {
+            2. * f32::from(state.theme.palette().frame_width)
+        } else {
+            0.
+        };
+        let available = f32::from(viewport.width) - frame;
+        let sidebar_width =
+            txtreader_core::history::sidebar_width(state.sidebar_width, available - 6.);
+        let width = available
             - state.font_size * 1.5
             - if state.sidebar {
-                state.sidebar_width.min(f32::from(viewport.width) * 0.5) + 6.
+                sidebar_width + 6.
             } else {
                 0.
             };
         let height = f32::from(viewport.height)
             - if chrome {
-                67. + 2. * f32::from(state.theme.palette().frame_width)
+                67. + frame + state.theme.caption(available).height
             } else if self.editing.is_some() {
                 41.
             } else {
@@ -761,6 +793,17 @@ impl Render for Reader {
             .tab_group()
             .tab_stop(false)
             .on_key_down(cx.listener(Self::key))
+            .on_drag_move::<gpui::ExternalPaths>(|drag, window, cx| {
+                // GPUI 0.3 ignores drop hit tests after a keystroke until it sees a pointer move.
+                if window.last_input_was_keyboard() {
+                    let movement = drag.event.clone();
+                    window.defer(cx, move |window, cx| {
+                        if cx.has_active_drag() && window.last_input_was_keyboard() {
+                            window.dispatch_event(gpui::PlatformInput::MouseMove(movement), cx);
+                        }
+                    });
+                }
+            })
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 if let Some(path) = paths.paths().first() {
                     this.run(Command::Send(Action::DropFile(path.clone())), cx);
@@ -781,6 +824,9 @@ impl Render for Reader {
                         p.frame_inactive
                     }))
             });
+        if chrome {
+            ui = ui.child(chrome::caption(&s, available, window));
+        }
         let mut center = div().flex().flex_1().min_h_0();
         if chrome || self.editing.is_some() {
             ui = ui.child(
@@ -805,7 +851,9 @@ impl Render for Reader {
                         cx.notify();
                     }),
                 );
-            center = center.child(self.sidebar(&s, cx)).child(handle);
+            center = center
+                .child(self.sidebar(&s, sidebar_width, cx))
+                .child(handle);
         }
         ui = ui.child(center.child(self.page(&s, cx)));
         if chrome {
@@ -835,16 +883,20 @@ impl Render for Reader {
                 .inset_0()
                 .occlude()
                 .cursor(gpui::CursorStyle::ResizeLeftRight)
-                .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, window, cx| {
-                    if e.dragging() {
-                        let width = (f32::from(e.position.x) - 3.)
-                            .min(f32::from(window.viewport_size().width) / 2.);
-                        this.core.dispatch(Action::SidebarWidth(width));
-                    } else {
-                        this.dragging_sidebar = false;
-                    }
-                    cx.notify();
-                }))
+                .on_mouse_move(
+                    cx.listener(move |this, e: &gpui::MouseMoveEvent, window, cx| {
+                        if e.dragging() {
+                            let width = txtreader_core::history::sidebar_width(
+                                f32::from(e.position.x) - 3.,
+                                f32::from(window.viewport_size().width) - 6. - frame,
+                            );
+                            this.core.dispatch(Action::SidebarWidth(width));
+                        } else {
+                            this.dragging_sidebar = false;
+                        }
+                        cx.notify();
+                    }),
+                )
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -855,6 +907,13 @@ impl Render for Reader {
             ui = ui.child(overlay);
         } else {
             self.dragging_sidebar = false;
+        }
+        if chrome && !window.is_maximized() && !self.dragging_sidebar {
+            ui = ui.children(chrome::handles(
+                f32::from(viewport.width),
+                f32::from(viewport.height),
+                frame / 2.,
+            ));
         }
         if self.recent && window.is_window_active() {
             ui = ui.child(self.recent_menu(&s, f32::from(viewport.width), cx));

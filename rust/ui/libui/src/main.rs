@@ -111,6 +111,7 @@ struct Ui {
     #[cfg(target_os = "linux")]
     style: gtk_style::Style,
     navigation: VerticalBox,
+    sidebar_width: i32,
     #[cfg(target_os = "linux")]
     splitter: Area,
     list: navigation::Navigation,
@@ -138,7 +139,7 @@ impl Ui {
         let mut shortcuts = Row::new();
         let toolbar = toolbar::Toolbar::new(ui, tx, &mut shortcuts);
         #[cfg(target_os = "linux")]
-        let style = gtk_style::Style::new();
+        let style = gtk_style::Style::new(&window);
         #[cfg(target_os = "linux")]
         let (find_key, fullscreen_key) = {
             let input = toolbar.query.clone();
@@ -248,6 +249,7 @@ impl Ui {
             #[cfg(target_os = "linux")]
             style,
             navigation,
+            sidebar_width: 0,
             #[cfg(target_os = "linux")]
             splitter,
             list,
@@ -279,7 +281,7 @@ impl Ui {
                 || (s.theme == txtreader_core::theme::Theme::Light
                     && (o.paper != s.paper || o.ink != s.ink))
         }) {
-            self.style.apply(s);
+            self.style.apply(s, &self.window);
         }
         self.toolbar.update(s, old, self.window.content_size().0);
         if old.is_none_or(|o| o.show_tabs() != s.show_tabs()) {
@@ -349,10 +351,15 @@ impl Ui {
                 self.empty_hint.show();
             }
         }
-        if old.is_none_or(|o| o.sidebar_width != s.sidebar_width) {
-            self.list.table.set_column_width(0, s.sidebar_width as i32);
+        let width = txtreader_core::history::sidebar_width(
+            s.sidebar_width,
+            self.window.content_size().0 as f32 - 8.,
+        ) as i32;
+        if self.sidebar_width != width {
+            self.sidebar_width = width;
+            self.list.table.set_column_width(0, width);
             #[cfg(target_os = "linux")]
-            gtk_style::sidebar_width(&self.navigation, s.sidebar_width as i32);
+            gtk_style::sidebar_width(&self.navigation, width);
         }
         self.list.update(s, old);
         if old.is_none_or(|o| o.query != s.query || o.has_matches != s.has_matches) {
@@ -605,9 +612,12 @@ fn main() {
                 Message::EndDrag => gtk_style::read_focus(&view.area),
                 #[cfg(target_os = "linux")]
                 Message::DragSidebar(delta) => {
-                    let limit = view.window.content_size().0 as f32 / 2.;
+                    let available = view.window.content_size().0 as f32 - 8.;
                     model.dispatch(Action::SidebarWidth(
-                        (screen.sidebar_width + delta).min(limit),
+                        txtreader_core::history::sidebar_width(
+                            view.sidebar_width as f32 + delta,
+                            available,
+                        ),
                     ));
                 }
                 Message::Resize => {}
