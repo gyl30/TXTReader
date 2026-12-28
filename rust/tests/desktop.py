@@ -54,9 +54,9 @@ def pixels(image, color):
     return sum(n for n, rgb in image.getcolors(image.width * image.height) if rgb == color)
 
 
-def find_moon():
+def find_text(query):
     send("slash")
-    subprocess.run(["xdotool", "type", "--delay", "90", "moon"], check=True)
+    subprocess.run(["xdotool", "type", "--delay", "90", query], check=True)
     send("Return")
 
 
@@ -115,7 +115,7 @@ def visual_check(wid, binary):
     assert abs(reset - start) <= 1, f"回到书首后首行位置变化 {start} → {reset}"
 
     resize(720, 430)
-    find_moon()
+    find_text("moon")
 
     def highlighted():
         frame = capture()
@@ -135,8 +135,26 @@ def visual_check(wid, binary):
     close_window(wid)
 
 
+def trimmed_check(wid):
+    subprocess.run(["xdotool", "windowmove", wid, "0", "0", "windowsize", wid, "1080", "720"], check=True)
+    time.sleep(0.5)
+    find_text(" moon")
+    send("Escape")
+
+    def highlighted():
+        body = capture().crop((280, 105, 1060, 650))
+        return pixels(body, (49, 106, 197)) > 1000
+
+    assert not highlighted(), "段首空白已被裁去，仍高亮了剩余文字"
+    send("n")
+    wait_for(highlighted, "未跳转到段落中的完整匹配")
+    send("n")
+    wait_for(lambda: not highlighted(), "循环查找后仍高亮了不完整的匹配")
+    close_window(wid)
+
+
 def dynamic_check(wid):
-    find_moon()
+    find_text("moon")
     send("Escape")
 
     def highlighted():
@@ -187,7 +205,7 @@ def fullscreen_search():
     wid = wait_for(window, "重新进入全屏后未找到窗口")
     subprocess.run(["xdotool", "windowfocus", wid], check=True)
     wait_for(lambda: changed_pixels() < 1000, "重新进入全屏后未恢复正文")
-    find_moon()
+    find_text("moon")
     wait_for(lambda: pixels(capture(), (49, 106, 197)) > 1000, "全屏时未显示搜索高亮")
     close_window(wid)
 
@@ -262,6 +280,8 @@ def run_reader(binary, root, check_tray, scenario):
         text = ("第1章 夜航\n风从河面吹来。\n船尾的灯亮了。\n岸边有人招手。\n"
                 "钟声传到对岸。\n渡口只剩一条小船。\n日落后，最后一班船缓缓驶出港口。\n"
                 "moon 河上的月光。\n" + "雾散了，远山清晰可见。\n" * 20)
+    if scenario == "trimmed":
+        text = "第1章 夜航\n moon 河面上的月光。\n岸边 moon 清风。\n" + "清风拂过水面。\n" * 18
     if scenario == "dynamic":
         text = "第1章 夜航\n" + "moon 河面上的月光。\n" * 9
     if check_tray:
@@ -275,7 +295,7 @@ def run_reader(binary, root, check_tray, scenario):
     preferences = {"sidebar": True}
     if scenario == "dynamic":
         preferences.update(theme="xp", dynamic=True)
-    if scenario in ("visual", "fullscreen") or check_tray:
+    if scenario in ("visual", "fullscreen", "trimmed") or check_tray:
         preferences["theme"] = "xp"
     path.write_text(json.dumps({"preferences": preferences, "recent": []}))
 
@@ -293,6 +313,8 @@ def run_reader(binary, root, check_tray, scenario):
             subprocess.run(["xdotool", "type", "--delay", "75", "abc"], check=True)
             send("Return")
             close_window(wid)
+        elif scenario == "trimmed":
+            trimmed_check(wid)
         elif scenario == "dynamic":
             dynamic_check(wid)
         elif scenario == "fullscreen":
@@ -304,7 +326,7 @@ def run_reader(binary, root, check_tray, scenario):
         elif check_tray:
             wait_for(lambda: json.loads(path.read_text())["recent"], "托盘测试用书未加载")
             wait_for(lambda: pixels(capture(), (34, 34, 34)) > 1000, "正文未绘制")
-            find_moon()
+            find_text("moon")
             send("Escape")
             send("n")
             send("m")
@@ -477,7 +499,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tray", action="store_true")
     mode.add_argument("--tray-loss", action="store_true")
-    for scenario in ("visual", "welcome", "fullscreen", "drop", "dynamic"):
+    for scenario in ("visual", "welcome", "fullscreen", "drop", "dynamic", "trimmed"):
         mode.add_argument("--" + scenario, dest="scenario", action="store_const", const=scenario)
     args = parser.parse_args()
     if not os.environ.get("TXTREADER_TEST_DESKTOP"):

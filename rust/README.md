@@ -124,7 +124,7 @@ cargo +stable test --locked -p txtreader-gpui
 
 `tests/desktop.py` 需要 Xvfb、xdotool、dbus-run-session，以及安装了 Xlib、dbus 和 PyGObject 的 Python 3。每次使用独立的显示环境、会话总线和临时阅读记录。普通模式检查双键跳转被打断、组合键、跨空白段的书签位置、章节边界、切换全屏后防误删、主动聚焦后在全屏内外删除书签和无托盘时退出。`--welcome` 检查未打开书籍时设置并保存章节规则。`--drop` 需要 GTK 3 的 PyGObject 绑定，用真实的文件拖放检查欢迎页打开、拒绝错误后缀和正文换书。托盘模式检查图标显隐、关闭后恢复、继续查找、原书书签操作、菜单退出以及托盘服务消失后的恢复。CXX-Qt 使用原生 X11 托盘，测试时需要额外安装 twm 和 stalonetray。其他前端需在构建时启用 `tray`，测试会模拟 StatusNotifierWatcher。
 
-`--visual`、`--dynamic`、`--fullscreen`、`--tray` 和 `--tray-loss` 还需要支持 XCB 的 Pillow、中文字体和 100% 显示缩放。`--dynamic` 检查动态背景下的当前匹配、其他匹配和渐变后的高亮配色。`--fullscreen` 检查查找栏内切换全屏、全屏搜索高亮，以及提交空搜索或按 `Esc` 收起查找栏后是否恢复原画面。`--visual` 检查 XP 主题的章标题色、正文色、短段间距、自动滚动、暂停位置、窄窗搜索高亮和清空后重新查找。对 Iced 还会检查正文是否覆盖底栏。可将下方命令中的可执行文件换成其他 Rust 前端。
+`--visual`、`--trimmed`、`--dynamic`、`--fullscreen`、`--tray` 和 `--tray-loss` 还需要支持 XCB 的 Pillow、中文字体和 100% 显示缩放。`--trimmed` 验证段首被裁掉的空白仍计入搜索结果，正文只高亮完整匹配。`--dynamic` 检查动态背景下的当前匹配、其他匹配和渐变后的高亮配色。`--fullscreen` 检查查找栏内切换全屏、全屏搜索高亮，以及提交空搜索或按 `Esc` 收起查找栏后是否恢复原画面。`--visual` 检查 XP 主题的章标题色、正文色、短段间距、自动滚动、暂停位置、窄窗搜索高亮和清空后重新查找。对 Iced 还会检查正文是否覆盖底栏。可将下方命令中的可执行文件换成其他 Rust 前端。
 
 ```sh
 cargo build --locked -p txtreader --features tray
@@ -133,6 +133,7 @@ python3 rust/tests/desktop.py target/debug/txtreader --welcome
 python3 rust/tests/desktop.py target/debug/txtreader --drop
 python3 rust/tests/desktop.py target/debug/txtreader --fullscreen
 python3 rust/tests/desktop.py target/debug/txtreader --visual
+python3 rust/tests/desktop.py target/debug/txtreader --trimmed
 python3 rust/tests/desktop.py target/debug/txtreader --dynamic
 python3 rust/tests/desktop.py target/debug/txtreader --tray
 python3 rust/tests/desktop.py target/debug/txtreader --tray-loss

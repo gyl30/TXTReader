@@ -448,7 +448,7 @@ impl Page {
             let start = self.origin + egui::vec2(0., block.y as f32);
             let visible = block.lines[0].start..block.lines.last().unwrap().end;
             let mut current = None;
-            for (range, active) in search.visible(visible) {
+            for (range, active) in search.highlights(text, visible) {
                 if active {
                     current = Some(range);
                 } else {

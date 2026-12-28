@@ -25,11 +25,49 @@ impl Search {
     /// Return the visible part of each indexed hit in absolute UTF-8 byte offsets.
     /// Page boundaries must not change which occurrence a repeated pattern belongs to.
     pub fn visible(&self, page: Range<usize>) -> impl Iterator<Item = (Range<usize>, bool)> + '_ {
+        self.visible_where(page, |_| true)
+    }
+
+    /// Qt searches the original text but paints only complete matches in trimmed paragraphs.
+    pub fn highlights<'a>(
+        &'a self,
+        text: &'a str,
+        page: Range<usize>,
+    ) -> impl Iterator<Item = (Range<usize>, bool)> + 'a {
+        let page = if self.query.contains('\n') {
+            0..0
+        } else {
+            page
+        };
+        let mut paragraphs = (!page.is_empty() && self.query.trim().len() != self.query.len())
+            .then(|| {
+                let reach = self.query.len().saturating_sub(1);
+                let start = text.floor_char_boundary(page.start.saturating_sub(reach));
+                let end = text.ceil_char_boundary(page.end.saturating_add(reach));
+                crate::paragraph_ranges(text, start..end).peekable()
+            });
+        self.visible_where(page, move |hit| {
+            let Some(lines) = &mut paragraphs else {
+                return true;
+            };
+            while lines.next_if(|line| line.end <= hit.start).is_some() {}
+            lines
+                .peek()
+                .is_some_and(|line| line.start <= hit.start && hit.end <= line.end)
+        })
+    }
+
+    fn visible_where<'a>(
+        &'a self,
+        page: Range<usize>,
+        mut include: impl FnMut(Range<usize>) -> bool + 'a,
+    ) -> impl Iterator<Item = (Range<usize>, bool)> + 'a {
         let len = self.query.len();
         let earliest = page.start.saturating_sub(len.saturating_sub(1));
         self.hits
             .iter_from(earliest)
             .take_while(move |&(_, start)| start < page.end && page.start < page.end)
+            .filter(move |&(_, start)| include(start..start + len))
             .map(move |(index, start)| {
                 let bytes = start.max(page.start)..(start + len).min(page.end);
                 (bytes, index == self.selected)
@@ -55,6 +93,7 @@ pub fn excerpt(text: &str, offset: usize) -> String {
 // Qt measures both the leading context and the full excerpt in UTF-16 units.
 pub(crate) fn excerpt_with_context(text: &str, offset: usize, leading: usize) -> &str {
     const LENGTH: usize = 60;
+    let offset = text.floor_char_boundary(offset);
     let mut start = offset;
     let mut units = 0;
     for (i, ch) in text[..offset].char_indices().rev() {
@@ -108,6 +147,55 @@ mod tests {
             format!("甲乙丙丁戊{}", "月".repeat(54))
         );
         assert_eq!(excerpt(&(" ".repeat(60) + "尾"), 0), "");
+    }
+
+    #[test]
+    fn excerpts_bound_stale_byte_offsets_before_reading_context() {
+        let text = "第一行\n月光照到窗台🌙";
+        assert_eq!(excerpt(text, usize::MAX), "照到窗台🌙");
+        assert_eq!(
+            excerpt(text, text.find('🌙').unwrap() + 1),
+            "月光照到窗台🌙"
+        );
+        assert_eq!(excerpt("", 1), "");
+    }
+
+    #[test]
+    fn highlights_only_include_matches_inside_trimmed_paragraphs() {
+        let text = "　月亮\n天　月亮\n月亮 \n月亮 星\n\n月亮";
+        let mut search = Search::find(text, "　月亮");
+        assert_eq!(search.hits.len(), 2);
+        search.selected = 1;
+        let at = text.rfind("　月亮").unwrap();
+        let end = at + "　月亮".len();
+        assert_eq!(
+            search.highlights(text, "　".len()..end).collect::<Vec<_>>(),
+            [(at..end, true)]
+        );
+        assert_eq!(
+            search
+                .highlights(text, at + "　".len()..end - "亮".len())
+                .collect::<Vec<_>>(),
+            [(at + "　".len()..end - "亮".len(), true)]
+        );
+
+        let search = Search::find(text, "月亮 ");
+        let at = text.rfind("月亮 ").unwrap();
+        assert_eq!(
+            search
+                .highlights(text, 0..at + "月亮".len())
+                .collect::<Vec<_>>(),
+            [(at..at + "月亮".len(), false)]
+        );
+        for query in ["亮\n天", "星\n\n月", "\n", "　月亮\n"] {
+            let search = Search::find(text, query);
+            assert!(!search.hits.is_empty());
+            assert_eq!(
+                search.highlights(text, 0..text.len()).count(),
+                0,
+                "{query:?}"
+            );
+        }
     }
 
     #[test]

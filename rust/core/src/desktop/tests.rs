@@ -124,6 +124,28 @@ fn welcome_keeps_recent_books_when_reading_shortcuts_are_pressed() {
 }
 
 #[test]
+fn searches_keep_trimmed_hits_in_the_list_but_only_paint_complete_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("段落.txt");
+    std::fs::write(&path, "　月光\n窗前　月光").unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+    d.dispatch(Search("　月光".into()));
+    let screen = d.screen();
+    assert_eq!(screen.items.len(), 2);
+    assert_eq!(screen.active_hit, None);
+    let second = screen.body.find("　月光").unwrap();
+    assert_eq!(screen.highlights.len(), 1);
+    assert_eq!(screen.highlights[0], second..second + "　月光".len());
+    d.dispatch(NextMatch(false));
+    let screen = d.screen();
+    assert_eq!(
+        screen.active_hit.unwrap(),
+        screen.body.find("　月光").unwrap()
+    );
+}
+
+#[test]
 fn navigation_search_bookmark_and_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = novel(dir.path());

@@ -177,7 +177,7 @@ impl Page {
             }
         }
         page.indent = paragraph.is_some() && page.headings.first() != Some(&0);
-        for (hit, active) in r.search.visible(start..stop) {
+        for (hit, active) in r.search.highlights(text, start..stop) {
             let local = page.display(hit.start)..page.display(hit.end);
             if !local.is_empty() {
                 if active {
