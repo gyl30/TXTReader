@@ -497,7 +497,7 @@ impl App {
                         if row.clicked() {
                             if tab == Tab::Matches {
                                 reader.select_match(i);
-                            } else {
+                            } else if tab != Tab::Chapters || selected != Some(i) {
                                 reader.view.jump(offset);
                             }
                         }

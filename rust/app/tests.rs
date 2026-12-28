@@ -245,6 +245,28 @@ fn search_button_refocuses_the_existing_query_for_replacement() {
 }
 
 #[test]
+fn clicking_the_current_chapter_keeps_the_reading_position() {
+    let ctx = egui::Context::default();
+    let mut app = reading(format!("第1章 山\n{}第2章 海\n正文", "竹林\n".repeat(50)));
+    let frame = |app: &mut App, events| {
+        ctx.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| app.sidebar(ui),
+        )
+    };
+    let offset = "第1章 山\n竹林\n".len();
+    app.reader.as_mut().unwrap().view.jump(offset);
+    frame(&mut app, vec![]);
+    click_button(&mut app, &frame, "第1章 山");
+    assert_eq!(app.reader.as_ref().unwrap().view.position(), offset);
+    click_button(&mut app, &frame, "第2章 海");
+    assert_eq!(app.reader.as_ref().unwrap().chapter(), 1);
+}
+
+#[test]
 fn chapter_buttons_preserve_the_open_sidebar_tab() {
     let ctx = egui::Context::default();
     let text = format!(

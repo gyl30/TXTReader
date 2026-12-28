@@ -494,7 +494,11 @@ impl Desktop {
         }
         let Some(r) = &mut self.reading else { return };
         match self.tab {
-            Tab::Chapters => r.move_to_row(r.book.chapters[i].offset),
+            Tab::Chapters => {
+                if i != r.chapter() {
+                    r.move_to_row(r.book.chapters[i].offset);
+                }
+            }
             Tab::Matches => r.select_match(i, layout),
             Tab::Marks => r.place(Anchor::Text(self.history.current().bookmarks[i]), layout),
             Tab::Recent => unreachable!(),

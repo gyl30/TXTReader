@@ -655,6 +655,27 @@ fn reflow_keeps_the_same_word_and_reopens_at_the_original_anchor() {
 }
 
 #[test]
+fn clicking_the_current_chapter_preserves_the_scrolled_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    for i in [0, 2, 5] {
+        d.dispatch(Item(i));
+        assert!(d.screen().body.starts_with(&format!("第{}章", i + 1)));
+        assert!(d.key("f", true, false));
+        assert!(d.key("j", false, false));
+        let page = d.screen();
+        assert_eq!(page.selected, Some(i));
+        assert!(page.progress > 0.);
+        d.dispatch(Item(i));
+        let same = d.screen();
+        assert_eq!(same.progress, page.progress);
+        assert_eq!(same.scroll_y, page.scroll_y);
+        assert_eq!(same.body, page.body);
+    }
+}
+
+#[test]
 fn boundary_chapter_commands_preserve_the_current_line() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());
