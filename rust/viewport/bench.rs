@@ -1,0 +1,70 @@
+use super::*;
+use std::time::{Duration, Instant};
+
+#[test]
+#[ignore = "release viewport benchmark"]
+fn scroll_and_redraw() {
+    let mut text = String::new();
+    for chapter in 1..=30 {
+        text.push_str(&format!("第{chapter}章 夜航\n"));
+        for line in 1..=50 {
+            text.push_str(&format!(
+                "　{line}. The moon rose above the river. A boat moved slowly along the bank.\n"
+            ));
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut prefs = Preferences::default();
+    prefs.font_size = 24.;
+    let chapters = crate::book::chapters(&text, "").unwrap();
+    let search = Search::find(&text, "");
+    let mut view = Viewport::new(&text, 0);
+    let mut previous = Vec::new();
+    for (mode, frames, step) in [("warmup", 8, 0.), ("redraw", 400, 0.), ("scroll", 800, 20.)] {
+        let mut layout = Duration::ZERO;
+        let mut total = Duration::ZERO;
+        let (mut blocks, mut rows, mut rebuilt) = (0, 0, 0);
+        let mut checksum = 0;
+        for _ in 0..frames {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 720.))),
+                ..Default::default()
+            };
+            let start = Instant::now();
+            view.scroll(step);
+            let out = ctx.run_ui(raw, |ui| {
+                let before = Instant::now();
+                view.show(ui, &text, &chapters, &prefs, &search, &[]);
+                layout += before.elapsed();
+            });
+            let current: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    let egui::Shape::Text(t) = &shape.shape else {
+                        return None;
+                    };
+                    rows += t.galley.rows.len();
+                    if !previous.iter().any(|prev| Arc::ptr_eq(prev, &t.galley)) {
+                        rebuilt += 1;
+                    }
+                    Some(Arc::clone(&t.galley))
+                })
+                .collect();
+            blocks += current.len();
+            previous = current;
+            let primitives = ctx.tessellate(out.shapes, out.pixels_per_point);
+            total += start.elapsed();
+            assert!(!primitives.is_empty() && !previous.is_empty());
+            assert!(!view.at_end() && !text[view.top_line()].is_empty());
+            checksum += view.position();
+        }
+        assert_eq!(checksum == 0, step == 0.);
+        println!(
+            "viewport mode={mode} frames={frames} show_us={} total_us={} blocks={blocks} rows={rows} rebuilt={rebuilt} checksum={checksum} end={}",
+            layout.as_micros(),
+            total.as_micros(),
+            view.position()
+        );
+    }
+}

@@ -29,6 +29,7 @@ impl Scroll {
 
 pub struct Viewport {
     blocks: Vec<Range<usize>>,
+    cache: BlockCache,
     anchor: Anchor,
     top: Range<usize>,
     // Keep the row offset exact when adding and subtracting egui's f32 layout coordinates.
@@ -51,6 +52,7 @@ impl Viewport {
         let position = text.floor_char_boundary(position);
         Self {
             blocks,
+            cache: BlockCache::default(),
             anchor: Anchor::Text(position),
             top: position..position,
             pixels: 0.,
@@ -282,7 +284,12 @@ impl Viewport {
             color: ui.visuals().text_color(),
             ..Default::default()
         };
-        let layout = |index: usize| {
+        let heading_color = crate::appearance::rgb(txtreader_core::background::heading_ink(style));
+        self.cache.prepare(ui, width, &format, heading_color);
+        let mut layout = |index: usize| {
+            if let Some(block) = self.cache.get(index) {
+                return block;
+            }
             let block = self.blocks[index].clone();
             let mut job = LayoutJob::default();
             job.wrap.max_width = width;
@@ -306,8 +313,7 @@ impl Viewport {
                 let mut paragraph = format.clone();
                 if heading {
                     paragraph.font_id = font("Heading");
-                    paragraph.color =
-                        crate::appearance::rgb(txtreader_core::background::heading_ink(style));
+                    paragraph.color = heading_color;
                 }
                 job.append(&text[range], indent, paragraph);
             }
@@ -325,7 +331,9 @@ impl Viewport {
             }
             rows.rect.max.y += gap;
             rows.mesh_bounds.max.y += gap;
-            Block::new(starts, galley, paragraph_gap)
+            let block = Block::new(starts, galley, paragraph_gap);
+            self.cache.insert(index, block.clone());
+            block
         };
         let pending = std::mem::take(&mut self.pending);
         let moving =
@@ -489,11 +497,57 @@ impl Page {
     }
 }
 
+// Each viewport belongs to one immutable document and chapter index.
+#[derive(Default)]
+struct BlockCache {
+    atlas: Option<Arc<Galley>>,
+    width: f32,
+    body: egui::TextFormat,
+    heading_color: Color32,
+    recent: VecDeque<(usize, Block)>,
+}
+
+impl BlockCache {
+    fn prepare(&mut self, ui: &Ui, width: f32, body: &egui::TextFormat, heading_color: Color32) {
+        // egui drops its memoized galleys when it replaces the font atlas.
+        // An empty job detects that change without reshaping the book.
+        let atlas = ui.painter().layout_job(LayoutJob::default());
+        if self
+            .atlas
+            .as_ref()
+            .is_some_and(|last| Arc::ptr_eq(last, &atlas))
+            && self.width == width
+            && self.body == *body
+            && self.heading_color == heading_color
+        {
+            return;
+        }
+        self.recent.clear();
+        self.atlas = Some(atlas);
+        self.width = width;
+        self.body.clone_from(body);
+        self.heading_color = heading_color;
+    }
+
+    fn get(&self, index: usize) -> Option<Block> {
+        self.recent
+            .iter()
+            .find(|(i, _)| *i == index)
+            .map(|(_, block)| block.clone())
+    }
+
+    fn insert(&mut self, index: usize, block: Block) {
+        self.recent.push_front((index, block));
+        self.recent.truncate(4);
+    }
+}
+
+#[derive(Clone)]
 struct Block {
     y: f64,
     galley: Arc<Galley>,
     paragraph_gap: f32,
-    lines: Vec<Range<usize>>,
+    lines: Arc<[Range<usize>]>,
 }
 
 impl Block {
@@ -884,3 +938,9 @@ mod tests {
 #[cfg(test)]
 #[path = "tests/viewport.rs"]
 mod fuzz;
+
+#[cfg(test)]
+mod bench;
+
+#[cfg(test)]
+mod redraw;
