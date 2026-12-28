@@ -1,4 +1,5 @@
 mod fuzz;
+mod perf;
 mod tracking;
 
 use std::path::{Path, PathBuf};
