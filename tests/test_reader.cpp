@@ -20,6 +20,7 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QWindow>
 #include <QtTest>
 
 #include <memory>
@@ -943,6 +944,24 @@ class test_reader : public QObject
                 QCOMPARE(r.window->childAt(r.window->width() - 1, 0), close);
             }
         }
+    }
+
+    void resize_cursor_returns_to_the_widget_under_the_pointer()
+    {
+        reader r;
+        r.open_and_wait(write_book("resize-cursor.txt", 3, 30));
+        auto* handle = r.window->windowHandle();
+        const QPoint edge(handle->width() - 2, handle->height() / 2);
+        QTest::mouseMove(handle, edge);
+        QCOMPARE(handle->cursor().shape(), Qt::SizeHorCursor);
+        QTest::mousePress(handle, Qt::LeftButton, {}, edge);
+        QTest::mouseRelease(handle, Qt::LeftButton, {}, edge);
+        QTest::mouseMove(handle, r.view->mapTo(r.window, r.view->rect().center()));
+        QCOMPARE(handle->cursor().shape(), Qt::ArrowCursor);
+        QTest::mouseMove(handle, r.search_input->mapTo(r.window, r.search_input->rect().center()));
+        QCOMPARE(handle->cursor().shape(), Qt::IBeamCursor);
+        QTest::mouseMove(handle, QPoint(handle->width() - 2, handle->height() - 2));
+        QCOMPARE(handle->cursor().shape(), Qt::SizeFDiagCursor);
     }
 
     void only_resizable_dialogs_can_be_dragged_larger()

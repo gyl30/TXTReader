@@ -2,6 +2,7 @@
 
 #include <QDialog>
 #include <QEvent>
+#include <QGuiApplication>
 #include <QLayout>
 #include <QMainWindow>
 #include <QMouseEvent>
@@ -89,13 +90,39 @@ class window_edge : public QWidget
     {
         if (event->button() == Qt::LeftButton)
         {
-            window()->windowHandle()->startSystemResize(edges_);
+            window_chrome::start_system_drag(window()->windowHandle(), *event, edges_);
         }
     }
 
    private:
     Qt::Edges edges_;
 };
+
+void window_chrome::start_system_drag(QWindow* handle, const QMouseEvent& event, Qt::Edges edges)
+{
+    if (!handle || !event.buttons().testFlag(Qt::LeftButton))
+    {
+        return;
+    }
+    const bool started = edges ? handle->startSystemResize(edges) : handle->startSystemMove();
+    if (!started || QGuiApplication::platformName() != "xcb" || !QGuiApplication::mouseButtons().testFlag(Qt::LeftButton))
+    {
+        return;
+    }
+
+    // X11 窗口管理器接管拖动后会收走松键事件。结束 Qt 的隐式鼠标抓取，
+    // 让光标随指针下的控件更新，系统拖动仍由窗口管理器处理。
+    QMouseEvent release(QEvent::MouseButtonRelease,
+                        event.scenePosition(),
+                        event.scenePosition(),
+                        event.globalPosition(),
+                        Qt::LeftButton,
+                        event.buttons() & ~Qt::LeftButton,
+                        event.modifiers(),
+                        event.pointingDevice());
+    release.setTimestamp(event.timestamp());
+    QCoreApplication::sendEvent(handle, &release);
+}
 
 void window_chrome::install(QMainWindow* window)
 {

@@ -9,9 +9,9 @@
 #include <QPainter>
 #include <QStyle>
 #include <QToolButton>
-#include <QWindow>
 
 #include "current_theme.h"
+#include "window_chrome.h"
 
 // 小于系统的拖放阈值，窗口几乎立即跟手；又能容忍双击时的轻微抖动。
 static constexpr int kDragDistance = 3;
@@ -271,7 +271,7 @@ void title_bar::mouseMoveEvent(QMouseEvent* event)
     if (pressed_ && (event->pos() - press_position_).manhattanLength() >= kDragDistance)
     {
         pressed_ = false;
-        window()->windowHandle()->startSystemMove();
+        window_chrome::start_system_drag(window()->windowHandle(), *event);
     }
 }
 

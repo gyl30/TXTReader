@@ -6,6 +6,8 @@
 
 class QDialog;
 class QMainWindow;
+class QMouseEvent;
+class QWindow;
 class title_bar;
 class window_edge;
 
@@ -18,6 +20,9 @@ class window_chrome : public QObject
     static void install(QMainWindow* window);
     // 对话框必须已经建好布局
     static void install(QDialog* dialog);
+
+    // 指定边缘时缩放窗口，否则由标题栏拖动窗口。
+    static void start_system_drag(QWindow* handle, const QMouseEvent& event, Qt::Edges edges = {});
 
    protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
