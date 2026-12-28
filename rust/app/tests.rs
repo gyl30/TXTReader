@@ -609,3 +609,46 @@ fn recent_popup_keeps_reader_position_and_consumes_escape() {
     assert_eq!(app.reader.as_ref().unwrap().view.position(), position);
     assert!(app.history.current().bookmarks.is_empty());
 }
+
+#[test]
+fn busy_messages_keep_the_reading_area_and_keyboard_focus() {
+    let ctx = egui::Context::default();
+    let mut app = reading("夜航\n".repeat(50_000));
+    for fullscreen in [false, true] {
+        app.fullscreen = fullscreen;
+        let draw = |app: &mut App| {
+            let mut area = Rect::NOTHING;
+            let output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, WINDOW)),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.notifications(ui);
+                    if !app.fullscreen {
+                        app.status(ui);
+                    }
+                    area = ui.available_rect_before_wrap();
+                },
+            );
+            let busy = output.shapes.iter().any(|s| {
+                matches!(
+                    &s.shape, egui::Shape::Text(t) if t.galley.text() == "正在查找…"
+                )
+            });
+            (area, busy)
+        };
+        let _ = draw(&mut app);
+        let (before, _) = draw(&mut app);
+        let focus = ctx.memory(|m| m.focused());
+        app.input = "夜".into();
+        app.search();
+        assert!(app.searches.busy());
+        let _ = draw(&mut app);
+        assert_eq!(draw(&mut app), (before, true));
+        assert_eq!(ctx.memory(|m| m.focused()), focus);
+        app.input.clear();
+        app.search();
+        assert_eq!(draw(&mut app), (before, false));
+    }
+}

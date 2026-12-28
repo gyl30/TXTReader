@@ -91,27 +91,41 @@ impl App {
         selected
     }
 
+    fn busy_label(&self) -> Option<&'static str> {
+        if self.opening.busy() {
+            Some("正在读取…")
+        } else if self.searches.busy() {
+            Some("正在查找…")
+        } else {
+            None
+        }
+    }
+
     pub(super) fn notifications(&mut self, ui: &mut Ui) {
-        if self.notice.is_some() || (self.opening.busy() || self.searches.busy()) {
-            Panel::top("notice").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if self.opening.busy() || self.searches.busy() {
-                        ui.spinner();
-                        ui.label(if self.opening.busy() {
-                            "正在读取…"
-                        } else {
-                            "正在查找…"
-                        });
-                    }
-                    if let Some(message) = &self.notice {
-                        if ui.button("关闭").clicked() {
-                            self.notice = None;
-                        } else {
-                            ui.colored_label(ui.visuals().error_fg_color, message);
-                        }
-                    }
+        if self.fullscreen
+            && let Some(label) = self.busy_label()
+        {
+            egui::Area::new("busy".into())
+                .anchor(egui::Align2::RIGHT_BOTTOM, [-20., -12.])
+                .interactable(false)
+                .show(ui.ctx(), |ui| {
+                    Frame::popup(ui.style()).show(ui, |ui| ui.label(label));
                 });
-            });
+        }
+        if let Some(message) = &self.notice {
+            let close = Panel::top("notice")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let close = ui.button("关闭").clicked();
+                        ui.colored_label(ui.visuals().error_fg_color, message);
+                        close
+                    })
+                    .inner
+                })
+                .inner;
+            if close {
+                self.notice = None;
+            }
         }
     }
 
@@ -126,14 +140,13 @@ impl App {
                 ui.ctx().request_repaint_after(remaining);
             }
         }
+        let message = self
+            .busy_label()
+            .or_else(|| self.feedback.as_ref().map(|f| f.text.as_str()));
         let Some(reader) = &self.reader else {
             Panel::bottom("progress").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        self.feedback
-                            .as_ref()
-                            .map_or("就绪", |notice| notice.text.as_str()),
-                    );
+                    ui.label(message.unwrap_or("就绪"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label("进度: --%")
                     });
@@ -153,10 +166,7 @@ impl App {
                     ui.label(reader.search.position_label());
                 }
                 ui.separator();
-                let title = self
-                    .feedback
-                    .as_ref()
-                    .map_or_else(|| chapters[index].label(), |f| f.text.as_str());
+                let title = message.unwrap_or_else(|| chapters[index].label());
                 let title = ui
                     .with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(Label::new(title).truncate().sense(egui::Sense::click()))
