@@ -205,6 +205,8 @@ pub struct Record {
     pub encoding: Option<String>,
     pub(crate) digest: String,
     length: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    content_only: bool,
 }
 
 /// Like binary search, return the first bookmark on this visual line, or its insertion point.
@@ -377,7 +379,7 @@ impl History {
             .iter()
             .chain(&self.recent)
             .chain(self.archive.iter().rev())
-            .find(|r| r.path == path)
+            .find(|r| !r.content_only && r.path == path)
     }
 
     pub fn open(&mut self, path: PathBuf, text: &str, rule: String) {
@@ -409,14 +411,20 @@ impl History {
             bookmarks.sort_unstable();
             bookmarks.dedup();
         }
-        self.archive
-            .retain(|record| record.digest != digest && !record.was_extended(&path, text));
         if let Some(i) = self.recent.iter().position(|record| record.path == path) {
             let displaced = self.recent.remove(i);
-            if displaced.digest != digest && !displaced.was_extended(&path, text) {
+            if displaced.digest != digest {
                 self.archive_record(displaced, i);
             }
         }
+        self.archive.retain_mut(|record| {
+            if record.path == path {
+                record.content_only = true;
+                record.rule.clear();
+                record.encoding = None;
+            }
+            record.digest != digest && record.has_state()
+        });
         self.recent.retain(|record| {
             record.digest != digest || !matches!(record.path.try_exists(), Ok(false))
         });
@@ -431,6 +439,7 @@ impl History {
                 encoding: None,
                 digest,
                 length: text.len(),
+                content_only: false,
             },
         );
         if self.recent.len() > RECENT_LIMIT {
@@ -570,6 +579,65 @@ mod tests {
         history.open(new, "一三三", String::new());
         assert_eq!(history.recent[0].position, 0);
         assert!(history.recent[0].bookmarks.is_empty());
+    }
+
+    #[test]
+    fn appending_to_a_copy_keeps_the_latest_progress_for_the_original_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("原书.txt");
+        let copy = dir.path().join("副本.txt");
+        let path = dir.path().join("history.json");
+        fs::write(&original, "abcde").unwrap();
+        let open = |history: &mut History, book: &Path| {
+            let text = fs::read_to_string(book).unwrap();
+            history.open(book.to_owned(), &text, String::new());
+        };
+        for clear in [false, true] {
+            let mut history = History::default();
+            fs::copy(&original, &copy).unwrap();
+            open(&mut history, &original);
+            history.current_mut().position = 1;
+            history.current_mut().toggle_bookmark(1..2);
+            open(&mut history, &copy);
+            history.current_mut().position = 3;
+            history.current_mut().toggle_bookmark(1..2);
+            if clear {
+                history.clear_recent(false);
+            }
+            fs::write(&copy, "abcdef").unwrap();
+            open(&mut history, &copy);
+            assert_eq!(history.current().position, 3);
+            assert!(history.current().bookmarks.is_empty());
+            history.current_mut().position = 4;
+            history.current_mut().toggle_bookmark(4..5);
+
+            history.write_to(&path).unwrap();
+            let mut restored = History::read_from(&path).unwrap();
+            open(&mut restored, &original);
+            assert_eq!(restored.current().position, 3, "clear={clear}");
+            assert!(restored.current().bookmarks.is_empty(), "clear={clear}");
+        }
+    }
+
+    #[test]
+    fn clearing_recent_does_not_restore_old_progress_after_an_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.json");
+        let book = dir.path().join("连载.txt");
+        let mut history = History::default();
+        history.open(book.clone(), "甲乙", String::new());
+        history.current_mut().position = 3;
+        history.current_mut().toggle_bookmark(3..6);
+        history.open(book.clone(), "甲乙丙", String::new());
+        history.current_mut().position = 0;
+        history.current_mut().toggle_bookmark(3..6);
+        history.clear_recent(false);
+        history.write_to(&path).unwrap();
+
+        let mut restored = History::read_from(&path).unwrap();
+        restored.open(book, "甲乙丙", String::new());
+        assert_eq!(restored.current().position, 0);
+        assert!(restored.current().bookmarks.is_empty());
     }
 
     #[test]
