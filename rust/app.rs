@@ -17,7 +17,7 @@ use crate::{
     appearance,
     history::{Autosave, History, Store},
     reader::Reader,
-    viewport::MenuAction,
+    viewport::{MenuAction, Viewport},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -44,7 +44,7 @@ pub struct App {
     tray: Option<tray::Tray>,
     icon: Option<egui::TextureHandle>,
     reader: Option<Reader>,
-    opening: Latest<OpenResult>,
+    opening: Latest<OpenResult<Viewport>>,
     searches: Searches,
     tab: Tab,
     reveal: bool,
@@ -125,7 +125,8 @@ impl App {
     }
 
     fn start_open(&mut self, ctx: &egui::Context, request: OpenRequest) {
-        self.opening.submit(move || request.run());
+        self.opening
+            .submit(move || request.run(|text| Viewport::new(text, 0)));
         ctx.request_repaint();
     }
 
@@ -147,9 +148,9 @@ impl App {
         let previous = self.history.recent.len();
         let result = OpenResult::apply(result, &mut self.history, self.reader.is_some());
         let (title, error) = match result {
-            Ok(book) => {
+            Ok((book, view)) => {
                 let record = self.history.current();
-                self.reader = Some(Reader::new(book, record.position));
+                self.reader = Some(Reader::restore(book, view, record.position));
                 let title = record.book_title().to_owned();
                 self.changed();
                 (title, None)

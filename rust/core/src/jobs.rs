@@ -187,9 +187,9 @@ pub enum OpenFailure {
     Welcome(String),
 }
 
-pub struct OpenResult {
+pub struct OpenResult<Index> {
     request: OpenRequest,
-    result: Result<(Document, String), BookError>,
+    result: Result<(Document, String, Index), BookError>,
 }
 
 impl OpenRequest {
@@ -221,7 +221,7 @@ impl OpenRequest {
         self
     }
 
-    pub fn run(mut self) -> OpenResult {
+    pub fn run<Index>(mut self, index: impl FnOnce(&str) -> Index) -> OpenResult<Index> {
         let result = Book::open(&self.path, &self.rule, self.encoding)
             .or_else(|err| match err {
                 BookError::Rule(_) | BookError::TooManyChapters
@@ -234,7 +234,8 @@ impl OpenRequest {
             })
             .map(|book| {
                 let digest = blake3::hash(book.text.as_bytes()).to_hex().to_string();
-                (Document::from(book), digest)
+                let index = index(&book.text);
+                (Document::from(book), digest, index)
             });
         OpenResult {
             request: self,
@@ -243,10 +244,10 @@ impl OpenRequest {
     }
 }
 
-impl OpenResult {
+impl<Index> OpenResult<Index> {
     #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
     pub(crate) fn matching_text(&self, path: &std::ffi::OsStr, digest: &str) -> Option<&str> {
-        let (document, hash) = self.result.as_ref().ok()?;
+        let (document, hash, _) = self.result.as_ref().ok()?;
         (self.request.path == path && hash == digest).then_some(&document.text)
     }
 
@@ -254,7 +255,7 @@ impl OpenResult {
         result: Result<Self, &'static str>,
         history: &mut History,
         reading: bool,
-    ) -> Result<Document, OpenFailure> {
+    ) -> Result<(Document, Index), OpenFailure> {
         let opened = result.map_err(|err| OpenFailure::KeepReading(err.into()))?;
         let OpenRequest {
             path,
@@ -262,7 +263,7 @@ impl OpenResult {
             encoding,
             intent,
         } = opened.request;
-        let (document, digest) = opened.result.map_err(|err| {
+        let (document, digest, index) = opened.result.map_err(|err| {
             let message = format!("{} · {err}", crate::display_name(&path));
             if matches!(intent, OpenIntent::ChangeRule) {
                 OpenFailure::KeepReading(message)
@@ -278,7 +279,7 @@ impl OpenResult {
         history.default_rule.clone_from(&rule);
         history.open_hashed(path, &document.text, rule, digest);
         history.current_mut().encoding = encoding.map(|e| e.name().to_owned());
-        Ok(document)
+        Ok((document, index))
     }
 }
 

@@ -21,10 +21,23 @@ struct Reading {
     position: usize,
     // Preserve fractional row heights when reversing a sequence of scroll steps.
     pixels: f64,
-    first_text: usize,
+    index: ReadingIndex,
     search: Search,
     anchor: Anchor,
+}
+
+struct ReadingIndex {
     blocks: Vec<usize>,
+    first_text: usize,
+}
+
+impl ReadingIndex {
+    fn new(text: &str) -> Self {
+        Self {
+            blocks: block_starts(text, 64 * 1024),
+            first_text: text.len() - text.trim_start().len(),
+        }
+    }
 }
 
 impl Reading {
@@ -35,13 +48,13 @@ impl Reading {
     fn lines<'a>(&'a self, layout: &'a Layout) -> Lines<'a> {
         Lines {
             text: &self.book.text,
-            blocks: &self.blocks,
+            blocks: &self.index.blocks,
             layout,
         }
     }
 
     fn top_line(&self, layout: &Layout) -> Range<usize> {
-        let start = self.position.max(self.first_text);
+        let start = self.position.max(self.index.first_text);
         start..self.lines(layout).row_end(start)
     }
 
@@ -231,7 +244,7 @@ struct ViewCache {
 use crate::tray::host::{self, TraySession};
 
 struct Opened {
-    result: OpenResult,
+    result: OpenResult<ReadingIndex>,
     #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
     restored: Option<(TraySession, Search)>,
 }
@@ -329,7 +342,7 @@ impl Desktop {
 
     fn start_open(&mut self, request: OpenRequest) {
         self.opening.submit(move || Opened {
-            result: request.run(),
+            result: request.run(ReadingIndex::new),
             #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
             restored: None,
         });
@@ -339,7 +352,7 @@ impl Desktop {
     fn open_with_session(&mut self, path: std::path::PathBuf, session: TraySession) {
         let request = OpenRequest::new(&self.history, path);
         self.opening.submit(move || {
-            let result = request.run();
+            let result = request.run(ReadingIndex::new);
             let restored = result
                 .matching_text(&session.path, &session.digest)
                 .map(|text| {
@@ -364,23 +377,23 @@ impl Desktop {
         };
         self.cache.recent_files.take();
         let previous = self.history.recent.len();
-        let book = match OpenResult::apply(Ok(result), &mut self.history, self.reading.is_some()) {
-            Ok(book) => book,
-            Err(OpenFailure::KeepReading(e)) => {
-                self.dirty |= previous != self.history.recent.len();
-                self.notice = e;
-                return;
-            }
-            Err(OpenFailure::Welcome(e)) => {
-                self.replace_reading(None);
-                self.notice = e;
-                return;
-            }
-        };
+        let (book, index) =
+            match OpenResult::apply(Ok(result), &mut self.history, self.reading.is_some()) {
+                Ok(book) => book,
+                Err(OpenFailure::KeepReading(e)) => {
+                    self.dirty |= previous != self.history.recent.len();
+                    self.notice = e;
+                    return;
+                }
+                Err(OpenFailure::Welcome(e)) => {
+                    self.replace_reading(None);
+                    self.notice = e;
+                    return;
+                }
+            };
         let record = self.history.current();
         let mut reading = Reading {
-            blocks: block_starts(&book.text, 64 * 1024),
-            first_text: book.text.len() - book.text.trim_start().len(),
+            index,
             book,
             position: record.position,
             pixels: 0.,

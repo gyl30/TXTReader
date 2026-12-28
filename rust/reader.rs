@@ -12,10 +12,16 @@ pub struct Reader {
 }
 
 impl Reader {
-    pub fn new(book: impl Into<Document>, position: usize) -> Self {
-        let book = book.into();
+    #[cfg(test)]
+    pub fn new(book: Book, position: usize) -> Self {
+        let view = Viewport::new(&book.text, 0);
+        Self::restore(book.into(), view, position)
+    }
+
+    pub fn restore(book: Document, mut view: Viewport, position: usize) -> Self {
+        view.jump(book.text.floor_char_boundary(position));
         Self {
-            view: Viewport::new(&book.text, position),
+            view,
             book,
             search: Search::default(),
             scrolling: false,
