@@ -519,15 +519,13 @@ impl Desktop {
         }
         let Some(r) = &mut self.reading else { return };
         match self.tab {
-            Tab::Chapters => {
-                if i != r.chapter() {
-                    r.move_to_row(r.book.chapters[i].offset);
-                }
-            }
+            Tab::Chapters if i == r.chapter() => return,
+            Tab::Chapters => r.move_to_row(r.book.chapters[i].offset),
             Tab::Matches => r.select_match(i, layout),
             Tab::Marks => r.place(Anchor::Text(self.history.current().bookmarks[i]), layout),
             Tab::Recent => unreachable!(),
         }
+        self.scroll = None;
     }
 
     pub fn clear_recent_confirmed(&mut self) {
@@ -624,18 +622,12 @@ impl Desktop {
         let size = self.size;
         let had_scroll_tail = self.needs_scroll_tail();
         let turn = action.page_turn();
-        let navigating = matches!(
+        if matches!(
             action,
-            Page(_)
-                | Lines(_)
-                | Scroll { .. }
-                | Home
-                | End
-                | Jump(_)
-                | Chapter(_)
-                | Item(_)
-                | NextMatch(_)
-        );
+            Page(_) | Lines(_) | Scroll { .. } | Home | End | Jump(_)
+        ) {
+            self.scroll = None;
+        }
         let previous_pixels = self.reading.as_ref().map(|r| r.pixels);
         let page_start = match (turn, &self.reading) {
             (Some((unit, false)), Some(r)) => Some(PageStart {
@@ -797,9 +789,6 @@ impl Desktop {
                 .as_ref()
                 .map(|r| (r.position, r.search.active()));
         let scrolled = previous_pixels != self.reading.as_ref().map(|r| r.pixels);
-        if navigating && (moved || scrolled) {
-            self.scroll = None;
-        }
         if new_book || reflow || (turn.is_none() && (moved || scrolled)) {
             self.previous_pages.clear();
         } else if (moved || scrolled)
@@ -873,6 +862,7 @@ impl Desktop {
                 if let Some(i) =
                     crate::commands::chapter_target(r.chapter(), n as isize, r.book.chapters.len())
                 {
+                    self.scroll = None;
                     r.move_to_row(r.book.chapters[i].offset);
                 }
             }
@@ -888,7 +878,6 @@ impl Desktop {
             Scroll { unit, backwards } => {
                 let end = visible_end.unwrap_or_else(|| r.page_end(&layout));
                 if !backwards && end == text.len() {
-                    self.scroll = None;
                     return;
                 }
                 let distance = match unit {
@@ -910,10 +899,7 @@ impl Desktop {
                 }
             }
             Home => r.move_to_row(0),
-            End | Jump(1.) => {
-                self.scroll = None;
-                r.place(Anchor::End, &layout);
-            }
+            End | Jump(1.) => r.place(Anchor::End, &layout),
             Jump(f) => {
                 let target = r.book.offset_at(f);
                 r.place(Anchor::Text(target), &layout);
@@ -921,6 +907,7 @@ impl Desktop {
             NextMatch(back) => {
                 let len = r.search.hits.len();
                 if len > 0 {
+                    self.scroll = None;
                     r.select_match(
                         (r.search.selected + if back { len - 1 } else { 1 }) % len,
                         &layout,
