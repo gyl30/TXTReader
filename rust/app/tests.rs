@@ -246,9 +246,9 @@ fn toolbar_keeps_primary_actions_on_one_row_before_and_during_scrolling() {
     let interval = app.history.preferences.scroll_interval_ms();
     click_button(&mut app, &frame, "加速");
     assert_eq!(app.history.preferences.scroll_interval_ms(), interval - 1);
-    assert!(!app.reader.as_ref().unwrap().scrolling);
+    assert!(!app.reader.as_ref().unwrap().view.scrolling);
     for scrolling in [false, true] {
-        app.reader.as_mut().unwrap().scrolling = scrolling;
+        app.reader.as_mut().unwrap().view.scrolling = scrolling;
         let output = frame(&mut app, vec![]);
         assert!(!output.shapes.iter().any(|s| matches!(
             &s.shape, egui::Shape::Text(t) if matches!(t.galley.text(), "上章" | "下章" | "上一章" | "下一章" | "规则" | "章节规则" | "全屏")
@@ -437,7 +437,7 @@ fn holding_scroll_shortcut_does_not_toggle_it_off() {
     let mut app = reading("河水\n".repeat(80));
     for _ in 0..2 {
         key_down(&mut app, &ctx, Key::F5, egui::Modifiers::NONE);
-        assert!(app.reader.as_ref().unwrap().scrolling);
+        assert!(app.reader.as_ref().unwrap().view.scrolling);
     }
 }
 
@@ -475,7 +475,7 @@ fn changing_rules_disarms_old_search_and_scroll_only_on_success() {
     press(&mut app, &ctx, Key::Enter, "");
     assert!(app.rule_edit.is_some());
     let reader = app.reader.as_ref().unwrap();
-    assert!(reader.scrolling);
+    assert!(reader.view.scrolling);
     assert_eq!(reader.search.hits.len(), 1);
     assert_eq!(app.history.default_rule, "");
 
@@ -488,7 +488,7 @@ fn changing_rules_disarms_old_search_and_scroll_only_on_success() {
     assert!(app.rule_edit.is_none());
     assert_eq!(reader.book.chapters.len(), 3);
     assert!(reader.book.text.ends_with("星辰"));
-    assert!(!reader.scrolling);
+    assert!(!reader.view.scrolling);
     assert!(reader.search.hits.is_empty());
     assert_eq!(app.history.default_rule, "^.卷");
     assert_eq!(app.history.current().rule, "^.卷");
@@ -518,7 +518,7 @@ fn window_commands_are_active_while_typing_a_search() {
     assert_eq!(app.input, "m");
     assert!(app.history.current().bookmarks.is_empty());
     press(&mut app, &ctx, Key::F5, "");
-    assert!(app.reader.as_ref().unwrap().scrolling);
+    assert!(app.reader.as_ref().unwrap().view.scrolling);
     let theme = app.history.preferences.theme;
     key_down(&mut app, &ctx, Key::T, egui::Modifiers::COMMAND);
     assert_eq!(app.history.preferences.theme, theme.next());
@@ -684,4 +684,32 @@ fn font_popup_filters_without_triggering_reading_shortcuts() {
     assert!(!egui::Popup::is_any_open(&ctx));
     assert!(app.history.current().bookmarks.is_empty());
     assert!(app.input.is_empty());
+}
+
+#[test]
+fn manual_navigation_pauses_automatic_scrolling() {
+    let ctx = egui::Context::default();
+    let mut app = reading("山川夜航\n".repeat(200));
+    let frame = reader_frame(&ctx);
+    let _ = frame(&mut app, vec![]);
+    for key in [Key::ArrowDown, Key::PageDown, Key::Home] {
+        press(&mut app, &ctx, Key::F5, "");
+        assert!(app.reader.as_ref().unwrap().view.scrolling);
+        press(&mut app, &ctx, key, "");
+        assert!(!app.reader.as_ref().unwrap().view.scrolling);
+    }
+    press(&mut app, &ctx, Key::F5, "");
+    let _ = frame(
+        &mut app,
+        vec![
+            Event::PointerMoved(egui::pos2(550., 280.)),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                phase: egui::TouchPhase::Move,
+                delta: egui::vec2(0., -24.),
+                modifiers: Default::default(),
+            },
+        ],
+    );
+    assert!(!app.reader.as_ref().unwrap().view.scrolling);
 }

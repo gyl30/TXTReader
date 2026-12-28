@@ -35,6 +35,7 @@ pub struct Viewport {
     // Keep the row offset exact when adding and subtracting egui's f32 layout coordinates.
     pixels: f64,
     pending: Scroll,
+    pub scrolling: bool,
     at_end: bool,
     selection: Option<(usize, usize)>,
     menu_line: Range<usize>,
@@ -57,6 +58,7 @@ impl Viewport {
             top: position..position,
             pixels: 0.,
             pending: Scroll::default(),
+            scrolling: false,
             at_end: false,
             selection: None,
             menu_line: 0..0,
@@ -71,11 +73,13 @@ impl Viewport {
         self.top.clone()
     }
 
+    #[cfg(test)]
     pub fn at_end(&self) -> bool {
         self.at_end
     }
 
     pub fn jump(&mut self, offset: usize) {
+        self.scrolling = false;
         self.anchor = Anchor::Text(offset);
         self.top = offset..offset;
         self.pixels = 0.;
@@ -90,14 +94,19 @@ impl Viewport {
     }
 
     pub fn scroll(&mut self, pixels: f32) {
-        self.pending.pixels += pixels;
+        if pixels != 0. {
+            self.scrolling = false;
+            self.pending.pixels += pixels;
+        }
     }
 
     pub fn scroll_lines(&mut self, lines: f32) {
+        self.scrolling = false;
         self.pending.lines += lines;
     }
 
     pub fn scroll_pages(&mut self, pages: f32) {
+        self.scrolling = false;
         self.pending.pages += pages;
     }
 
@@ -131,6 +140,10 @@ impl Viewport {
         }
         let track = Rect::from_min_max(body.right_top(), area.max);
         self.scrollbar(ui, track, text.len());
+        if self.scrolling {
+            self.pending.pixels += style.speed * ui.input(|i| i.stable_dt.min(0.1));
+            ui.ctx().request_repaint();
+        }
         let margin = if style.fixed_width.is_some() {
             (style.font_size * 0.75).min(body.width() * 0.1)
         } else {
@@ -402,6 +415,9 @@ impl Viewport {
             next += 1;
         }
         self.at_end = next == self.blocks.len() && bottom <= height;
+        if self.at_end {
+            self.scrolling = false;
+        }
         let mut shift = (height - bottom).max(0.);
         while page[0].y + shift > 0. && index > 0 {
             index -= 1;

@@ -8,7 +8,6 @@ pub struct Reader {
     pub book: Document,
     pub view: Viewport,
     pub search: Search,
-    pub scrolling: bool,
 }
 
 impl Reader {
@@ -24,7 +23,6 @@ impl Reader {
             view,
             book,
             search: Search::default(),
-            scrolling: false,
         }
     }
 

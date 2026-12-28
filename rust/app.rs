@@ -230,11 +230,6 @@ impl App {
             return;
         };
         let prefs = &self.history.preferences;
-        if reader.scrolling {
-            let elapsed = ui.input(|i| i.stable_dt.min(0.1));
-            reader.view.scroll(prefs.speed * elapsed);
-            ui.ctx().request_repaint();
-        }
         let action = reader.view.show(
             ui,
             &reader.book.text,
@@ -243,9 +238,6 @@ impl App {
             &reader.search,
             &self.history.current().bookmarks,
         );
-        if reader.view.at_end() {
-            reader.scrolling = false;
-        }
         let pos = reader.view.position();
         if pos != self.history.current().position {
             self.history.current_mut().position = pos;

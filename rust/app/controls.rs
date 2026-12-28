@@ -147,7 +147,7 @@ impl App {
             return;
         };
         if toggle(Key::F5, Modifiers::NONE) {
-            reader.scrolling = !reader.scrolling;
+            reader.view.scrolling = !reader.view.scrolling;
             return;
         }
         if ctx.text_edit_focused() {

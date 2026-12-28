@@ -41,7 +41,7 @@ impl App {
                 for font in ui.style_mut().text_styles.values_mut() {
                     font.size = 13.;
                 }
-                let scrolling = self.reader.as_ref().is_some_and(|r| r.scrolling);
+                let scrolling = self.reader.as_ref().is_some_and(|r| r.view.scrolling);
                 let widths = Tool::ALL.map(|tool| {
                     let label = ui.painter().layout_no_wrap(
                         tool.label(scrolling).into(),
@@ -141,7 +141,7 @@ impl App {
             }
             Action::Auto => {
                 if let Some(r) = &mut self.reader {
-                    r.scrolling = !r.scrolling;
+                    r.view.scrolling = !r.view.scrolling;
                 }
             }
             Action::Speed(n) => prefs.adjust_speed(n),

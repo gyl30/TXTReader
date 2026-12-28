@@ -2073,3 +2073,25 @@ fn screen_refresh_shares_the_same_page_until_its_content_changes() {
     assert!(d.screen().highlights.is_empty());
     assert!(!first.highlights.is_empty());
 }
+
+#[test]
+fn manual_navigation_pauses_automatic_scrolling() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    for action in [
+        Lines(1),
+        Page(1),
+        Home,
+        Chapter(1),
+        Jump(0.25),
+        Search("溪流".into()),
+        NextMatch(false),
+    ] {
+        d.dispatch(Auto);
+        d.dispatch(Speed(1));
+        assert!(d.screen().scrolling);
+        d.dispatch(action);
+        assert!(!d.screen().scrolling);
+    }
+}

@@ -455,6 +455,9 @@ impl Desktop {
         let Some(r) = &mut self.reading else { return };
         let clear = search.query.is_empty();
         self.feedback = (!clear).then(|| Notice::results(search.hits.len()));
+        if !search.hits.is_empty() {
+            self.scroll = None;
+        }
         r.search = search;
         r.select_match(0, layout);
         self.tab = match (clear, self.tab) {
@@ -621,6 +624,18 @@ impl Desktop {
         let size = self.size;
         let had_scroll_tail = self.needs_scroll_tail();
         let turn = action.page_turn();
+        let navigating = matches!(
+            action,
+            Page(_)
+                | Lines(_)
+                | Scroll { .. }
+                | Home
+                | End
+                | Jump(_)
+                | Chapter(_)
+                | Item(_)
+                | NextMatch(_)
+        );
         let previous_pixels = self.reading.as_ref().map(|r| r.pixels);
         let page_start = match (turn, &self.reading) {
             (Some((unit, false)), Some(r)) => Some(PageStart {
@@ -782,6 +797,9 @@ impl Desktop {
                 .as_ref()
                 .map(|r| (r.position, r.search.active()));
         let scrolled = previous_pixels != self.reading.as_ref().map(|r| r.pixels);
+        if navigating && (moved || scrolled) {
+            self.scroll = None;
+        }
         if new_book || reflow || (turn.is_none() && (moved || scrolled)) {
             self.previous_pages.clear();
         } else if (moved || scrolled)
