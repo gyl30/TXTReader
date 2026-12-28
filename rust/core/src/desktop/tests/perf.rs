@@ -49,3 +49,36 @@ fn reading_session() {
         replace.as_micros()
     );
 }
+
+#[test]
+#[ignore = "release snapshot benchmark"]
+fn highlighted_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("满页高亮.txt");
+    std::fs::write(
+        &path,
+        "第1章 夜航\n".to_owned() + &"月光月色月明\n".repeat(5000),
+    )
+    .unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Resize {
+        width: 1920.,
+        height: 1200.,
+    });
+    d.dispatch(Open(path));
+    d.dispatch(Search("月".into()));
+    let first = d.screen();
+    assert!(!first.highlights.is_empty());
+    let start = Instant::now();
+    for _ in 0..5000 {
+        let frame = black_box(d.screen());
+        assert_eq!(frame.body_revision, first.body_revision);
+        black_box(frame.clone());
+    }
+    println!(
+        "snapshot bytes={} hits={} frames=5000 snapshot_us={}",
+        first.body.len(),
+        first.highlights.len(),
+        start.elapsed().as_micros()
+    );
+}

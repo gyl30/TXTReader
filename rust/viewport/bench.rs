@@ -22,7 +22,7 @@ fn scroll_and_redraw() {
     let mut previous = Vec::new();
     for (mode, frames, step) in [("warmup", 8, 0.), ("redraw", 400, 0.), ("scroll", 800, 20.)] {
         let mut layout = Duration::ZERO;
-        let mut total = Duration::ZERO;
+        let mut samples = Vec::with_capacity(frames);
         let (mut blocks, mut rows, mut rebuilt) = (0, 0, 0);
         let mut checksum = 0;
         for _ in 0..frames {
@@ -54,16 +54,21 @@ fn scroll_and_redraw() {
             blocks += current.len();
             previous = current;
             let primitives = ctx.tessellate(out.shapes, out.pixels_per_point);
-            total += start.elapsed();
+            samples.push(start.elapsed());
             assert!(!primitives.is_empty() && !previous.is_empty());
             assert!(!view.at_end() && !text[view.top_line()].is_empty());
             checksum += view.position();
         }
         assert_eq!(checksum == 0, step == 0.);
+        let total: Duration = samples.iter().sum();
+        samples.sort_unstable();
+        let percentile = |n: usize| samples[(n * frames).div_ceil(100) - 1].as_nanos();
         println!(
-            "viewport mode={mode} frames={frames} show_us={} total_us={} blocks={blocks} rows={rows} rebuilt={rebuilt} checksum={checksum} end={}",
+            "viewport mode={mode} frames={frames} show_us={} total_us={} p95_ns={} p99_ns={} blocks={blocks} rows={rows} rebuilt={rebuilt} checksum={checksum} end={}",
             layout.as_micros(),
             total.as_micros(),
+            percentile(95),
+            percentile(99),
             view.position()
         );
     }
