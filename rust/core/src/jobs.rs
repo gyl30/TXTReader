@@ -135,6 +135,40 @@ impl Document {
 enum OpenIntent {
     Open,
     Redecode,
+    ChangeRule,
+}
+
+/// A new rule is committed only after the corresponding file opens successfully.
+pub enum RuleChange {
+    Unchanged,
+    Default(String),
+    Reload(OpenRequest),
+}
+
+impl RuleChange {
+    pub fn prepare(history: &History, reading: bool, mut rule: String) -> Result<Self, BookError> {
+        let current = if reading {
+            &history.current().rule
+        } else {
+            &history.default_rule
+        };
+        if rule.is_empty() || rule == crate::book::editor_rule(current) {
+            return Ok(Self::Unchanged);
+        }
+        if rule == crate::book::DEFAULT_CHAPTER_RULE {
+            rule.clear();
+        } else {
+            // Validate new input with the strict dialect before reading the file.
+            crate::book::chapters("", &rule)?;
+        }
+        if !reading {
+            return Ok(Self::Default(rule));
+        }
+        let mut request = OpenRequest::new(history, history.current().path().to_owned());
+        request.rule = rule;
+        request.intent = OpenIntent::ChangeRule;
+        Ok(Self::Reload(request))
+    }
 }
 
 pub struct OpenRequest {
@@ -179,7 +213,9 @@ impl OpenRequest {
     pub fn run(mut self) -> OpenResult {
         let result = Book::open(&self.path, &self.rule, self.encoding)
             .or_else(|err| match err {
-                BookError::Rule(_) | BookError::TooManyChapters if !self.rule.is_empty() => {
+                BookError::Rule(_) | BookError::TooManyChapters
+                    if !self.rule.is_empty() && !matches!(self.intent, OpenIntent::ChangeRule) =>
+                {
                     self.rule.clear();
                     Book::open(&self.path, &self.rule, self.encoding)
                 }
@@ -217,7 +253,9 @@ impl OpenResult {
         } = opened.request;
         let (document, digest) = opened.result.map_err(|err| {
             let message = format!("{} · {err}", crate::display_name(&path));
-            if matches!(err, BookError::Read(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
+            if matches!(intent, OpenIntent::ChangeRule) {
+                OpenFailure::KeepReading(message)
+            } else if matches!(err, BookError::Read(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
                 history.remove_missing(&path, reading);
                 OpenFailure::KeepReading(message)
             } else if matches!(intent, OpenIntent::Redecode) {

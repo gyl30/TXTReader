@@ -1,10 +1,16 @@
 use super::*;
 use txtreader_core::{Screen, Tab};
 
-pub(super) struct Menu {
-    pub point: (f32, f32),
-    pub line: Option<std::ops::Range<usize>>,
-    pub revision: u64,
+pub(super) enum Menu {
+    Reading {
+        point: (f32, f32),
+        line: Option<std::ops::Range<usize>>,
+        revision: u64,
+    },
+    Recent {
+        anchor: Bounds,
+        selected: Option<usize>,
+    },
 }
 
 impl Reader {
@@ -16,7 +22,7 @@ impl Reader {
             .page
             .as_ref()
             .filter(|p| p.bounds.contains(self.pointer))
-            .map(|p| Menu {
+            .map(|p| Menu::Reading {
                 point: self.pointer,
                 line: p.line(self.pointer.1),
                 revision: p.revision,
@@ -41,17 +47,69 @@ impl Reader {
             }
         }
     }
+    fn draw_recent(&mut self, s: &Screen, anchor: Bounds, selected: Option<usize>, h: f32) {
+        self.controls.clear();
+        let count = s.recent_files.len();
+        let row_height = ((h - anchor.1 - anchor.3 - 6.) / (count.max(1) + 1) as f32).min(32.);
+        let row = |i: usize| {
+            Bounds(
+                anchor.0,
+                anchor.1 + anchor.3 + row_height * i as f32,
+                310.,
+                row_height,
+            )
+        };
+        let p = self.theme.reader_palette(s.paper, s.ink);
+        if count == 0 {
+            for (i, text) in ["（无最近文件）", "清空列表"].into_iter().enumerate() {
+                self.canvas.fill(row(i), p.base);
+                self.canvas.label(row(i), text, p.muted);
+            }
+            return;
+        }
+        for (i, file) in s.recent_files.iter().enumerate() {
+            self.button(
+                s,
+                row(i),
+                &file.name,
+                Control::Run(Action::OpenRecent(i)),
+                selected == Some(i),
+            );
+            if row(i).contains(self.pointer) || selected == Some(i) {
+                let area = Bounds(row(i).0 + row(i).2 + 2., row(i).1, 320., row_height);
+                self.canvas.fill(area, p.base);
+                self.canvas.label(area, &file.path, p.text);
+            }
+        }
+        self.button(
+            s,
+            row(count),
+            "清空列表",
+            Control::ClearHistory,
+            selected == Some(count),
+        );
+    }
+
     pub fn draw_menu(&mut self, s: &Screen, w: f32, h: f32) {
-        let Some(menu) = &self.menu else {
+        if let Some(Menu::Recent { anchor, selected }) = &self.menu {
+            self.draw_recent(s, *anchor, *selected, h);
+            return;
+        }
+        let Some(Menu::Reading {
+            point,
+            line,
+            revision,
+        }) = &self.menu
+        else {
             return;
         };
-        if menu.revision != s.body_revision || !s.loaded {
+        if *revision != s.body_revision || !s.loaded {
             self.menu = None;
             return;
         }
-        let x = menu.point.0.min(w - 148.).max(0.);
-        let mut y = menu.point.1.min(h - 104.).max(0.);
-        let line = menu.line.clone();
+        let x = point.0.min(w - 148.).max(0.);
+        let mut y = point.1.min(h - 104.).max(0.);
+        let line = line.clone();
         self.controls.clear();
         if let Some(line) = line {
             let marked = txtreader_core::history::bookmark_slot(&s.bookmarks, line.clone()).is_ok();

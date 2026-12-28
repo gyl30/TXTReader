@@ -61,7 +61,7 @@ impl Reader {
                 } else {
                     let field = text_input(
                         if self.rule_mode {
-                            "章节正则，留空恢复默认"
+                            "章节正则，留空保持不变"
                         } else {
                             "搜索..."
                         },
@@ -74,13 +74,11 @@ impl Reader {
                     .on_input(Message::Text)
                     .on_submit(Message::Enter);
                     bar = bar.push(
-                        container(container(field).width(Fill).max_width(
-                            if settings || s.fullscreen {
-                                f32::INFINITY
-                            } else {
-                                toolbar::SEARCH_MAX as f32
-                            },
-                        ))
+                        container(container(field).width(Fill).max_width(if settings {
+                            f32::INFINITY
+                        } else {
+                            toolbar::SEARCH_MAX as f32
+                        }))
                         .align_right(Fill),
                     );
                 }
@@ -100,7 +98,7 @@ impl Reader {
                     break;
                 }
             }
-            if (settings || s.fullscreen) && !matches!(tool, Tool::Previous | Tool::Next) {
+            if settings && !matches!(tool, Tool::Previous | Tool::Next) {
                 continue;
             }
             if tool.separator_before() {
@@ -131,6 +129,7 @@ impl Reader {
                 caption(tool.label(s.scrolling))
             };
             let action = match tool {
+                Tool::Recent => Message::Recent,
                 Tool::Open => Message::Pick,
                 Tool::Font => Message::FontMenu,
                 _ => Message::Send(tool.action().unwrap()),
@@ -153,7 +152,7 @@ impl Reader {
             bar = bar.push(
                 tooltip(
                     control,
-                    caption(tool.hint(s.scrolling)),
+                    caption(tool.hint(s.scrolling, s.dynamic)),
                     tooltip::Position::Bottom,
                 )
                 .style(container::rounded_box)

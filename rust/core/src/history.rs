@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 const RECENT_LIMIT: usize = 10;
+pub const MIN_SIDEBAR_WIDTH: f32 = 160.;
+pub const MAX_SIDEBAR_WIDTH: f32 = 600.;
+pub const SIDEBAR_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -36,7 +39,7 @@ pub struct Preferences {
 // Persist pixels per second for existing profiles. Qt changes the interval per pixel.
 const MIN_INTERVAL_MS: i32 = 3;
 const DEFAULT_SPEED: f32 = 1000. / 60.;
-const PX_PER_POINT: f32 = 96. / 72.;
+pub const PX_PER_POINT: f32 = 96. / 72.;
 const DEFAULT_FONT_SIZE: f32 = 38. * PX_PER_POINT;
 
 /// Shared bounds and button steps for the reading controls and saved settings.
@@ -357,7 +360,9 @@ impl History {
         } else {
             DEFAULT_SPEED
         };
-        prefs.sidebar_width = prefs.sidebar_width.clamp(120.0, 600.0);
+        prefs.sidebar_width = prefs
+            .sidebar_width
+            .clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
         // Older versions could archive stale progress even while a newer copy
         // was still listed or open. Reconcile those copies before detaching it.
         history.reconcile_archive(RECENT_LIMIT);

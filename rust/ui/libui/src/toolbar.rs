@@ -12,6 +12,9 @@ use txtreader_core::{Action, Screen, toolbar::Tool};
 #[cfg(target_os = "linux")]
 use super::gtk_style;
 
+#[cfg(target_os = "linux")]
+type RecentList = std::rc::Rc<std::cell::RefCell<std::sync::Arc<Vec<txtreader_core::RecentFile>>>>;
+
 pub struct Toolbar {
     pub row: Row,
     pub query: SearchEntry,
@@ -20,6 +23,8 @@ pub struct Toolbar {
     family: FontButton,
     #[cfg(target_os = "linux")]
     compact: Option<bool>,
+    #[cfg(target_os = "linux")]
+    recent: RecentList,
 }
 
 impl Toolbar {
@@ -34,6 +39,8 @@ impl Toolbar {
         shortcuts.append(family.clone(), Compact);
         let query = SearchEntry::new();
         let mut buttons = Vec::new();
+        #[cfg(target_os = "linux")]
+        let recent = RecentList::default();
         for tool in Tool::ALL {
             if tool.separator_before() {
                 row.append(Label::new("│"), Compact);
@@ -49,6 +56,24 @@ impl Toolbar {
             }
             let title = tool.label(false);
             let item = match tool {
+                #[cfg(target_os = "linux")]
+                Tool::Recent => {
+                    let mut button = Button::new(title);
+                    let tx = tx.clone();
+                    let files = recent.clone();
+                    button.on_clicked(move |anchor| {
+                        super::gtk_recent::show(anchor, &files.borrow(), &tx)
+                    });
+                    row.append(button.clone(), Compact);
+                    button
+                }
+                #[cfg(not(target_os = "linux"))]
+                Tool::Recent => action(
+                    &mut row,
+                    tx,
+                    title,
+                    Action::Tab(txtreader_core::Tab::Recent),
+                ),
                 Tool::Open => button(&mut row, title, tx, || Message::Open),
                 Tool::Font => {
                     #[cfg(target_os = "linux")]
@@ -73,6 +98,8 @@ impl Toolbar {
             family,
             #[cfg(target_os = "linux")]
             compact: None,
+            #[cfg(target_os = "linux")]
+            recent,
         }
     }
 
@@ -106,6 +133,7 @@ impl Toolbar {
         #[cfg(target_os = "linux")]
         let resized = {
             use txtreader_core::toolbar;
+            self.recent.replace(s.recent_files.clone());
             if old.is_none_or(|o| o.font_size != s.font_size || o.font_family != s.font_family) {
                 gtk_style::selected_font(&self.family, &s.font_family, s.font_size);
             }

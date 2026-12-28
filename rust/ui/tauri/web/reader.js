@@ -42,6 +42,7 @@ function setTheme({ theme, palette }, changed) {
 function render(screen) {
     const old = state;
     if (old && old.book_revision !== screen.book_revision) {
+        $("#recent-menu")?.close();
         if (dialog.open) dialog.close("cancel");
         $("#regex").value = "";
         query.value = screen.query;
@@ -61,7 +62,11 @@ function render(screen) {
     $("aside section").hidden = screen.tab === "Chapters" && !screen.has_matches;
     $('[data-op="Background"]').disabled = !screen.loaded || screen.dynamic;
     $('[data-op="Dynamic"]').classList.toggle("active", screen.dynamic);
+    const dynamic = $('[data-op="Dynamic"]');
+    dynamic.title = screen.dynamic_hint;
+    dynamic.setAttribute("aria-label", screen.dynamic_hint);
     $("aside").hidden = !screen.sidebar;
+    $("#splitter").setAttribute("aria-valuenow", screen.sidebar_width);
     if (screen.sidebar_width !== old?.sidebar_width) $("main").style.setProperty("--sidebar-width", screen.sidebar_width + "px");
     $('[data-op="Dynamic"]').setAttribute("aria-pressed", screen.dynamic);
     $('[data-op="Contents"]').setAttribute("aria-pressed", screen.sidebar);
@@ -204,6 +209,16 @@ async function initialize() {
             fontDialog.showModal();
         };
         else if (tool === "Open") button.onclick = () => update("Open");
+        else if (tool === "Recent") {
+            button.id = "recent";
+            button.setAttribute("aria-haspopup", "dialog");
+            button.onclick = async () => {
+                if (!state) return;
+                const files = state.recent_files;
+                const index = await chooseRecent(files);
+                if (index !== null) update(index === files.length ? "ConfirmClear" : "OpenRecent", index);
+            };
+        }
         else button.onclick = () => update("Toolbar", tool);
         if (tool === "Scroll") {
             scrollButton = spec;

@@ -32,7 +32,7 @@ enum Tab {
 use crate::book::Book;
 use txtreader_core::{
     commands::{JumpKey, Notice},
-    jobs::{Latest, OpenFailure, OpenRequest, OpenResult, Searches},
+    jobs::{Latest, OpenFailure, OpenRequest, OpenResult, RuleChange, Searches},
 };
 
 #[derive(Default)]
@@ -59,7 +59,7 @@ pub struct App {
     notice: Option<String>,
     feedback: Option<Notice>,
     store: Option<Store>,
-    dirty_since: Option<Instant>,
+    save_at: Option<Instant>,
 }
 
 impl App {
@@ -96,8 +96,8 @@ impl App {
 
     fn choose(&mut self, ctx: &egui::Context) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("文本", &["txt", "text", "md"])
-            .add_filter("全部文件", &["*"])
+            .set_title("打开小说")
+            .add_filter("文本文件", &["txt"])
             .pick_file()
         {
             self.open(ctx, path);
@@ -186,13 +186,14 @@ impl App {
 
     fn changed(&mut self) {
         if self.store.is_some() {
-            self.dirty_since.get_or_insert_with(Instant::now);
+            self.save_at
+                .get_or_insert_with(|| Instant::now() + Duration::from_secs(2));
         }
     }
 
     fn flush(&mut self) {
         if let Some(store) = &self.store
-            && self.dirty_since.take().is_some()
+            && self.save_at.take().is_some()
             && let Err(err) = store.save(&self.history)
         {
             self.notice = Some(format!("保存阅读记录失败：{err}"));
@@ -327,11 +328,13 @@ impl App {
         {
             tray.set_theme(self.history.preferences.theme);
         }
-        if before != self.history.preferences {
+        if self.store.is_some() && before.sidebar_width != self.history.preferences.sidebar_width {
+            self.save_at = Some(Instant::now() + crate::history::SIDEBAR_SAVE_DELAY);
+        } else if before != self.history.preferences {
             self.changed();
         }
-        if let Some(time) = self.dirty_since {
-            let wait = Duration::from_secs(2).saturating_sub(time.elapsed());
+        if let Some(deadline) = self.save_at {
+            let wait = deadline.saturating_duration_since(Instant::now());
             if wait.is_zero() {
                 self.flush();
             } else {

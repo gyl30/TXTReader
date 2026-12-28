@@ -53,7 +53,7 @@ struct Model {
 impl Model {
     fn dispatch(self, action: Action) {
         let show_marks = matches!(action, Action::Tab(Tab::Marks));
-        if matches!(action, Action::Open(_))
+        if matches!(action, Action::Open(_) | Action::OpenRecent(_))
             || matches!(action, Action::Item(_))
                 && self.screen.with_untracked(|s| s.tab == Tab::Recent)
         {
@@ -113,7 +113,11 @@ impl Model {
         window.maximized(enabled || self.was_maximized.get_untracked());
     }
     fn open(self) {
-        if let Some(path) = rfd::FileDialog::new().pick_file() {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("打开小说")
+            .add_filter("文本文件", &["txt"])
+            .pick_file()
+        {
             self.dispatch(Action::Open(path));
         }
     }
@@ -265,6 +269,70 @@ impl Model {
     }
     fn chrome(self) -> bool {
         !self.screen.with(|s| s.fullscreen)
+    }
+
+    fn recent(self, compact: bool) {
+        let files = self.screen.with_untracked(|s| s.recent_files.clone());
+        let mut menu = Menu::new("");
+        if files.is_empty() {
+            menu = menu.entry(MenuItem::new("（无最近文件）").enabled(false));
+        }
+        for (index, file) in files.iter().enumerate() {
+            menu = menu.entry(MenuItem::new(&file.name).action(move || {
+                self.dispatch(Action::OpenRecent(index));
+                self.page.request_focus();
+            }));
+        }
+        let clear = MenuItem::new("清空列表")
+            .enabled(!files.is_empty())
+            .action(move || {
+                let confirmed = rfd::MessageDialog::new()
+                    .set_title("清空最近阅读")
+                    .set_description(txtreader_core::commands::clear_confirmation(files.len()))
+                    .set_buttons(rfd::MessageButtons::OkCancel)
+                    .show();
+                if confirmed == rfd::MessageDialogResult::Ok {
+                    self.core.update(Desktop::clear_recent_confirmed);
+                    self.refresh();
+                }
+            });
+        let left = if compact { 33. } else { 45. };
+        let top = f64::from(txtreader_core::toolbar::HEIGHT);
+        action::show_context_menu(menu.separator().entry(clear), Some((left, top).into()));
+    }
+
+    fn splitter(self) -> impl View {
+        let handle = empty();
+        let id = handle.id();
+        let start = RwSignal::new(None);
+        handle
+            .style(move |st| {
+                st.width(6)
+                    .height_full()
+                    .flex_shrink(0.)
+                    .cursor(floem::style::CursorStyle::ColResize)
+                    .hover(|st| {
+                        st.background(color(self.screen.with(|s| s.theme.palette().border)))
+                    })
+                    .apply_if(!self.screen.with(|s| s.sidebar), |st| st.hide())
+            })
+            .on_event_stop(EventListener::PointerDown, move |event| {
+                if let Some(point) = event.point() {
+                    id.request_active();
+                    start.set(Some(point.x as f32));
+                }
+            })
+            .on_event_stop(EventListener::PointerMove, move |event| {
+                if let Some(offset) = start.get_untracked()
+                    && let Some(point) = event.point()
+                    && let Some(layout) = id.get_layout()
+                {
+                    self.dispatch(Action::SidebarWidth(
+                        layout.location.x + point.x as f32 - offset - 1.,
+                    ));
+                }
+            })
+            .on_event_stop(EventListener::PointerUp, move |_| start.set(None))
     }
 
     fn sidebar(self) -> impl View {
@@ -709,7 +777,7 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
             if model.font.get() {
                 "系统字体名称，留空恢复默认"
             } else if model.rule.get() {
-                "章节正则，留空恢复默认"
+                "章节正则，留空保持不变"
             } else {
                 "搜索..."
             }
@@ -835,7 +903,7 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
     model.page.request_focus();
     v_stack((
         toolbar,
-        h_stack((model.sidebar(), page)).style(|st| {
+        h_stack((model.sidebar(), model.splitter(), page)).style(|st| {
             st.width_full()
                 .gap(1)
                 .flex_grow(1_f32)

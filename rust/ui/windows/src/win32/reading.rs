@@ -177,3 +177,60 @@ pub(super) fn popup(owner: HWND, body: HWND, pos: POINT, s: &Screen) -> Result<O
     }
     result
 }
+
+pub(super) fn recent(owner: HWND, anchor: HWND, s: &Screen) -> Result<Option<Action>> {
+    let mut bounds = RECT::default();
+    let menu = unsafe {
+        GetWindowRect(anchor, &mut bounds)?;
+        CreatePopupMenu()?
+    };
+    let result = (|| unsafe {
+        let count = s.recent_files.len();
+        if count == 0 {
+            AppendMenuW(menu, MF_GRAYED, 0, w!("（无最近文件）"))?;
+        }
+        for (i, file) in s.recent_files.iter().enumerate() {
+            let label = file
+                .name
+                .replace('&', "&&")
+                .replace(['\r', '\n', '\t'], " ");
+            AppendMenuW(menu, MF_STRING, i + 1, &HSTRING::from(label))?;
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null())?;
+        AppendMenuW(
+            menu,
+            if count == 0 { MF_GRAYED } else { MF_STRING },
+            count + 1,
+            w!("清空列表"),
+        )?;
+        let command = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD,
+            bounds.left,
+            bounds.bottom,
+            None,
+            owner,
+            None,
+        );
+        Ok(match command.0 as usize {
+            0 => None,
+            id if id <= count => Some(OpenRecent(id - 1)),
+            id if id == count + 1
+                && count != 0
+                && MessageBoxW(
+                    Some(owner),
+                    &HSTRING::from(txtreader_core::commands::clear_confirmation(count)),
+                    w!("清空列表"),
+                    MB_YESNO | MB_DEFBUTTON2,
+                ) == IDYES =>
+            {
+                Some(ClearRecent)
+            }
+            _ => None,
+        })
+    })();
+    unsafe {
+        DestroyMenu(menu)?;
+    }
+    result
+}

@@ -4,6 +4,7 @@ mod drop_x11;
 mod fonts;
 mod menu;
 mod page;
+mod recent;
 mod toolbar;
 use makepad_widgets::*;
 use page::ReadingText;
@@ -83,7 +84,7 @@ live_design! {
                         }
                         rule_editor=<View>{
                             visible:false,height:Fit,spacing:6,
-                            rule=<TextInput>{width:Fill,empty_text:"章节正则，留空使用默认规则"}
+                            rule=<TextInput>{width:Fill,empty_text:"章节正则，留空不修改"}
                             apply=<Button>{text:"应用规则"}
                             cancel_rule=<Button>{text:"取消"}
                         }
@@ -110,6 +111,7 @@ live_design! {
                                     }
                                 }
                             }
+                            splitter=<SolidView>{width:6}
                             sheet=<SolidView>{
                                 draw_bg:{color:#faf7ee}
                                 padding:{left:24,right:24},align:{x:0.5}
@@ -129,6 +131,16 @@ live_design! {
                     toolbar_hint=<SolidView>{
                         visible:false,abs_pos:vec2(0,0),width:Fit,height:Fit,padding:6
                         tip=<Label>{}
+                    }
+                    recent_menu=<SolidView>{
+                        visible:false,abs_pos:vec2(0,0),width:320,height:70,padding:5
+                        recent_list=<PortalList>{
+                            RecentRow=<View>{height:30,file=<Button>{width:Fill,height:30,align:{x:0,y:0.5},draw_text:{wrap:Ellipsis}}}
+                        }
+                    }
+                    recent_path=<SolidView>{
+                        visible:false,abs_pos:vec2(0,0),width:306,height:Fit,padding:6
+                        path_hint=<Label>{width:Fill,height:Fit,draw_text:{wrap:Word}}
                     }
                     reading_menu=<SolidView>{
                         visible:false, abs_pos:vec2(0,0), width:144, height:Fit,
@@ -175,6 +187,10 @@ pub struct App {
     layout_frame: NextFrame,
     #[rust]
     menu: Option<menu::ReadingMenu>,
+    #[rust]
+    recent_menu: Option<recent::RecentMenu>,
+    #[rust]
+    resizing_sidebar: bool,
 }
 
 impl LiveRegister for App {
@@ -272,14 +288,26 @@ impl App {
         self.ui
             .view(id!(body))
             .apply_over(cx, live! {draw_bg:{color:(window)}});
-        let side_width = f64::from(state.sidebar_width);
+
         let side_color = if state.loaded { sidebar } else { window };
         self.ui
             .view(id!(side))
-            .apply_over(cx, live! {width:(side_width),draw_bg:{color:(side_color)}});
+            .apply_over(cx, live! {draw_bg:{color:(side_color)}});
         self.ui
             .view(id!(reading_menu))
             .apply_over(cx, live! {draw_bg:{color:(sidebar)}});
+        self.ui
+            .view(id!(recent_menu))
+            .apply_over(cx, live! {draw_bg:{color:(sidebar)}});
+        self.ui
+            .view(id!(splitter))
+            .apply_over(cx, live! {draw_bg:{color:(border)}});
+        self.ui
+            .view(id!(recent_path))
+            .apply_over(cx, live! {draw_bg:{color:(base)}});
+        self.ui
+            .label(id!(path_hint))
+            .apply_over(cx, live! {draw_text:{color:(text)}});
         for id in [id!(status), id!(result), id!(progress), id!(empty_hint)] {
             self.ui
                 .label(id)
@@ -361,10 +389,11 @@ impl App {
             .as_ref()
             .is_none_or(|s| s.book_revision != state.book_revision)
         {
+            self.hide_recent(cx);
             self.ui.text_input(id!(query)).set_text(cx, &state.query);
-            self.ui.text_input(id!(rule)).set_text(cx, &state.rule);
             if self.snapshot.is_some() {
                 self.searching = false;
+                self.editing_rule = false;
                 self.focus_input = None;
                 self.ui.view(id!(sheet)).set_key_focus(cx);
             }
@@ -407,6 +436,14 @@ impl App {
             .view(id!(strip))
             .set_visible(cx, !state.fullscreen || self.searching);
         self.ui.view(id!(side)).set_visible(cx, state.sidebar);
+        self.ui.view(id!(splitter)).set_visible(cx, state.sidebar);
+        if state.sidebar {
+            let width =
+                f64::from(state.sidebar_width).min(f64::from(self.toolbar_width.max(720)) / 2.);
+            self.ui
+                .view(id!(side))
+                .apply_over(cx, live! {width:(width)});
+        }
         self.ui
             .view(id!(tabs))
             .set_visible(cx, state.loaded && state.show_tabs());
@@ -417,10 +454,6 @@ impl App {
             .view(id!(empty_panel))
             .set_visible(cx, !state.empty_hint.is_empty());
         self.ui.view(id!(entries)).set_visible(cx, state.sidebar);
-        self.ui.view(id!(tools)).set_visible(cx, !state.fullscreen);
-        self.ui
-            .view(id!(navigation))
-            .set_visible(cx, !state.fullscreen);
         self.ui
             .view(id!(font_editor))
             .set_visible(cx, self.editing_font);
@@ -474,9 +507,43 @@ impl App {
     }
 
     fn open(&mut self, cx: &mut Cx) {
-        if let Some(path) = rfd::FileDialog::new().pick_file() {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("文本文件", &["txt"])
+            .pick_file()
+        {
             self.run(cx, Command::Open(path));
         }
+    }
+
+    fn sidebar_event(&mut self, cx: &mut Cx, event: &Event) -> bool {
+        if self.snapshot.as_ref().is_none_or(|s| !s.sidebar) {
+            self.resizing_sidebar = false;
+            return false;
+        }
+        let splitter = self.ui.view(id!(splitter)).area().rect(cx);
+        match event {
+            Event::MouseDown(e) if e.button.is_primary() && splitter.contains(e.abs) => {
+                self.resizing_sidebar = true;
+            }
+            Event::MouseMove(e) if self.resizing_sidebar || splitter.contains(e.abs) => {
+                cx.set_cursor(MouseCursor::ColResize);
+                if self.resizing_sidebar {
+                    let left = self.ui.view(id!(side)).area().rect(cx).pos.x;
+                    let width = (e.abs.x - left).min(f64::from(self.toolbar_width.max(720)) / 2.);
+                    self.run(cx, Command::SidebarWidth(width as f32));
+                }
+            }
+            Event::MouseUp(_) if self.resizing_sidebar => {
+                self.resizing_sidebar = false;
+                cx.set_cursor(MouseCursor::Default);
+            }
+            Event::AppLostFocus => {
+                self.resizing_sidebar = false;
+                return false;
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn show_search(&mut self, cx: &mut Cx) {
@@ -493,6 +560,7 @@ impl App {
         if let Some(tool) = self.clicked_tool(a) {
             match tool {
                 Tool::Open => self.open(cx),
+                Tool::Recent => self.show_recent(cx),
                 Tool::Font => {
                     self.editing_font = true;
                     self.editing_rule = false;
@@ -619,6 +687,9 @@ impl App {
                 return;
             }
             KeyR if ctrl => {
+                if let Some(state) = &self.snapshot {
+                    self.ui.text_input(id!(rule)).set_text(cx, &state.rule);
+                }
                 self.editing_rule = true;
                 self.editing_font = false;
                 self.focus_input = Some(live_id!(rule));
@@ -682,6 +753,9 @@ impl AppMain for App {
         if self.layout_frame.is_event(event).is_some() {
             self.ui.redraw(cx);
         }
+        if self.recent_event(cx, event) || self.sidebar_event(cx, event) {
+            return;
+        }
         self.toolbar_event(cx, event);
         if self.menu_event(cx, event) {
             return;
@@ -723,9 +797,17 @@ impl AppMain for App {
                 let mut draw = CxDraw::new(cx, e);
                 let cx = &mut Cx2d::new(&mut draw);
                 while let Some(step) = self.ui.draw(cx, &mut Scope::empty()).step() {
+                    let is_recent =
+                        step.widget_uid() == self.ui.widget(id!(recent_list)).widget_uid();
                     if let Some(mut list) = step.borrow_mut::<PortalList>()
                         && let Some(state) = &self.snapshot
                     {
+                        if is_recent {
+                            if let Some(menu) = &self.recent_menu {
+                                menu.draw(cx, &mut list, state);
+                            }
+                            continue;
+                        }
                         list.set_item_range(cx, 0, state.items.len());
                         while let Some(i) = list.next_visible_item(cx) {
                             if let Some(title) = state.items.get(i) {

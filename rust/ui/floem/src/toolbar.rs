@@ -55,6 +55,7 @@ impl Model {
                             })
                             .disabled(move || s.with(|a| !a.tool_enabled(tool)))
                             .action(move || match tool {
+                                Tool::Recent => self.recent(compact.get_untracked()),
                                 Tool::Open => self.open(),
                                 Tool::Font => self.focus_font(),
                                 _ => {
@@ -73,7 +74,12 @@ impl Model {
                         });
                         h_stack((
                             separator,
-                            tooltip(control, move || text(tool.hint(scrolling.get_untracked()))),
+                            tooltip(control, move || {
+                                text(tool.hint(
+                                    scrolling.get_untracked(),
+                                    s.with_untracked(|s| s.dynamic),
+                                ))
+                            }),
                         ))
                         .style(|st| st.items_center())
                     }),
@@ -81,7 +87,7 @@ impl Model {
             .style(move |st| {
                 st.items_center()
                     .flex_shrink(0.)
-                    .apply_if(settings() || (!matches && !self.chrome()), |st| st.hide())
+                    .apply_if(settings(), |st| st.hide())
             })
         };
         h_stack((
@@ -98,9 +104,7 @@ impl Model {
             search.style(move |st| {
                 st.min_width(toolbar::SEARCH_MIN as f32)
                     .flex_grow(1.)
-                    .apply_if(!settings() && self.chrome(), |st| {
-                        st.max_width(toolbar::SEARCH_MAX as f32)
-                    })
+                    .apply_if(!settings(), |st| st.max_width(toolbar::SEARCH_MAX as f32))
             }),
             tools(true),
             h_stack((

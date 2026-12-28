@@ -97,6 +97,7 @@ pub enum ScrollUnit {
 #[derive(Clone, Debug)]
 pub enum Action {
     Open(PathBuf),
+    OpenRecent(usize),
     DropFile(PathBuf),
     Tab(Tab),
     Item(usize),
@@ -129,7 +130,15 @@ pub enum Action {
     Auto,
     Tick,
     ClearRecent,
+    CancelClearRecent,
     Resize { width: f32, height: f32 },
+}
+
+/// Display-only labels. Opening an item uses the original OS path in History.
+#[derive(Clone, Debug, Serialize)]
+pub struct RecentFile {
+    pub name: String,
+    pub path: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -155,6 +164,7 @@ pub struct Screen {
     /// Sorted byte offsets relative to this snapshot's body.
     pub bookmarks: Vec<usize>,
     pub busy: bool,
+    pub recent_files: Arc<Vec<RecentFile>>,
     pub clear_count: usize,
     pub clear_pending: bool,
     pub match_bg: u32,

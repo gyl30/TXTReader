@@ -2,7 +2,7 @@ use crate::{
     Action, Screen, ScrollUnit, Tab, background, book,
     commands::{JumpKey, JumpSequence, Notice},
     history::{self, History, Preferences, Store},
-    jobs::{Document, Latest, OpenFailure, OpenRequest, OpenResult, Searches},
+    jobs::{Document, Latest, OpenFailure, OpenRequest, OpenResult, RuleChange, Searches},
     layout::{Anchor, Layout, Lines, block_starts, paragraph_ranges, paragraph_start},
     search::{Search, excerpt},
 };
@@ -209,6 +209,7 @@ struct ViewCache {
     visible: crate::VisiblePage,
     match_scroll: Option<f32>,
     items: OnceLock<Arc<Vec<String>>>,
+    recent_files: OnceLock<Arc<Vec<crate::RecentFile>>>,
     page: OnceLock<Page>,
     items_revision: u64,
     body_revision: u64,
@@ -244,6 +245,7 @@ pub struct Desktop {
     prefix: Option<JumpKey>,
     dirty: bool,
     last_save: Instant,
+    sidebar_save_at: Option<Instant>,
 }
 
 impl Default for Desktop {
@@ -291,11 +293,15 @@ impl Desktop {
             prefix: None,
             dirty: false,
             last_save: Instant::now(),
+            sidebar_save_at: None,
         }
     }
 
     fn open(&mut self, path: PathBuf) {
-        let request = OpenRequest::new(&self.history, path);
+        self.start_open(OpenRequest::new(&self.history, path));
+    }
+
+    fn start_open(&mut self, request: OpenRequest) {
         self.opening.submit(move || Opened {
             result: request.run(),
             #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
@@ -330,6 +336,7 @@ impl Desktop {
                 return;
             }
         };
+        self.cache.recent_files.take();
         let previous = self.history.recent.len();
         let book = match OpenResult::apply(Ok(result), &mut self.history, self.reading.is_some()) {
             Ok(book) => book,
@@ -392,37 +399,17 @@ impl Desktop {
         self.reveal();
     }
 
-    fn apply_rule(&mut self, rule: String) -> bool {
-        if rule == self.history.default_rule {
-            return false;
-        }
-        let text = self.reading.as_ref().map_or("", |r| r.book.text.as_str());
-        let chapters = match book::chapters(text, &rule) {
-            Ok(chapters) => chapters,
-            Err(e) => {
-                self.notice = e.to_string();
-                return false;
+    fn apply_rule(&mut self, rule: String) {
+        match RuleChange::prepare(&self.history, self.reading.is_some(), rule) {
+            Ok(RuleChange::Unchanged) => {}
+            Ok(RuleChange::Default(rule)) => {
+                self.history.default_rule = rule;
+                self.notice.clear();
+                self.dirty = true;
             }
-        };
-        if let Some(r) = &mut self.reading {
-            self.searches = Searches::default();
-            r.search = Search::default();
-            if matches!(r.anchor, Anchor::Match(_)) {
-                r.anchor = Anchor::Text(r.position);
-            }
-            self.scroll = None;
-            r.pixels = 0.;
-            self.feedback = Some(Notice::chapters(chapters.len()));
-            r.book.chapters = chapters;
-            self.history.current_mut().rule.clone_from(&rule);
-            self.cache.book_revision += 1;
-            self.tab = Tab::Chapters;
-            self.reveal();
+            Ok(RuleChange::Reload(request)) => self.start_open(request),
+            Err(e) => self.notice = e.to_string(),
         }
-        self.history.default_rule = rule;
-        self.notice.clear();
-        self.dirty = true;
-        true
     }
 
     fn finish_search(&mut self, search: Search, layout: &Layout) {
@@ -503,6 +490,7 @@ impl Desktop {
 
     pub fn clear_recent_confirmed(&mut self) {
         self.history.clear_recent(self.reading.is_some());
+        self.cache.recent_files.take();
         self.clear_pending = false;
         if self.tab == Tab::Recent {
             self.cache.items.take();
@@ -566,6 +554,16 @@ impl Desktop {
     pub fn dispatch(&mut self, action: Action) {
         use Action::*;
         let action = match action {
+            OpenRecent(index) => {
+                let Some(record) = self.history.recent.get(index) else {
+                    return;
+                };
+                Open(record.path().to_owned())
+            }
+            CancelClearRecent => {
+                self.clear_pending = false;
+                return;
+            }
             DropFile(path) => match crate::commands::dropped_file(path) {
                 Ok(path) => Open(path),
                 Err(warning) => {
@@ -591,7 +589,6 @@ impl Desktop {
             }),
             _ => None,
         };
-        let reindex = matches!(action, Rule(_));
         let layout = Layout::new(self.size, &before);
         let prev_list = (self.tab, self.list_base);
         let prev_position = self
@@ -626,7 +623,6 @@ impl Desktop {
         }
         let list_changed = new_book
             || new_search
-            || reindex
             || (self.tab == crate::Tab::Marks
                 && matches!(action, ToggleMark | ToggleMarkAt { .. } | DeleteMark));
         if !matches!(action, ClearRecent | Tick | Resize { .. } | SidebarWidth(_)) {
@@ -636,21 +632,11 @@ impl Desktop {
         let changed_book = new_book
             || matches!(
                 action,
-                Open(_)
-                    | Item(_)
-                    | ToggleMark
-                    | ToggleMarkAt { .. }
-                    | DeleteMark
-                    | ClearRecent
-                    | Rule(_)
+                Open(_) | Item(_) | ToggleMark | ToggleMarkAt { .. } | DeleteMark | ClearRecent
             );
         match action {
             Open(path) => self.open(path),
-            Rule(rule) => {
-                if !self.apply_rule(rule) {
-                    return;
-                }
-            }
+            Rule(rule) => return self.apply_rule(rule),
             Search(query) => {
                 if let Some(r) = &self.reading
                     && let Some(search) = self.searches.find(&r.book, &query)
@@ -673,7 +659,8 @@ impl Desktop {
             Item(i) => self.item(i, &layout),
             ToggleSidebar if self.reading.is_some() => prefs.sidebar = !prefs.sidebar,
             SidebarWidth(width) if width.is_finite() => {
-                prefs.sidebar_width = width.clamp(120., 600.)
+                prefs.sidebar_width =
+                    width.clamp(history::MIN_SIDEBAR_WIDTH, history::MAX_SIDEBAR_WIDTH)
             }
             FontFamily(name) => prefs.font_family = name,
             Font(n) => prefs.font_size = history::FONT_SIZE.adjust(prefs.font_size, n),
@@ -699,7 +686,7 @@ impl Desktop {
                     height.clamp(32., history::MAX_VIEWPORT),
                 )
             }
-            ClearRecent if self.tab == crate::Tab::Recent && self.clear_count() > 0 => {
+            ClearRecent if self.clear_count() > 0 => {
                 if self.clear_pending {
                     self.clear_recent_confirmed();
                 } else {
@@ -743,7 +730,7 @@ impl Desktop {
                 .as_ref()
                 .map(|r| (r.position, r.search.active()));
         let scrolled = previous_pixels != self.reading.as_ref().map(|r| r.pixels);
-        if new_book || reflow || reindex || (turn.is_none() && (moved || scrolled)) {
+        if new_book || reflow || (turn.is_none() && (moved || scrolled)) {
             self.previous_pages.clear();
         } else if (moved || scrolled)
             && let Some(start) = page_start
@@ -753,12 +740,7 @@ impl Desktop {
             }
             self.previous_pages.push_back(start);
         }
-        if new_book
-            || reflow
-            || moved
-            || new_search
-            || reindex
-            || had_scroll_tail != self.needs_scroll_tail()
+        if new_book || reflow || moved || new_search || had_scroll_tail != self.needs_scroll_tail()
         {
             self.cache.page.take();
             self.cache.visible = crate::VisiblePage::default();
@@ -766,7 +748,14 @@ impl Desktop {
             self.cache.body_revision += 1;
         }
         self.dirty |= before != self.history.preferences;
-        if changed_book || self.last_save.elapsed().as_secs() >= 2 {
+        if self.store.is_some() && before.sidebar_width != self.history.preferences.sidebar_width {
+            self.sidebar_save_at = Some(Instant::now() + history::SIDEBAR_SAVE_DELAY);
+        }
+        let due = match self.sidebar_save_at {
+            Some(deadline) => Instant::now() >= deadline,
+            None => self.last_save.elapsed().as_secs() >= 2,
+        };
+        if changed_book || due {
             self.flush();
         }
     }
@@ -1023,7 +1012,7 @@ impl Desktop {
     }
 
     pub fn busy(&self) -> bool {
-        self.pending_work() || self.feedback.is_some()
+        self.pending_work() || self.feedback.is_some() || self.sidebar_save_at.is_some()
     }
 
     pub fn fullscreen(&self) -> bool {
@@ -1094,6 +1083,22 @@ impl Desktop {
             book_revision: self.cache.book_revision,
             can_prev_group: self.list_base > 0,
             can_next_group: end < self.count(),
+            recent_files: self
+                .cache
+                .recent_files
+                .get_or_init(|| {
+                    Arc::new(
+                        self.history
+                            .recent
+                            .iter()
+                            .map(|record| crate::RecentFile {
+                                name: record.display_name().to_owned(),
+                                path: record.path().display().to_string(),
+                            })
+                            .collect(),
+                    )
+                })
+                .clone(),
             clear_count: self.clear_count(),
             clear_pending: self.clear_pending,
             match_bg: colors.background,
@@ -1125,7 +1130,7 @@ impl Desktop {
             dynamic: prefs.dynamic,
             query: String::new(),
             has_matches: false,
-            rule: self.history.default_rule.clone(),
+            rule: book::editor_rule(&self.history.default_rule).to_owned(),
             progress: 0.,
             loaded: self.reading.is_some(),
             highlights: vec![],
@@ -1277,6 +1282,7 @@ impl Desktop {
                 Err(e) => self.notice = format!("保存记录失败：{e}"),
             }
         }
+        self.sidebar_save_at = None;
         self.last_save = Instant::now();
     }
 }

@@ -37,10 +37,18 @@ impl Reader {
         )
     }
 
+    pub fn on_splitter(&self) -> bool {
+        self.menu.is_none() && self.splitter.is_some_and(|r| r.contains(self.pointer))
+    }
+
     pub fn pointer_moved(&mut self, window: &Window, pos: (f32, f32)) {
         let old = self.pointer;
         self.pointer = pos;
-        window.set_cursor(self.edge(window).map(CursorIcon::from).unwrap_or_default());
+        window.set_cursor(if self.resizing || self.on_splitter() {
+            CursorIcon::ColResize
+        } else {
+            self.edge(window).map(CursorIcon::from).unwrap_or_default()
+        });
         let hovered = |point| self.controls.iter().position(|(b, _)| b.contains(point));
         if old.1 <= 80. || pos.1 <= 80. || hovered(old) != hovered(pos) {
             window.request_redraw();

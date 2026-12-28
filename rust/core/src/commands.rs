@@ -134,6 +134,10 @@ pub fn chapter_target(current: usize, delta: isize, count: usize) -> Option<usiz
         .filter(|&i| i < count && i != current)
 }
 
+pub fn clear_confirmation(count: usize) -> String {
+    format!("清空 {count} 条最近阅读记录？原文件、阅读进度和书签会保留。")
+}
+
 pub fn clear_label(count: usize, pending: bool) -> String {
     let verb = if pending {
         "确认清空"
@@ -165,6 +169,7 @@ impl Screen {
         match action {
             Action::DeleteMark => self.sidebar && self.tab == Tab::Marks && self.selected.is_some(),
             Action::ClearRecent => self.tab == Tab::Recent && self.clear_count > 0,
+            Action::OpenRecent(index) => *index < self.recent_files.len(),
             Action::ListPage(n) if *n < 0 => self.can_prev_group,
             Action::ListPage(_) => self.can_next_group,
             Action::Background => self.loaded && !self.dynamic,

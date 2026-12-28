@@ -70,6 +70,9 @@ struct Reader {
     input: String,
     rule_mode: bool,
     compact: bool,
+    window_width: f32,
+    dragging: bool,
+    recent: bool,
     icons: toolbar::Icons,
     font_menu: bool,
     editing: bool,
@@ -94,7 +97,11 @@ enum Message {
     Enter,
     Focus(bool),
     FontMenu,
-    Compact(bool),
+    WindowWidth(f32),
+    Drag(bool),
+    DragTo(Point),
+    Recent,
+    DismissRecent,
     HideSearch,
     Size(Size),
     Key(String, bool, bool),
@@ -130,6 +137,9 @@ impl Reader {
                 input: String::new(),
                 rule_mode: false,
                 compact: false,
+                window_width: 1024.,
+                dragging: false,
+                recent: false,
                 icons: toolbar::Icons::default(),
                 font_menu: false,
                 editing: false,
@@ -143,9 +153,7 @@ impl Reader {
 
     fn subscription(&self) -> Subscription<Message> {
         let events = event::listen_with(|event, status, _| match event {
-            Event::Window(window::Event::Resized(size)) => Some(Message::Compact(
-                size.width < txtreader_core::toolbar::TEXT_WIDTH as f32,
-            )),
+            Event::Window(window::Event::Resized(size)) => Some(Message::WindowWidth(size.width)),
             Event::Window(window::Event::FileDropped(path)) => {
                 Some(Message::Send(Action::DropFile(path)))
             }
@@ -251,7 +259,34 @@ impl Reader {
                 self.context = Some((self.pointer, self.page.line(self.page_point().y)));
                 return Task::none();
             }
+            Message::Drag(dragging) => {
+                self.dragging = dragging;
+                self.mark_focus = None;
+            }
+            Message::DragTo(point) => {
+                if self.dragging {
+                    self.desktop.dispatch(Action::SidebarWidth(
+                        (point.x - 4.).min(self.window_width / 2.),
+                    ));
+                }
+            }
+            Message::Recent => {
+                self.desktop.dispatch(Action::CancelClearRecent);
+                self.context = None;
+                self.recent = true;
+                self.mark_focus = None;
+                focus = operation::focus("reader");
+            }
+            Message::DismissRecent => {
+                self.recent = false;
+                self.desktop.dispatch(Action::CancelClearRecent);
+                focus = operation::focus("reader");
+            }
             Message::ClearFocus => {
+                self.dragging = false;
+                if self.recent {
+                    return self.update(Message::DismissRecent);
+                }
                 self.mark_focus = None;
                 return Task::none();
             }
@@ -271,7 +306,11 @@ impl Reader {
                 return Task::none();
             }
             Message::Pick => {
-                if let Some(path) = rfd::FileDialog::new().pick_file() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("打开小说")
+                    .add_filter("文本文件", &["txt"])
+                    .pick_file()
+                {
                     return self.update(Message::Send(Action::Open(path)));
                 }
             }
@@ -289,9 +328,10 @@ impl Reader {
                         _ => None,
                     };
                 }
-                if matches!(action, Action::Open(_))
+                if matches!(action, Action::Open(_) | Action::OpenRecent(_))
                     || matches!(action, Action::Item(_)) && self.screen.tab == Tab::Recent
                 {
+                    self.recent = false;
                     self.searching = false;
                     self.editing = false;
                     self.input.clear();
@@ -313,8 +353,9 @@ impl Reader {
                 self.area = Some((width, height));
                 self.desktop.dispatch(Action::Resize { width, height });
             }
-            Message::Compact(compact) => {
-                self.compact = compact;
+            Message::WindowWidth(width) => {
+                self.window_width = width;
+                self.compact = width < txtreader_core::toolbar::TEXT_WIDTH as f32;
                 return Task::none();
             }
             Message::FontMenu => {
@@ -359,6 +400,12 @@ impl Reader {
                 self.rule_mode = false;
                 focus = operation::focus("reader");
             }
+            Message::Key(k, _, _) if self.recent => {
+                if k == "escape" {
+                    return self.update(Message::DismissRecent);
+                }
+                return Task::none();
+            }
             Message::Key(k, ctrl, shift) => match (ctrl, k.as_str()) {
                 (_, "escape") if self.context.take().is_some() => return Task::none(),
                 (false, "delete")
@@ -397,7 +444,12 @@ impl Reader {
             },
         }
         let next = self.desktop.screen();
+        if next.clear_count == 0 && self.screen.clear_pending {
+            self.recent = false;
+        }
         if next.book_revision != self.screen.book_revision || next.fullscreen != old {
+            self.recent = false;
+            self.dragging = false;
             self.editing = false;
             self.searching = false;
             self.rule_mode = false;
@@ -494,7 +546,7 @@ impl Reader {
             let mut side = column![]
                 .extend(s.show_tabs().then(|| tabs.into()))
                 .push(scrollable(list).height(Fill))
-                .width(s.sidebar_width.min(340.))
+                .width(s.sidebar_width.min(self.window_width / 2.))
                 .spacing(6);
             if s.paged() {
                 side = side.push(
@@ -515,7 +567,13 @@ impl Reader {
                         .on_press(Message::Send(Action::ClearRecent)),
                 );
             }
-            center = center.push(container(side).style(move |_| skin.sidebar()));
+            center = center
+                .push(container(side).style(move |_| skin.sidebar()))
+                .push(
+                    mouse_area(iced::widget::Space::new().width(6).height(Fill))
+                        .interaction(mouse::Interaction::ResizingHorizontally)
+                        .on_press(Message::Drag(true)),
+                );
         }
         let body = Element::new(page::Surface(&self.page, s));
         let viewport = container(
@@ -597,7 +655,7 @@ impl Reader {
                 .align_y(iced::Center),
             );
         }
-        container(layout)
+        let main = container(layout)
             .style(move |_| {
                 if chrome {
                     skin.frame()
@@ -609,7 +667,73 @@ impl Reader {
                 u16::from(skin.1.frame_width)
             } else {
                 0
-            })
+            });
+        if self.dragging {
+            return stack![
+                main,
+                mouse_area(iced::widget::Space::new().width(Fill).height(Fill))
+                    .interaction(mouse::Interaction::ResizingHorizontally)
+                    .on_move(Message::DragTo)
+                    .on_release(Message::Drag(false))
+                    .on_exit(Message::Drag(false))
+            ]
+            .into();
+        }
+        if !self.recent {
+            return stack![main].into();
+        }
+        stack![
+            main,
+            mouse_area(iced::widget::Space::new().width(Fill).height(Fill))
+                .interaction(mouse::Interaction::Idle)
+                .on_press(Message::DismissRecent)
+                .on_right_press(Message::DismissRecent)
+                .on_scroll(|_| Message::DismissRecent),
+            self.recent_menu(),
+        ]
+        .into()
+    }
+
+    fn recent_menu(&self) -> Element<'_, Message> {
+        use iced::widget::{opaque, tooltip};
+        let s = &self.screen;
+        let skin = Skin::from(s);
+        let mut menu = column![].spacing(1);
+        if s.recent_files.is_empty() {
+            menu = menu.push(text("（无最近文件）").size(13).color(rgb(skin.1.muted)));
+        }
+        for (i, file) in s.recent_files.iter().enumerate() {
+            let item = button(
+                container(text(&file.name).size(14).wrapping(text::Wrapping::None))
+                    .width(Fill)
+                    .clip(true),
+            )
+            .width(Fill)
+            .style(skin.item(false))
+            .on_press(Message::Send(Action::OpenRecent(i)));
+            menu = menu.push(
+                tooltip(item, text(&file.path).size(13), tooltip::Position::Bottom)
+                    .style(container::rounded_box)
+                    .delay(Duration::from_millis(400)),
+            );
+        }
+        let clear = button(text(s.clear_label()).size(14))
+            .width(Fill)
+            .style(skin.button(s.clear_pending))
+            .on_press_maybe((s.clear_count > 0).then_some(Message::Send(Action::ClearRecent)));
+        let panel = container(menu.push(clear))
+            .width(310)
+            .padding(5)
+            .style(move |_| container::Style {
+                border: iced::Border::default().width(1).color(rgb(skin.1.border)),
+                ..skin.sidebar()
+            });
+        container(opaque(panel))
+            .padding(
+                iced::Padding::ZERO
+                    .top(41)
+                    .left(if self.compact { 33 } else { 45 }),
+            )
             .into()
     }
 }

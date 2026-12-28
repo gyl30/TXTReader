@@ -71,12 +71,19 @@ def visual_check(wid, binary):
     left = 280
     resize(1080, 720)
 
+    # Locate the paper boundary independently of the native title/toolbar height.
+    def paper_bounds(image, x, height):
+        rows = [y for y in range(height) if image.getpixel((x, y)) == (250, 248, 239)]
+        assert len(rows) > height // 2, "未找到米白阅读区"
+        return rows[0], rows[-1] + 1
+
     def title_visible():
         frame = capture()
-        if pixels(frame.crop((left, 76, 760, 250)), (28, 75, 160)) > 500:
+        if pixels(frame.crop((left, 0, 760, 250)), (28, 75, 160)) > 500:
             return frame
 
     image = wait_for(title_visible, "米白纸张未显示蓝色章标题")
+    top, bottom = paper_bounds(image, 900, 720)
     body = image.crop((left, 270, 1000, 550))
     assert pixels(body, (34, 34, 34)) > 1000, "正文颜色错误"
     # At 1x scale Qt places the centers of successive short paragraphs 149 px apart.
@@ -93,28 +100,35 @@ def visual_check(wid, binary):
         assert rows and 26 <= rows[-1] - rows[0] + 1 <= 65, rows
         return (rows[0] + rows[-1]) / 2
 
-    centers.append(measure(ink_rows(image, 76, 250, (28, 75, 160))))
+    centers.append(measure(ink_rows(image, top, 250, (28, 75, 160))))
     for _ in range(2):
         center = round(centers[-1]) + 149
         centers.append(measure(ink_rows(image, center - 60, center + 60, (34, 34, 34))))
     assert all(abs(b - a - 149) <= 6 for a, b in zip(centers, centers[1:])), centers
     if binary.name == "txtreader-iced":
-        assert image.crop((300, 682, 700, 715)).convert("L").getextrema()[0] > 154, "正文覆盖底栏"
+        assert image.crop((300, bottom, 700, 715)).convert("L").getextrema()[0] > 154, "正文覆盖底栏"
 
     def first_line(frame):
-        rows = ink_rows(frame, 76, 250, (28, 75, 160))
+        rows = ink_rows(frame, top, 250, (28, 75, 160))
         assert rows, "滚动时章标题消失"
         return rows[0]
 
     start = first_line(image)
     send("F5")
-    wait_for(lambda: first_line(capture()) <= start - 10, "正文未向上滚动")
+    def scrolled():
+        frame = capture()
+        # Some compositors expose a cleared buffer between two draws.
+        if not pixels(frame.crop((left, top, 760, 250)), (28, 75, 160)):
+            return False
+        return first_line(frame) <= start - 10
+
+    wait_for(scrolled, "正文未向上滚动或章标题消失")
     send("F5")
     paused = first_line(capture())
     time.sleep(0.45)
     assert paused <= start - 9 and first_line(capture()) == paused, "暂停后正文跳动"
     send("ctrl+f")
-    assert not pixels(capture().crop((left, 76, 760, 250)), (28, 75, 160)), "未翻到下一页"
+    assert not pixels(capture().crop((left, top, 760, 250)), (28, 75, 160)), "未翻到下一页"
     send("ctrl+b")
     restored = first_line(capture())
     assert abs(restored - paused) <= 1, f"回翻后首行位置变化 {paused} → {restored}"
@@ -139,7 +153,8 @@ def visual_check(wid, binary):
     send("Return")
     wait_for(highlighted, "清空后无法重新搜索")
     if binary.name == "txtreader-iced":
-        assert image.crop((260, 390, 320, 425)).convert("L").getextrema()[0] > 154, "搜索后正文覆盖底栏"
+        _, bottom = paper_bounds(image, 640, 430)
+        assert image.crop((260, bottom, 320, 425)).convert("L").getextrema()[0] > 154, "搜索后正文覆盖底栏"
     close_window(wid)
 
 
@@ -189,11 +204,14 @@ def fullscreen_search():
 
     # 聚焦常驻输入框不应另起一行，使正文整体下移。
     def reading_area():
-        return capture().crop((400, 180, 1040, 620))
+        # Window visibility may precede the first painted glyphs.
+        area = capture().crop((400, 180, 1040, 620))
+        if pixels(area, (34, 34, 34)) > 1000:
+            return area
 
-    normal = reading_area()
+    normal = wait_for(reading_area, "聚焦前正文未绘制")
     send("slash")
-    focused = reading_area()
+    focused = wait_for(reading_area, "聚焦后正文未绘制")
     send("Escape")
     delta = ImageChops.difference(normal, focused).convert("L")
     assert sum(delta.histogram()[10:]) < 1000, "聚焦搜索框时正文发生移动"
@@ -328,9 +346,24 @@ def run_reader(binary, root, check_tray, scenario):
         subprocess.run(["xdotool", "windowfocus", wid], check=True)
         time.sleep(1.2)
         if scenario == "welcome":
-            send("ctrl+r")
+            send("ctrl+r", "ctrl+a")
             subprocess.run(["xdotool", "type", "--delay", "75", "abc"], check=True)
             send("Return")
+            close_window(wid)
+        elif scenario == "rule":
+            wait_for(lambda: json.loads(path.read_text())["recent"], "测试书未打开")
+            updated = text + "append 第三章\n新内容\n"
+            sample.write_text(updated, encoding="utf-8")
+            send("ctrl+r", "ctrl+a")
+            subprocess.run(["xdotool", "type", "--delay", "75", "append"], check=True)
+            send("Return")
+
+            def reloaded():
+                entry = json.loads(path.read_text())["recent"][0]
+                return entry["rule"] == "append" and entry["length"] == len(updated.encode())
+
+            wait_for(reloaded, "更改章节规则后未重读追加内容")
+            send("ctrl+r", "ctrl+a", "BackSpace", "Return")
             close_window(wid)
         elif scenario == "trimmed":
             trimmed_check(wid)
@@ -379,6 +412,8 @@ def run_reader(binary, root, check_tray, scenario):
             wait_for(lambda: not bookmarks(), "选中可见书签时无法删除")
             close_window(wid)
         assert proc.wait(timeout=6) == 0
+        if scenario == "rule":
+            assert reloaded(), "留空覆盖了已应用的章节规则"
         if scenario == "welcome":
             saved = json.loads(path.read_text())
             assert saved.get("default_rule") == "abc", "欢迎页未保存章节规则"
@@ -518,7 +553,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tray", action="store_true")
     mode.add_argument("--tray-loss", action="store_true")
-    for scenario in ("visual", "welcome", "fullscreen", "drop", "dynamic", "trimmed"):
+    for scenario in ("visual", "welcome", "rule", "fullscreen", "drop", "dynamic", "trimmed"):
         mode.add_argument("--" + scenario, dest="scenario", action="store_const", const=scenario)
     args = parser.parse_args()
     if not os.environ.get("TXTREADER_TEST_DESKTOP"):

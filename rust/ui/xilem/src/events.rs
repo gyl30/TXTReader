@@ -27,6 +27,8 @@ use xilem::{
 pub enum Input {
     Key(String, bool, bool),
     Blur,
+    SidebarWidth(f32),
+    DismissRecent,
     Choose,
     DropFile(std::path::PathBuf),
     EditRule,
@@ -77,7 +79,25 @@ impl Events {
 }
 
 pub fn handle(s: &mut State, input: Input) {
+    if s.recent
+        && matches!(
+            input,
+            Input::Key(..)
+                | Input::Search
+                | Input::EditRule
+                | Input::Choose
+                | Input::DropFile(_)
+                | Input::DismissRecent
+        )
+    {
+        s.dismiss_recent();
+        if matches!(input, Input::Key(..)) {
+            return;
+        }
+    }
     match input {
+        Input::DismissRecent => {}
+        Input::SidebarWidth(w) => s.desktop.dispatch(Action::SidebarWidth(w)),
         Input::Blur => s.mark_focus = false,
         Input::Hover(tool) => s.hint = tool,
         Input::Key(k, ctrl, shift) => {
@@ -190,6 +210,7 @@ impl<D: AppDriver> AppDriver for Driver<D> {
                 root.focus_on(Some(id));
                 root.edit_widget(id, |mut field| {
                     let mut area = field.downcast::<TextArea<true>>();
+                    TextArea::set_word_wrap(&mut area, false);
                     let end = area.widget.text().into_iter().map(str::len).sum();
                     TextArea::select_byte_range(&mut area, 0, end);
                 });
@@ -208,6 +229,17 @@ impl<D: AppDriver> AppDriver for Driver<D> {
         self.inner.on_close_requested(id, ctx);
     }
 }
+
+// Xilem 0.4 has no split callback. Identify the actual panel after Masonry
+// lays out a captured drag, independent of DPI and the pointer's grab point.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Sidebar;
+impl xilem::masonry::core::Property for Sidebar {
+    fn static_default() -> &'static Self {
+        &Sidebar
+    }
+}
+impl xilem::masonry::core::HasProperty<Sidebar> for xilem::masonry::widgets::SizedBox {}
 
 pub struct Window<D> {
     pub masonry: MasonryState<'static>,
@@ -281,8 +313,11 @@ impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for Window<D> {
             WindowEvent::MouseInput {
                 state: xilem::winit::event::ElementState::Pressed,
                 ..
+            } => self.driver.events.send(Input::Blur),
+            WindowEvent::Focused(false) => {
+                self.driver.events.send(Input::Blur);
+                self.driver.events.send(Input::DismissRecent);
             }
-            | WindowEvent::Focused(false) => self.driver.events.send(Input::Blur),
             WindowEvent::KeyboardInput { event: key, .. } if key.state.is_pressed() => {
                 if key.logical_key == Key::Named(NamedKey::Tab) {
                     self.driver.events.send(Input::Blur);
@@ -316,6 +351,20 @@ impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for Window<D> {
         );
         self.masonry
             .handle_window_event(el, id, event, &mut self.driver);
+        if moved
+            && let Some(root) = self.masonry.roots().next()
+            && let Some(target) = root
+                .pointer_capture_target()
+                .and_then(|id| root.get_widget(id))
+            && let Some(sidebar) = target
+                .children()
+                .into_iter()
+                .find(|child| child.contains_prop::<Sidebar>())
+        {
+            self.driver
+                .events
+                .send(Input::SidebarWidth(sidebar.ctx().size().width as f32));
+        }
         if moved || dismiss {
             let next = if moved {
                 self.masonry

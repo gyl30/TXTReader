@@ -32,7 +32,10 @@ fn main() {
 }
 
 fn open(mut doc: Signal<Desktop>) {
-    if let Some(file) = rfd::FileDialog::new().pick_file() {
+    if let Some(file) = rfd::FileDialog::new()
+        .add_filter("文本文件", &["txt"])
+        .pick_file()
+    {
         doc.write().dispatch(Action::Open(file));
     }
 }
@@ -155,6 +158,27 @@ fn use_file_drop(doc: Signal<Desktop>) {
     });
 }
 
+fn recent(mut doc: Signal<Desktop>) {
+    let files = doc.peek().screen().recent_files;
+    let mut menu = document::eval(concat!(
+        include_str!("../../tauri/web/recent.js"),
+        "\ndioxus.send(await chooseRecent(await dioxus.recv()));"
+    ));
+    if menu.send(&*files).is_err() {
+        return;
+    }
+    spawn(async move {
+        if let Ok(Some(index)) = menu.recv::<Option<usize>>().await {
+            let mut reader = doc.write();
+            if index < files.len() {
+                reader.dispatch(Action::OpenRecent(index));
+            } else if index == files.len() && reader.recent().len() == index && index != 0 {
+                reader.clear_recent_confirmed();
+            }
+        }
+    });
+}
+
 fn reader() -> Element {
     let mut doc = use_signal(Desktop::new);
     #[cfg(target_os = "linux")]
@@ -202,6 +226,7 @@ fn reader() -> Element {
     let mut panel = use_signal(|| Panel::Reading);
     let mut editing = use_signal(|| None::<String>);
     use_effect(use_reactive((&s.book_revision,), move |_| {
+        let _ = document::eval("document.getElementById('recent-menu')?.close()");
         editing.set(None);
         panel.set(Panel::Reading);
         query.set(String::new());
@@ -360,10 +385,12 @@ fn reader() -> Element {
                                 class:if tool.separator_before() {"separator"}else{""},
                                 class:if tool.active(scrolling,s.dynamic) {"active"}else{""},
                                 width:"{text_width(tool)}px", disabled:!s.tool_enabled(tool),
-                                title:tool.hint(scrolling), aria_label:tool.hint(scrolling),
+                                id:(tool==Tool::Recent).then_some("recent"),
+                                aria_haspopup:(tool==Tool::Recent).then_some("dialog"),
+                                title:tool.hint(scrolling,s.dynamic), aria_label:tool.hint(scrolling,s.dynamic),
                                 aria_pressed:tool.active(scrolling,s.dynamic),
                                 onclick:move |_|match tool {
-                                    Tool::Open=>open(doc), Tool::Font=>choosing_font.set(true),
+                                    Tool::Recent=>recent(doc), Tool::Open=>open(doc), Tool::Font=>choosing_font.set(true),
                                     _=>send(tool.action().unwrap()),
                                 },
                                 i {dangerous_inner_html:tool.svg(scrolling)}
@@ -392,7 +419,7 @@ fn reader() -> Element {
                             }
                         }
                         for tool in [Tool::Previous,Tool::Next] {
-                            button { r#type:"button",width:"50px", title:tool.hint(false), aria_label:tool.hint(false),
+                            button { r#type:"button",width:"50px", title:tool.hint(false,s.dynamic), aria_label:tool.hint(false,s.dynamic),
                                 disabled:!s.tool_enabled(tool),onclick:move |_|send(tool.action().unwrap()),
                                 i {dangerous_inner_html:tool.svg(false)}
                                 span { {tool.label(false)} }
@@ -414,7 +441,7 @@ fn reader() -> Element {
                 nav {
                     label { r#for:"regex", "章节正则" }
                     input {
-                        id:"regex",onmounted:move |_|{let _=document::eval("document.getElementById('regex').focus()");},value:"{rule}",placeholder:"留空恢复自动识别",oninput:move |e|editing.set(Some(e.value())),
+                        id:"regex",onmounted:move |_|{let _=document::eval("document.getElementById('regex').select()");},value:"{rule}",placeholder:"留空不修改",oninput:move |e|editing.set(Some(e.value())),
                         onkeydown:move |e| {
                             e.stop_propagation();
                             if e.is_composing() { return; }
@@ -447,6 +474,8 @@ fn reader() -> Element {
                             }
                         }
                     }
+                    div { id:"splitter", role:"separator", tabindex:0, aria_label:"侧栏宽度",
+                        aria_orientation:"vertical",aria_valuemin:"160",aria_valuemax:"600",aria_valuenow:"{s.sidebar_width}" }
                 }
                 article {
                     id:"paper",tabindex:0,style:"{style}",aria_label:"正文",class:if s.scroll_y > 0. {"scrolling"}else{""},

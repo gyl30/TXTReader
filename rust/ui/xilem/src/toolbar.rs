@@ -115,6 +115,7 @@ pub(super) fn view(s: &mut State, screen: &Screen, c: Controls) -> impl WidgetVi
                     OneOf2::B(caption(tool.label(screen.scrolling), ink))
                 };
                 let control = button(content, move |s: &mut State| match tool {
+                    Tool::Recent => s.toggle_recent(),
                     Tool::Open => s.choose(),
                     Tool::Font => s.edit(Editor::Font),
                     _ => s.desktop.dispatch(tool.action().unwrap()),
@@ -162,7 +163,7 @@ pub(super) fn view(s: &mut State, screen: &Screen, c: Controls) -> impl WidgetVi
     let width = toolbar::search_width(s.size.0 as u32);
     sized_box(
         flex_row((
-            (!screen.fullscreen).then(|| tools(false)),
+            tools(false),
             FlexSpacer::Flex(1.),
             sized_box(field).width(f64::from(width).px()),
             tools(true),
@@ -172,4 +173,68 @@ pub(super) fn view(s: &mut State, screen: &Screen, c: Controls) -> impl WidgetVi
     )
     .height(f64::from(toolbar::HEIGHT).px())
     .background(background)
+}
+
+pub(super) fn recent_menu(s: &Screen, c: Controls, width: f32) -> impl WidgetView<State> + use<> {
+    let p = c.1;
+    let files = s
+        .recent_files
+        .iter()
+        .enumerate()
+        .map(|(i, file)| {
+            button(
+                sized_box(
+                    label(file.name.clone())
+                        .text_size(14.)
+                        .color(color(p.text))
+                        .prop(LineBreaking::Clip),
+                )
+                .expand_width(),
+                move |state: &mut State| {
+                    state.recent = false;
+                    state.desktop.dispatch(Action::OpenRecent(i));
+                },
+            )
+            .padding(Padding::from_vh(5., 8.))
+            .border_width(1.)
+            .border_color(Color::TRANSPARENT)
+            .hovered_border_color(color(p.accent))
+            .background_color(color(p.base))
+            .active_background_color(color(p.selected))
+        })
+        .collect::<Vec<_>>();
+    let menu = sized_box(
+        flex_col((
+            files
+                .is_empty()
+                .then(|| label("（无最近文件）").text_size(14.).color(color(p.muted))),
+            files,
+            c.button(
+                s.clear_label(),
+                s.clear_pending,
+                s.clear_count > 0,
+                |state| {
+                    state.desktop.dispatch(Action::ClearRecent);
+                    state.recent = state.desktop.screen().clear_pending;
+                },
+            ),
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::Fill)
+        .gap(1.px()),
+    )
+    .width(310.px())
+    .padding(4.)
+    .border_width(1.)
+    .background_color(color(p.base))
+    .border_color(color(p.border));
+    let left = if width < toolbar::TEXT_WIDTH as f32 {
+        33.
+    } else {
+        45.
+    };
+    flex_col((
+        FlexSpacer::Fixed(f64::from(toolbar::HEIGHT).px()),
+        flex_row((FlexSpacer::Fixed(left.px()), menu)).gap(0.px()),
+    ))
+    .gap(0.px())
 }

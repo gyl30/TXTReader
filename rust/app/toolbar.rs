@@ -7,7 +7,7 @@ use txtreader_core::{
     toolbar::{self, Tool},
 };
 
-fn icon(ui: &Ui, tool: Tool, scrolling: bool) -> egui::Image<'static> {
+fn icon(ui: &Ui, tool: Tool, scrolling: bool, dynamic: bool) -> egui::Image<'static> {
     let id = egui::Id::new(("toolbar-icon", tool, tool == Tool::Scroll && scrolling));
     let texture = ui
         .ctx()
@@ -25,7 +25,7 @@ fn icon(ui: &Ui, tool: Tool, scrolling: bool) -> egui::Image<'static> {
             texture
         });
     egui::Image::new((texture.id(), egui::Vec2::splat(18.)))
-        .alt_text(tool.hint(scrolling))
+        .alt_text(tool.hint(scrolling, dynamic))
         .tint(ui.visuals().text_color())
 }
 
@@ -80,7 +80,7 @@ impl App {
                                 .is_some_and(|r| !r.search.hits.is_empty()),
                         );
                         let button = if compact {
-                            Button::image(icon(ui, tool, scrolling))
+                            Button::image(icon(ui, tool, scrolling, dynamic))
                         } else {
                             Button::new(tool.label(scrolling))
                         };
@@ -91,7 +91,7 @@ impl App {
                             .frame_when_inactive(tool.active(scrolling, dynamic));
                         let response = ui
                             .add_enabled(enabled, button)
-                            .on_hover_text(tool.hint(scrolling));
+                            .on_hover_text(tool.hint(scrolling, dynamic));
                         match tool {
                             Tool::Recent => {
                                 egui::Popup::menu(&response).show(|ui| {
@@ -106,14 +106,8 @@ impl App {
                             }
                             Tool::Font => {
                                 egui::Popup::menu(&response).show(|ui| {
-                                    let family = &mut self.history.preferences.font_family;
                                     ui.set_width(250.);
-                                    ScrollArea::vertical().max_height(300.).show(ui, |ui| {
-                                        ui.selectable_value(family, String::new(), "自动选择");
-                                        for name in crate::appearance::font_names() {
-                                            ui.selectable_value(family, name.clone(), name);
-                                        }
-                                    });
+                                    self.font_picker(ui);
                                 });
                             }
                             Tool::Open if response.clicked() => self.choose(ui.ctx()),
@@ -123,6 +117,30 @@ impl App {
                     }
                 });
             });
+    }
+
+    fn font_picker(&mut self, ui: &mut Ui) {
+        use history::{FONT_SIZE, PX_PER_POINT};
+        let prefs = &mut self.history.preferences;
+        ui.horizontal(|ui| {
+            let label = ui.label("字号");
+            let mut points = prefs.font_size / PX_PER_POINT;
+            let size = egui::DragValue::new(&mut points)
+                .range(FONT_SIZE.min / PX_PER_POINT..=FONT_SIZE.max / PX_PER_POINT)
+                .speed(0.25)
+                .suffix(" 磅");
+            if ui.add(size).labelled_by(label.id).changed() {
+                prefs.font_size = points * PX_PER_POINT;
+            }
+        });
+        ui.separator();
+        let family = &mut prefs.font_family;
+        ScrollArea::vertical().max_height(250.).show(ui, |ui| {
+            ui.selectable_value(family, String::new(), "自动选择");
+            for name in crate::appearance::font_names() {
+                ui.selectable_value(family, name.clone(), name);
+            }
+        });
     }
 
     pub(super) fn activate(&mut self, action: Action) {

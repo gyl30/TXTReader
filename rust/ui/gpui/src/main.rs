@@ -56,6 +56,9 @@ struct Reader {
     editing: Option<Field>,
     searching: bool,
     menu: Option<reading::Menu>,
+    recent: bool,
+    dragging_sidebar: bool,
+    picking: bool,
     selection: Range<usize>,
     book_revision: u64,
     body_revision: u64,
@@ -75,6 +78,8 @@ enum Field {
 #[derive(Clone)]
 enum Command {
     Pick,
+    Recent,
+    ClearRecent,
     Edit(Field),
     Submit,
     Cancel,
@@ -112,6 +117,9 @@ impl Reader {
             editing: None,
             searching: false,
             menu: None,
+            recent: false,
+            dragging_sidebar: false,
+            picking: false,
             selection: 0..0,
             book_revision: 0,
             body_revision: 0,
@@ -123,7 +131,17 @@ impl Reader {
         }
     }
 
+    fn dismiss_recent(&mut self) {
+        if self.recent {
+            self.core.dispatch(Action::CancelClearRecent);
+            self.recent = false;
+        }
+    }
+
     fn run(&mut self, command: Command, cx: &mut Context<Self>) {
+        if !matches!(command, Command::ClearRecent) {
+            self.dismiss_recent();
+        }
         self.menu = None;
         if !matches!(command, Command::Copy) {
             self.selection = 0..0;
@@ -140,21 +158,34 @@ impl Reader {
                 cx.notify();
                 return;
             }
+            Command::Recent => {
+                self.core.dispatch(Action::CancelClearRecent);
+                self.recent = true;
+                cx.notify();
+                return;
+            }
+            Command::ClearRecent => {
+                self.core.dispatch(Action::ClearRecent);
+                self.recent = self.core.screen().clear_pending;
+                cx.notify();
+                return;
+            }
             Command::Pick => {
-                let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-                    files: true,
-                    directories: false,
-                    multiple: false,
-                    prompt: Some("打开文本文件".into()),
-                });
+                if self.picking {
+                    return;
+                }
+                self.picking = true;
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("打开小说")
+                    .add_filter("文本文件", &["txt"]);
                 cx.spawn(async move |reader, cx| {
-                    if let Ok(Ok(Some(mut paths))) = paths.await
-                        && let Some(path) = paths.pop()
-                    {
-                        let _ = reader.update(cx, |this, cx| {
-                            this.run(Command::Send(Action::Open(path)), cx)
-                        });
-                    }
+                    let file = dialog.pick_file().await;
+                    let _ = reader.update(cx, |this, cx| {
+                        this.picking = false;
+                        if let Some(file) = file {
+                            this.run(Command::Send(Action::Open(file.path().to_owned())), cx);
+                        }
+                    });
                 })
                 .detach();
             }
@@ -216,6 +247,23 @@ impl Reader {
         let ctrl = stroke.modifiers.control || stroke.modifiers.platform;
         if event.is_held && txtreader_core::commands::toggle_shortcut(key, ctrl) {
             cx.stop_propagation();
+            return;
+        }
+        if self.recent {
+            if key == "escape" {
+                self.dismiss_recent();
+                self.focus.focus(window, cx);
+            } else if key == "tab" {
+                if stroke.modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+            } else if key == "enter" || key == " " {
+                return;
+            }
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         if self.menu.take().is_some() {
@@ -537,7 +585,7 @@ impl Reader {
                 }),
             )
             .on_mouse_move(cx.listener(move |this, e: &gpui::MouseMoveEvent, _, cx| {
-                if e.dragging() {
+                if e.dragging() && !this.dragging_sidebar {
                     this.selection.end = drag.hit(e.position);
                     cx.notify();
                 }
@@ -610,6 +658,7 @@ fn button(
     let caption = match cmd {
         Command::Send(Action::ToggleMark) => s.mark_label().to_owned(),
         Command::Send(Action::ClearRecent) => s.clear_label(),
+        Command::ClearRecent if s.clear_pending => s.clear_label(),
         _ => label.to_owned(),
     };
     div()
@@ -680,7 +729,7 @@ impl Render for Reader {
             }
             - state.font_size * 1.5
             - if state.sidebar {
-                state.sidebar_width.min(f32::from(viewport.width) * 0.5) + 1.
+                state.sidebar_width.min(f32::from(viewport.width) * 0.5) + 6.
             } else {
                 0.
             };
@@ -732,7 +781,7 @@ impl Render for Reader {
                         p.frame_inactive
                     }))
             });
-        let mut center = div().flex().flex_1().gap(px(1.)).min_h_0();
+        let mut center = div().flex().flex_1().min_h_0();
         if chrome || self.editing.is_some() {
             ui = ui.child(
                 self.toolbar(&s, f32::from(viewport.width), cx)
@@ -743,7 +792,20 @@ impl Render for Reader {
             );
         }
         if s.sidebar {
-            center = center.child(self.sidebar(&s, cx));
+            let handle = div()
+                .flex_none()
+                .w(px(6.))
+                .h_full()
+                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                .hover(move |v| v.bg(rgb(p.border)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.dragging_sidebar = true;
+                        cx.notify();
+                    }),
+                );
+            center = center.child(self.sidebar(&s, cx)).child(handle);
         }
         ui = ui.child(center.child(self.page(&s, cx)));
         if chrome {
@@ -766,6 +828,38 @@ impl Render for Reader {
                     .child(s.search_label.clone())
                     .child(progress),
             );
+        }
+        if self.dragging_sidebar && s.sidebar && window.is_window_active() {
+            let overlay = div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, window, cx| {
+                    if e.dragging() {
+                        let width = (f32::from(e.position.x) - 3.)
+                            .min(f32::from(window.viewport_size().width) / 2.);
+                        this.core.dispatch(Action::SidebarWidth(width));
+                    } else {
+                        this.dragging_sidebar = false;
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.dragging_sidebar = false;
+                        cx.notify();
+                    }),
+                );
+            ui = ui.child(overlay);
+        } else {
+            self.dragging_sidebar = false;
+        }
+        if self.recent && window.is_window_active() {
+            ui = ui.child(self.recent_menu(&s, f32::from(viewport.width), cx));
+        } else {
+            self.dismiss_recent();
         }
         if let Some(menu) = &self.menu {
             if menu.revision == s.body_revision && window.is_window_active() {

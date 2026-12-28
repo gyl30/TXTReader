@@ -24,6 +24,15 @@ fn press(app: &mut App, ctx: &egui::Context, key: Key, text: &str) {
     let _ = ctx.run_ui(raw, |ui| app.frame(ui));
 }
 
+fn finish_open(app: &mut App, ctx: &egui::Context) {
+    let start = Instant::now();
+    while app.opening.busy() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::yield_now();
+        app.finish_open(ctx);
+    }
+}
+
 fn reading(text: String) -> App {
     let mut app = App::default();
     let chapters = crate::book::chapters(&text, "").unwrap();
@@ -43,24 +52,16 @@ fn reading(text: String) -> App {
 fn opening_unreadable_book_leaves_reader_but_failed_redecode_preserves_it() {
     let ctx = egui::Context::default();
     let mut app = reading("山色空濛".into());
-    let finish = |app: &mut App| {
-        let start = Instant::now();
-        while app.opening.busy() {
-            assert!(start.elapsed() < Duration::from_secs(10));
-            std::thread::yield_now();
-            app.finish_open(&ctx);
-        }
-    };
     app.input = "山色".into();
     app.search_open = true;
     app.search();
     let directory = std::env::current_dir().unwrap();
     app.load(&ctx, directory.clone(), None);
-    finish(&mut app);
+    finish_open(&mut app, &ctx);
     assert_eq!(app.reader.as_ref().unwrap().search.hits.len(), 1);
     assert!(app.search_open);
     app.open(&ctx, directory);
-    finish(&mut app);
+    finish_open(&mut app, &ctx);
     assert!(app.reader.is_none());
     assert!(app.input.is_empty() && !app.search_open);
     assert!(app.notice.is_some());
@@ -459,7 +460,13 @@ fn fullscreen_bookmark_list_requires_fresh_focus_to_delete() {
 #[test]
 fn changing_rules_disarms_old_search_and_scroll_only_on_success() {
     let ctx = egui::Context::default();
-    let mut app = reading("甲卷\n山川\n乙卷\n".to_owned() + &"日月\n".repeat(40));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("山川.txt");
+    let text = "甲卷\n山川\n乙卷\n".to_owned() + &"日月\n".repeat(40);
+    std::fs::write(&path, &text).unwrap();
+    let mut app = App::default();
+    app.open(&ctx, path.clone());
+    finish_open(&mut app, &ctx);
     app.input = "山川".into();
     app.search();
     press(&mut app, &ctx, Key::F5, "");
@@ -473,11 +480,14 @@ fn changing_rules_disarms_old_search_and_scroll_only_on_success() {
     assert_eq!(app.history.default_rule, "");
 
     press(&mut app, &ctx, Key::Backspace, "");
+    std::fs::write(path, format!("{text}丙卷\n星辰")).unwrap();
     press(&mut app, &ctx, Key::A, "^.卷");
     press(&mut app, &ctx, Key::Enter, "");
+    finish_open(&mut app, &ctx);
     let reader = app.reader.as_ref().unwrap();
     assert!(app.rule_edit.is_none());
-    assert_eq!(reader.book.chapters.len(), 2);
+    assert_eq!(reader.book.chapters.len(), 3);
+    assert!(reader.book.text.ends_with("星辰"));
     assert!(!reader.scrolling);
     assert!(reader.search.hits.is_empty());
     assert_eq!(app.history.default_rule, "^.卷");
@@ -578,4 +588,24 @@ fn narrow_toolbar_switches_every_command_at_once() {
             if width == MIN_WIDTH { (18, 0) } else { (0, 18) }
         );
     }
+}
+
+#[test]
+fn recent_popup_keeps_reader_position_and_consumes_escape() {
+    let ctx = egui::Context::default();
+    crate::appearance::setup(&ctx);
+    let mut app = reading("第1章 远山\n清晨\n".repeat(40));
+    app.history.preferences.sidebar = false;
+    let frame = reader_frame(&ctx);
+    frame(&mut app, vec![]);
+    click_button(&mut app, &frame, "最近");
+    frame(&mut app, vec![]);
+    assert!(egui::Popup::is_any_open(&ctx));
+    let position = app.reader.as_ref().unwrap().view.position();
+    press(&mut app, &ctx, Key::M, "m");
+    press(&mut app, &ctx, Key::Escape, "");
+    assert!(!egui::Popup::is_any_open(&ctx));
+    assert!(!app.history.preferences.sidebar);
+    assert_eq!(app.reader.as_ref().unwrap().view.position(), position);
+    assert!(app.history.current().bookmarks.is_empty());
 }

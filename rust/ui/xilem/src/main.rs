@@ -27,6 +27,7 @@ struct State {
     family: String,
     book_revision: u64,
     menu: Option<(u64, std::ops::Range<usize>, bool)>,
+    recent: bool,
     copy: bool,
     mark_focus: bool,
     editor: Option<Editor>,
@@ -36,6 +37,23 @@ struct State {
 }
 
 impl State {
+    fn dismiss_recent(&mut self) {
+        if self.recent {
+            self.desktop.dispatch(Action::CancelClearRecent);
+            self.recent = false;
+        }
+    }
+    fn toggle_recent(&mut self) {
+        if self.recent {
+            self.dismiss_recent();
+        } else {
+            self.menu = None;
+            self.mark_focus = false;
+            self.hint = None;
+            self.desktop.dispatch(Action::CancelClearRecent);
+            self.recent = true;
+        }
+    }
     fn submit_search(&mut self) {
         self.searching = commands::keep_search_open(self.desktop.fullscreen(), &self.query);
         self.desktop.dispatch(Action::Search(self.query.clone()));
@@ -62,7 +80,11 @@ impl State {
     }
 
     fn choose(&mut self) {
-        if let Some(path) = rfd::FileDialog::new().pick_file() {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("打开小说")
+            .add_filter("文本文件", &["txt"])
+            .pick_file()
+        {
             self.open(path);
         }
     }
@@ -168,7 +190,7 @@ enum Editor {
 fn editor(s: &State, mode: Editor, c: Controls) -> impl WidgetView<State> + use<> {
     let (name, value, hint) = match mode {
         Editor::Font => ("设置字体", s.family.clone(), "系统字体名称，留空恢复默认"),
-        Editor::Rule => ("章节规则", s.rule.clone(), "章节正则，留空恢复默认"),
+        Editor::Rule => ("章节规则", s.rule.clone(), "章节正则，留空保持不变"),
     };
     let field = text_input(value, move |s: &mut State, v| match mode {
         Editor::Font => s.family = v,
@@ -178,7 +200,7 @@ fn editor(s: &State, mode: Editor, c: Controls) -> impl WidgetView<State> + use<
     .on_enter(|s: &mut State, _| s.apply());
     sized_box(flex_row((
         label(name).text_size(13.).color(color(c.1.text)),
-        c.input(field).flex(1.),
+        sized_box(c.input(field)).expand_width().flex(1.),
         c.button("应用", false, true, State::apply),
         c.button("取消", false, true, |s| s.editor = None),
     )))
@@ -212,6 +234,7 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
         state.mark_focus = false;
     }
     if state.book_revision != screen.book_revision {
+        state.dismiss_recent();
         state.book_revision = screen.book_revision;
         state.editor = None;
         state.query.clear();
@@ -284,7 +307,7 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
                 .enabled(&Action::ClearRecent)
                 .then(|| c.command(&screen, screen.clear_label(), Action::ClearRecent)),
         )))
-        .width(f64::from(side - 8.).px())
+        .prop(events::Sidebar)
         .background_color(color(p.sidebar))
     });
     let menu = state.menu.clone().map(|(revision, line, selected)| {
@@ -321,8 +344,22 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
         .expand()
         .padding(Padding::from_vh(0., f64::from(margin)))
         .background_color(color(screen.paper));
-    let content =
-        flex_row((sidebar, paper.flex(1.))).cross_axis_alignment(CrossAxisAlignment::Fill);
+    let content = if let Some(sidebar) = sidebar {
+        let available = (state.size.0 - 16. - 2. * f32::from(p.frame_width)).max(1.);
+        let fraction = ((side - 8. + 0.5) / available).clamp(0., 1.);
+        xilem::core::one_of::OneOf2::A(
+            xilem::view::split(sidebar, paper)
+                .split_point(f64::from(fraction))
+                .bar_size(1.px())
+                .min_bar_area(8.px())
+                .min_size(
+                    f64::from(txtreader_core::history::MIN_SIDEBAR_WIDTH).px(),
+                    f64::from((available / 2.).max(available - 600.)).px(),
+                ),
+        )
+    } else {
+        xilem::core::one_of::OneOf2::B(paper)
+    };
     let main = flex_col((
         (state.editor.is_none() && (!screen.fullscreen || state.searching))
             .then(|| toolbar::view(state, &screen, c)),
@@ -361,19 +398,35 @@ fn view(state: &mut State) -> impl WidgetView<State> + use<> {
     .gap(0.px())
     .cross_axis_alignment(CrossAxisAlignment::Fill)
     .padding(Padding::horizontal(4.));
-    let hint = state.hint.filter(|_| !screen.fullscreen).map(|(tool, x)| {
-        let tip = sized_box(toolbar::caption(tool.hint(screen.scrolling), p.text))
+    let hint = state
+        .hint
+        .filter(|_| !state.recent && (!screen.fullscreen || state.searching))
+        .map(|(tool, x)| {
+            let tip = sized_box(toolbar::caption(
+                tool.hint(screen.scrolling, screen.dynamic),
+                p.text,
+            ))
             .padding(5.)
             .background_color(color(p.base))
             .border_color(color(p.border))
             .border_width(1.);
-        let anchor = UnitPoint::new(
-            (x / f64::from(state.size.0).max(1.)).clamp(0., 1.),
-            (42. / (f64::from(state.size.1) - 28.).max(1.)).min(1.),
-        );
-        xilem::view::zstack_item(tip, anchor)
+            let anchor = UnitPoint::new(
+                (x / f64::from(state.size.0).max(1.)).clamp(0., 1.),
+                (42. / (f64::from(state.size.1) - 28.).max(1.)).min(1.),
+            );
+            xilem::view::zstack_item(tip, anchor)
+        });
+    let dismiss = state.recent.then(|| {
+        button(sized_box(label("")).expand(), State::dismiss_recent)
+            .padding(0.)
+            .border_width(0.)
+            .background_color(Color::TRANSPARENT)
+            .active_background_color(Color::TRANSPARENT)
     });
-    let main = zstack((main, hint)).alignment(UnitPoint::TOP_LEFT);
+    let recent = state
+        .recent
+        .then(|| toolbar::recent_menu(&screen, c, state.size.0));
+    let main = zstack((main, hint, dismiss, recent)).alignment(UnitPoint::TOP_LEFT);
     let main = sized_box(main)
         .expand()
         .background_color(color(p.window))
@@ -419,6 +472,7 @@ fn main() -> Result<(), xilem::winit::error::EventLoopError> {
         family: desktop.screen().font_family,
         book_revision: 0,
         menu: None,
+        recent: false,
         copy: false,
         mark_focus: false,
         desktop,

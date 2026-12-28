@@ -29,6 +29,7 @@ enum EventMsg {
     Key(Key, String, bool, bool),
     KeyUp(Key),
     Choose,
+    Recent,
     Context(Range<usize>, i32, i32),
     Rule,
     Find,
@@ -556,10 +557,26 @@ fn main() {
                         }
                     }
                 }
+                EventMsg::Recent => {
+                    if let Some(i) = ui.toolbar.recent(&state) {
+                        if i < state.recent_files.len() {
+                            model.dispatch(Action::OpenRecent(i));
+                        } else if !state.recent_files.is_empty()
+                            && dialog::choice2_default(
+                                &commands::clear_confirmation(state.clear_count),
+                                "取消",
+                                "清空",
+                                "",
+                            ) == Some(1)
+                        {
+                            model.clear_recent_confirmed();
+                        }
+                    }
+                }
                 EventMsg::Choose => {
                     let mut chooser =
                         dialog::NativeFileChooser::new(dialog::NativeFileChooserType::BrowseFile);
-                    chooser.set_filter("文本文件\t*.txt\n所有文件\t*");
+                    chooser.set_filter("文本文件\t*.txt");
                     if let Ok(dialog::FileDialogAction::Success) = chooser.try_show() {
                         model.dispatch(Action::Open(chooser.filename()));
                     }
@@ -585,7 +602,7 @@ fn main() {
                 }
                 EventMsg::Rule => {
                     if let Some(rule) =
-                        dialog::input_default("按行匹配章节标题，留空恢复默认", &state.rule)
+                        dialog::input_default("按行匹配章节标题，留空不修改", &state.rule)
                     {
                         model.dispatch(Action::Rule(rule));
                     }

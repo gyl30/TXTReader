@@ -23,6 +23,8 @@ use winit::{
 enum Control {
     Run(Action),
     Open,
+    Recent(Bounds),
+    ClearHistory,
     Find,
     Copy,
     FontFamily,
@@ -72,6 +74,8 @@ struct Reader {
     list_offset: usize,
     list_extent: usize,
     sidebar: f32,
+    splitter: Option<Bounds>,
+    resizing: bool,
     next_tick: Option<Instant>,
 }
 
@@ -108,8 +112,28 @@ impl Reader {
                     });
                 }
             }
+            Control::Recent(anchor) => {
+                self.menu = Some(reading::Menu::Recent {
+                    anchor,
+                    selected: None,
+                });
+            }
+            Control::ClearHistory => {
+                if rfd::MessageDialog::new()
+                    .set_title("清空列表")
+                    .set_description(commands::clear_confirmation(self.desktop.recent().len()))
+                    .set_buttons(rfd::MessageButtons::YesNo)
+                    .show()
+                    == rfd::MessageDialogResult::Yes
+                {
+                    self.desktop.clear_recent_confirmed();
+                }
+            }
             Control::Open => {
-                if let Some(path) = rfd::FileDialog::new().pick_file() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("文本文件", &["txt"])
+                    .pick_file()
+                {
                     self.desktop.dispatch(Action::Open(path));
                 }
             }
@@ -124,7 +148,7 @@ impl Reader {
                         (Field::Find, self.desktop.query().to_owned())
                     }
                 };
-                let selected = field == Field::Find && !input.is_empty();
+                let selected = field != Field::Font && !input.is_empty();
                 self.editor = Some(Editor {
                     field,
                     input,
@@ -144,6 +168,26 @@ impl Reader {
             _ => return,
         };
         if event.repeat && commands::toggle_shortcut(&name, ctrl) {
+            return;
+        }
+        if let Some(reading::Menu::Recent { selected, .. }) = &mut self.menu {
+            let n = self.desktop.recent().len();
+            match name.as_str() {
+                "down" if n > 0 => *selected = Some(selected.map_or(0, |i| (i + 1) % (n + 1))),
+                "up" if n > 0 => *selected = Some(selected.map_or(n, |i| (i + n) % (n + 1))),
+                "enter" | "space" if n > 0 => {
+                    if let Some(i) = *selected {
+                        self.menu = None;
+                        self.activate(if i == n {
+                            Control::ClearHistory
+                        } else {
+                            Control::Run(Action::OpenRecent(i))
+                        });
+                    }
+                }
+                "escape" => self.menu = None,
+                _ => {}
+            }
             return;
         }
         if self.menu.take().is_some() && name == "escape" {
@@ -384,7 +428,15 @@ impl ApplicationHandler<AppEvent> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 let pos = position.to_logical::<f32>(window.scale_factor());
                 ui.pointer_moved(window, (pos.x, pos.y));
-                if ui.dragging
+                if ui.resizing {
+                    let width = window
+                        .inner_size()
+                        .to_logical::<f32>(window.scale_factor())
+                        .width;
+                    ui.desktop
+                        .dispatch(Action::SidebarWidth(pos.x.min(width / 2.)));
+                    window.request_redraw();
+                } else if ui.dragging
                     && let Some(index) = ui.canvas.page.as_ref().and_then(|p| p.hit(ui.pointer))
                 {
                     ui.canvas.selection.end = index;
@@ -397,6 +449,7 @@ impl ApplicationHandler<AppEvent> for App {
                 if !active {
                     ui.menu = None;
                     ui.dragging = false;
+                    ui.resizing = false;
                     ui.list_focus = None;
                 }
             }
@@ -425,7 +478,9 @@ impl ApplicationHandler<AppEvent> for App {
                         chrome::Press::Miss => {}
                     }
                 }
-                if let Some((_, control)) = ui
+                if !menu && ui.on_splitter() {
+                    ui.resizing = true;
+                } else if let Some((_, control)) = ui
                     .controls
                     .iter()
                     .rev()
@@ -446,7 +501,11 @@ impl ApplicationHandler<AppEvent> for App {
                 state: ElementState::Released,
                 button: MouseButton::Left,
                 ..
-            } => ui.dragging = false,
+            } => {
+                ui.dragging = false;
+                ui.resizing = false;
+                ui.pointer_moved(window, ui.pointer);
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Right,
@@ -498,6 +557,7 @@ impl ApplicationHandler<AppEvent> for App {
                     ui.controls.clear();
                     ui.canvas.page = None;
                     ui.dragging = false;
+                    ui.resizing = false;
                     ui.list_focus = None;
                     ui.list_offset = 0;
                 }
@@ -539,6 +599,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         list_offset: 0,
         list_extent: 0,
         sidebar: 0.,
+        splitter: None,
+        resizing: false,
         next_tick: None,
     };
     let event_loop = EventLoop::<AppEvent>::with_user_event().build()?;

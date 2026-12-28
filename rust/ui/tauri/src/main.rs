@@ -22,6 +22,8 @@ enum Request {
     Marks,
     Matches,
     ClearRecent,
+    OpenRecent(usize),
+    ConfirmClear(usize),
     Item(usize),
     ListPage(i32),
     SidebarWidth(f32),
@@ -44,6 +46,13 @@ impl Request {
             Self::Chapters => Action::Tab(Tab::Chapters),
             Self::Marks => Action::Tab(Tab::Marks),
             Self::Matches => Action::Tab(Tab::Matches),
+            Self::OpenRecent(i) => Action::OpenRecent(i),
+            Self::ConfirmClear(count) => {
+                if count > 0 && reader.recent().len() == count {
+                    reader.clear_recent_confirmed();
+                }
+                return;
+            }
             Self::ClearRecent => Action::ClearRecent,
             Self::Item(index) => Action::Item(index.min(199)),
             Self::ListPage(n) => Action::ListPage(n.signum()),
@@ -76,6 +85,7 @@ struct View {
     #[serde(flatten)]
     screen: Screen,
     clear_label: String,
+    dynamic_hint: &'static str,
     palette: Palette,
     line_height: f32,
     paragraph_gap: f32,
@@ -97,7 +107,7 @@ impl Button {
         Self {
             tool,
             label: tool.label(scrolling),
-            hint: tool.hint(scrolling),
+            hint: tool.hint(scrolling, false),
             svg: tool.svg(scrolling),
             separator: tool.separator_before(),
             width: text_width(tool),
@@ -165,7 +175,9 @@ fn update(
 ) -> Result<View, String> {
     // A native dialog may pump window events. Keep the reader unlocked until it closes.
     let file = if matches!(request, Request::Open) {
-        rfd::FileDialog::new().pick_file()
+        rfd::FileDialog::new()
+            .add_filter("文本文件", &["txt"])
+            .pick_file()
     } else {
         None
     };
@@ -195,6 +207,7 @@ fn update(
     }
     Ok(View {
         clear_label: screen.clear_label(),
+        dynamic_hint: Tool::Dynamic.hint(screen.scrolling, screen.dynamic),
         palette: screen.theme.reader_palette(screen.paper, screen.ink),
         line_height: screen.line_height(),
         paragraph_gap: screen.paragraph_gap(),

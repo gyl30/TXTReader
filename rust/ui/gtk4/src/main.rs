@@ -23,6 +23,8 @@ enum Message {
     Tray(txtreader_core::tray::Event),
     Act(Action),
     Open,
+    Recent,
+    ConfirmedClear,
     Rule,
     ChooseFont,
     Key(String, bool, bool),
@@ -150,6 +152,8 @@ impl Ui {
         middle.set_resize_start_child(false);
         root.append(&middle);
         let sidebar = Row::new(Vertical, 6);
+        sidebar.set_width_request(txtreader_core::history::MIN_SIDEBAR_WIDTH as i32);
+        middle.set_shrink_start_child(false);
         sidebar.add_css_class("navigation");
         let tabs = row();
         for cmd in commands::TABS {
@@ -200,6 +204,8 @@ impl Ui {
             .hexpand(true)
             .vexpand(true)
             .build();
+        page.set_width_request(160);
+        middle.set_shrink_end_child(false);
         middle.set_end_child(Some(&page));
         let scroll = gtk::EventControllerScroll::new(
             gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
@@ -357,6 +363,10 @@ impl Ui {
             Some("打开"),
             Some("取消"),
         );
+        let txt = gtk::FileFilter::new();
+        txt.set_name(Some("文本文件 (*.txt)"));
+        txt.add_pattern("*.[tT][xX][tT]");
+        chooser.add_filter(&txt);
         chooser.connect_response(move |d, r| {
             if r == gtk::ResponseType::Accept
                 && let Some(path) = d.file().and_then(|file| file.path())
@@ -407,7 +417,7 @@ impl Ui {
         dialog.set_default_size(460, 100);
         let input = Entry::builder()
             .text(rule)
-            .placeholder_text("留空使用默认规则")
+            .placeholder_text("留空不修改")
             .activates_default(true)
             .build();
         dialog.content_area().append(&input);
@@ -728,6 +738,8 @@ fn main() {
                     focus_marks = key == "'" && !c;
                     model.key(&key, c, s);
                 }
+                Message::Recent => ui.toolbar.recent(&screen, &ui.window, &tx),
+                Message::ConfirmedClear => model.clear_recent_confirmed(),
                 Message::Open => chooser.get_or_init(|| ui.file_chooser(tx.clone())).show(),
                 Message::Rule => ui.edit_rule(&screen.rule, tx.clone()),
                 Message::ChooseFont => ui.choose_font(font_family(&screen), tx.clone()),

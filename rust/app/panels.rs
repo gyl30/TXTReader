@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Button, Frame, Key, Label, Panel, ScrollArea, TextEdit, Ui, Window};
 
-use super::{App, Notice, Tab};
+use super::{App, Notice, RuleChange, Tab};
 use crate::{book, reader::excerpt};
 use txtreader_core::commands;
 
@@ -31,7 +31,7 @@ impl App {
     pub(super) fn recent(&mut self, ui: &mut Ui) -> Option<PathBuf> {
         let mut selected = None;
         if self.history.recent.is_empty() {
-            ui.weak("暂无阅读记录");
+            ui.add_enabled(false, Button::new("（无最近文件）"));
         }
         for item in &self.history.recent {
             if ui
@@ -46,16 +46,14 @@ impl App {
             }
         }
         let count = self.history.recent.len();
-        if count > 0
-            && ui
-                .button(commands::clear_label(count, false))
-                .on_hover_text("保留当前书籍和已保存的进度、书签")
-                .clicked()
+        ui.separator();
+        if ui
+            .add_enabled(count > 0, Button::new("清空列表"))
+            .on_hover_text("保留当前书籍和已保存的进度、书签")
+            .clicked()
         {
             self.confirm_clear = true;
-            if self.reader.is_some() {
-                ui.close();
-            }
+            ui.close();
         }
         selected
     }
@@ -160,7 +158,8 @@ impl App {
         let reader = self.reader.as_mut().unwrap();
         let marks = &self.history.current().bookmarks;
         let mut remove = None;
-        let max = (ui.available_width() - 320.).clamp(200., 600.);
+        use crate::history::{MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH};
+        let max = (ui.available_width() - 160.).clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
         let (paper, ink) = self.paper_cycle.colors(&self.history.preferences);
         let sidebar = crate::appearance::rgb(
             self.history
@@ -173,7 +172,7 @@ impl App {
             .frame(Frame::side_top_panel(ui.style()).fill(sidebar))
             .resizable(true)
             .default_size(self.history.preferences.sidebar_width)
-            .size_range(200.0..=max)
+            .size_range(MIN_SIDEBAR_WIDTH..=max)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(0., 0.);
                 if self.tab != Tab::Chapters || !reader.search.hits.is_empty() {
@@ -318,22 +317,15 @@ impl App {
         }
     }
 
-    fn apply_rule(&mut self, rule: &str) -> Result<(), book::BookError> {
-        if self.history.default_rule == rule {
-            return Ok(());
+    fn apply_rule(&mut self, ctx: &egui::Context, rule: &str) -> Result<(), book::BookError> {
+        match RuleChange::prepare(&self.history, self.reader.is_some(), rule.to_owned())? {
+            RuleChange::Unchanged => {}
+            RuleChange::Default(rule) => {
+                self.history.default_rule = rule;
+                self.changed();
+            }
+            RuleChange::Reload(request) => self.start_open(ctx, request),
         }
-        let text = self.reader.as_ref().map_or("", |r| r.book.text.as_str());
-        let chapters = book::chapters(text, rule)?;
-        if let Some(reader) = &mut self.reader {
-            reader.book.chapters = chapters;
-            reader.view.jump(reader.view.position());
-            reader.search = Default::default();
-            reader.scrolling = false;
-            self.history.current_mut().rule = rule.to_owned();
-            self.chapters_loaded();
-        }
-        self.history.default_rule = rule.to_owned();
-        self.changed();
         Ok(())
     }
 
@@ -370,24 +362,30 @@ impl App {
                 .open(&mut open)
                 .collapsible(false)
                 .show(ctx, |ui| {
-                    ui.label("匹配章节标题，留空使用默认规则");
-                    let field = ui.add(
-                        TextEdit::singleline(&mut rule)
-                            .desired_width(360.)
-                            .hint_text("^第[0-9]+章"),
-                    );
+                    ui.label("匹配章节标题，留空保持不变");
+                    let mut edit = TextEdit::singleline(&mut rule)
+                        .desired_width(360.)
+                        .hint_text("^第[0-9]+章")
+                        .show(ui);
+                    let field = edit.response;
                     if !ui.memory(|m| m.areas().visible_last_frame(&ui.layer_id())) {
                         field.request_focus();
+                        if rule == book::DEFAULT_CHAPTER_RULE {
+                            edit.state.cursor.set_char_range(Some(
+                                egui::text::CCursorRange::select_all(&edit.galley),
+                            ));
+                            edit.state.store(ctx, field.id);
+                        }
                     }
                     ui.horizontal(|ui| {
                         if ui.button("恢复默认").clicked() {
-                            rule.clear();
+                            rule = book::DEFAULT_CHAPTER_RULE.to_owned();
                             field.request_focus();
                         }
                         if ui.button("应用").clicked()
                             || field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
                         {
-                            match self.apply_rule(&rule) {
+                            match self.apply_rule(ctx, &rule) {
                                 Ok(()) => applied = true,
                                 Err(e) => {
                                     self.notice = Some(e.to_string());

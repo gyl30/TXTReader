@@ -903,7 +903,7 @@ fn opening_with_an_invalid_stored_rule_repairs_the_default() {
     d.history.default_rule = "第(".into();
     d.dispatch(Open(novel(dir.path())));
     assert_eq!(d.screen().items.len(), 6);
-    assert!(d.screen().rule.is_empty());
+    assert_eq!(d.screen().rule, book::DEFAULT_CHAPTER_RULE);
     drop(d);
     assert!(session(dir.path()).history.default_rule.is_empty());
 }
@@ -1821,4 +1821,102 @@ fn toolbar_and_shortcuts_follow_the_same_theme_and_availability_rules() {
     assert_ne!(before, d.preferences().background());
     d.dispatch(Action::Tab(crate::Tab::Marks));
     assert!(d.screen().show_tabs());
+}
+
+#[test]
+fn recent_popup_preserves_sidebar_and_cancels_destructive_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let first = novel(dir.path());
+    let second = dir.path().join("second.txt");
+    std::fs::write(&second, "新书\n春意盎然").unwrap();
+    assert!(d.screen().recent_files.is_empty());
+    d.dispatch(Open(first.clone()));
+    d.dispatch(Open(second));
+    d.dispatch(ToggleMark);
+    d.dispatch(Tab(crate::Tab::Marks));
+    let before = d.screen();
+    assert_eq!(before.recent_files[1].name, "山海.txt");
+    assert_eq!(before.recent_files[1].path, first.display().to_string());
+    assert!(!before.enabled(&OpenRecent(2)));
+    d.dispatch(OpenRecent(2));
+    d.dispatch(ClearRecent);
+    assert!(d.screen().clear_pending);
+    d.dispatch(CancelClearRecent);
+    d.dispatch(ClearRecent);
+    assert!(d.key("escape", false, false));
+    let after = d.screen();
+    assert_eq!(after.tab, crate::Tab::Marks);
+    assert_eq!(after.body_revision, before.body_revision);
+    assert!(Arc::ptr_eq(&before.recent_files, &after.recent_files));
+    assert!(after.marked && after.sidebar && !after.clear_pending);
+    d.dispatch(OpenRecent(1));
+    assert_eq!(d.screen().recent_files[0].name, "山海.txt");
+    d.dispatch(ClearRecent);
+    d.dispatch(ClearRecent);
+    assert!(d.screen().recent_files.is_empty() && d.screen().loaded);
+    assert_eq!(d.tab(), crate::Tab::Chapters);
+    d.dispatch(Open(first));
+    assert_eq!(d.screen().recent_files.len(), 1);
+}
+
+#[test]
+fn changed_rule_reloads_appended_text_and_ignores_blank_or_failed_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let path = novel(dir.path());
+    d.dispatch(Open(path.clone()));
+    d.dispatch(Chapter(1));
+    d.dispatch(ToggleMark);
+    let start = d.recent()[0].position;
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str("新卷 山河\n新内容");
+    std::fs::write(&path, &text).unwrap();
+    d.dispatch(Rule("^新卷.*".into()));
+    let page = d.screen();
+    assert_eq!(page.items[1], "新卷 山河");
+    assert!(page.marked);
+    assert_eq!(d.recent()[0].position, start);
+    assert_eq!(d.reading.as_ref().unwrap().book.text.as_str(), text);
+    d.dispatch(Rule(String::new()));
+    d.dispatch(Rule(page.rule.clone()));
+    assert_eq!(d.screen().book_revision, page.book_revision);
+    assert_eq!(d.screen().rule, page.rule);
+    d.dispatch(Rule(book::DEFAULT_CHAPTER_RULE.into()));
+    assert_eq!(d.screen().items.len(), 6);
+    assert!(d.history.current().rule.is_empty());
+    let before = d.screen();
+    std::fs::remove_file(&path).unwrap();
+    d.dispatch(Rule("^失效".into()));
+    let after = d.screen();
+    assert_eq!(after.book_revision, before.book_revision);
+    assert_eq!(after.rule, before.rule);
+    assert_eq!(after.body, before.body);
+    assert_eq!(after.recent_files.len(), 1);
+    assert!(after.marked && after.status.contains("读取文件失败"));
+}
+
+#[test]
+fn sidebar_resize_survives_restart_without_changing_page_or_visibility() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    let before = d.screen();
+    d.dispatch(SidebarWidth(15.));
+    assert_eq!(d.screen().sidebar_width, 160.);
+    d.dispatch(SidebarWidth(280.));
+    let first = d.sidebar_save_at.unwrap();
+    d.dispatch(SidebarWidth(314.));
+    assert!(d.sidebar_save_at.unwrap() >= first);
+    d.dispatch(SidebarWidth(f32::NAN));
+    assert!(d.dirty && d.busy());
+    d.sidebar_save_at = Some(Instant::now());
+    d.dispatch(Tick);
+    assert!(!d.dirty && d.sidebar_save_at.is_none());
+    let after = d.screen();
+    assert_eq!(after.sidebar, before.sidebar);
+    assert_eq!(after.body_revision, before.body_revision);
+    drop(d);
+    let d = session(dir.path());
+    assert_eq!(d.preferences().sidebar_width, 314.);
 }

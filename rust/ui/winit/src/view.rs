@@ -209,10 +209,10 @@ impl Reader {
                     .fill(area, if active { p.selected } else { p.hover });
             }
             let color = if enabled { p.text } else { p.muted };
+            if area.contains(self.pointer) && (compact || tool == Tool::Dynamic) {
+                hint = Some((area, tool));
+            }
             if compact {
-                if area.contains(self.pointer) {
-                    hint = Some((area, tool));
-                }
                 self.canvas.icon(area, tool, state.scrolling, color);
             } else {
                 self.canvas
@@ -220,6 +220,7 @@ impl Reader {
             }
             if enabled {
                 let control = match tool {
+                    Tool::Recent => Control::Recent(area),
                     Tool::Open => Control::Open,
                     Tool::Font => Control::FontFamily,
                     _ => Control::Run(tool.action().unwrap()),
@@ -354,8 +355,21 @@ impl Reader {
         } else {
             self.canvas.page = None;
         }
-        if let Some((bounds, tool)) = hint {
-            let label = tool.hint(state.scrolling);
+        self.splitter = (self.sidebar > 0.).then_some(Bounds(self.sidebar - 4., top, 8., h));
+        if self.splitter.is_some() {
+            self.canvas.fill(
+                Bounds(self.sidebar - 1., top, 2., h),
+                if self.resizing || self.on_splitter() {
+                    p.accent
+                } else {
+                    p.border
+                },
+            );
+        }
+        if self.menu.is_none()
+            && let Some((bounds, tool)) = hint
+        {
+            let label = tool.hint(state.scrolling, state.dynamic);
             let w = label.chars().count() as f32 * 14. + 12.;
             let x = bounds.0.min(width - w - 4.);
             self.canvas.fill(Bounds(x, top, w, 26.), p.border);

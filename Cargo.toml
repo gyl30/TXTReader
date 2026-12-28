@@ -35,6 +35,7 @@ rfd.workspace = true
 
 [dev-dependencies]
 fastrand = "2"
+tempfile = "3"
 
 [lints.rust]
 unsafe_code = "forbid"

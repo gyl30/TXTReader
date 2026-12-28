@@ -79,8 +79,10 @@ impl Tool {
         }
     }
 
-    pub const fn hint(self, scrolling: bool) -> &'static str {
+    pub const fn hint(self, scrolling: bool, dynamic: bool) -> &'static str {
         match self {
+            Self::Dynamic if dynamic => "关闭动态背景",
+            Self::Dynamic => "开启动态背景",
             Self::Open => "打开（Ctrl+O）",
             Self::Theme => "切换主题（Ctrl+T）",
             Self::Scroll if scrolling => "停止滚动（F5）",
@@ -105,12 +107,11 @@ impl Tool {
         (self == Self::Scroll && scrolling) || (self == Self::Dynamic && dynamic)
     }
 
-    /// Opening a file and choosing a font need a toolkit-specific dialog.
+    /// File and font pickers and the recent popup are owned by the toolkit.
     pub fn action(self) -> Option<Action> {
         use Tool::*;
         Some(match self {
-            Open | Font => return None,
-            Recent => Action::Tab(Tab::Recent),
+            Open | Font | Recent => return None,
             Contents => Action::ToggleSidebar,
             FontUp => Action::Font(1),
             FontDown => Action::Font(-1),

@@ -8,6 +8,24 @@ use std::{fs::File, io::Read, path::Path};
 use encoding_rs::Encoding;
 use thiserror::Error;
 
+/// Qt exposes its built-in expression in the rule editor. An empty stored
+/// value keeps the automatic parser, including its heading heuristics.
+pub const DEFAULT_CHAPTER_RULE: &str = concat!(
+    r"^(?:(?:[^\r\n]{0,30}[ \t　卷部集篇】》\])）:：·.、])?",
+    r"第[0-9０-９零〇一二两三四五六七八九十百千万]+章[^\r\n]*|[ \t　]*",
+    r"(?:第[0-9０-９零〇一二两三四五六七八九十百千万]+回(?=[ \t　:：]|$)[^\r\n]*|",
+    r"(?:序章|楔子|引子|尾声|终章|后记|番外篇?[0-9０-９一二三四五六七八九十]{0,3})",
+    r"(?:[ \t　:：][^\r\n]{0,30})?$))",
+);
+
+pub fn editor_rule(saved: &str) -> &str {
+    if saved.is_empty() {
+        DEFAULT_CHAPTER_RULE
+    } else {
+        saved
+    }
+}
+
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_CHAPTERS: usize = 100_000;
 

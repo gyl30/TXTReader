@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="UTF-8"><title>TXTReader</title>
-<link rel="stylesheet" href="reader.css"><script defer src="sidebar.js"></script><script defer src="reading-menu.js"></script><script defer src="reader.js"></script>
+<link rel="stylesheet" href="reader.css"><script defer src="sidebar.js"></script><script defer src="reading-menu.js"></script><script defer src="recent.js"></script><script defer src="reader.js"></script>
 </head><body id="reader">
 <div class="titlebar">
   <div class="caption"><img alt="" draggable="false"><strong></strong></div>
@@ -32,13 +32,14 @@
 <button data-op="ClearRecent" hidden></button><button data-op="Delete" hidden>删除书签</button>
 </section>
 </aside>
+<div id="splitter" role="separator" tabindex="0" aria-label="侧栏宽度" aria-orientation="vertical" aria-valuemin="160" aria-valuemax="600"></div>
 <article tabindex="0" aria-label="正文"><div id="body"></div></article>
 </main>
 <footer><span id="status"></span>
 <output id="search-status"></output><output id="progress-status"></output>
 </footer>
 <dialog aria-label="章节规则"><form method="dialog">
-<label>标题匹配规则，留空恢复自动识别<input id="regex" placeholder="^第[0-9]+章" autofocus></label>
+<label>标题匹配规则，留空不修改<input id="regex" placeholder="^第[0-9]+章" autofocus></label>
 <button value="apply">应用</button><button value="cancel">取消</button>
 </form></dialog>
 </body></html>

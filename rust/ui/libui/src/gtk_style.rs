@@ -392,7 +392,7 @@ pub fn open_font(font: &FontButton) {
 }
 
 pub fn tool_button(button: &mut Button, tool: Tool, s: &Screen, compact: bool) {
-    let tip = CString::new(tool.hint(s.scrolling)).unwrap();
+    let tip = CString::new(tool.hint(s.scrolling, s.dynamic)).unwrap();
     let name = if tool.active(s.scrolling, s.dynamic) {
         c"active"
     } else {

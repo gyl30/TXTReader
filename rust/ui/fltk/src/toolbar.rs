@@ -8,7 +8,7 @@ use fltk::{
     group::Flex,
     image::RgbImage,
     input::Input,
-    menu::MenuButton,
+    menu::{MenuButton, MenuFlag},
     prelude::*,
 };
 use txtreader_core::{
@@ -24,6 +24,7 @@ pub struct Toolbar {
     buttons: Vec<(Tool, Button)>,
     separators: Vec<Frame>,
     compact: Option<bool>,
+    recent: MenuButton,
 }
 
 fn font_menu(tx: Tx) -> MenuButton {
@@ -102,6 +103,9 @@ impl Toolbar {
         let mut buttons = Vec::new();
         let mut separators = Vec::new();
         let mut search = None;
+        let mut recent = MenuButton::default();
+        recent.hide();
+        recent.set_text_size(13);
         for tool in Tool::ALL {
             if tool.separator_before() {
                 let mut line = Frame::default();
@@ -130,6 +134,7 @@ impl Toolbar {
                         menu.popup();
                     });
                 }
+                Tool::Recent => button.emit(tx, EventMsg::Recent),
                 Tool::Open => button.emit(tx, EventMsg::Choose),
                 _ => button.emit(tx, EventMsg::Send(tool.action().unwrap())),
             }
@@ -146,7 +151,35 @@ impl Toolbar {
             buttons,
             separators,
             compact: None,
+            recent,
         }
+    }
+
+    pub fn recent(&mut self, screen: &Screen) -> Option<usize> {
+        let (_, anchor) = self.buttons.iter().find(|(t, _)| *t == Tool::Recent)?;
+        let menu = &mut self.recent;
+        menu.clear();
+        menu.resize(anchor.x(), anchor.y(), anchor.w(), anchor.h());
+        for (i, file) in screen.recent_files.iter().enumerate() {
+            // FLTK parses menu separators and mnemonics before displaying labels.
+            let name = file
+                .name
+                .replace(['|', '/', '\\', '\t', '\n', '\r'], " ")
+                .replace('&', "&&");
+            menu.add_choice(&format!("{}  {name}", i + 1));
+        }
+        if screen.recent_files.is_empty() {
+            menu.add_choice("（无最近文件）");
+            menu.set_mode(0, MenuFlag::Inactive);
+        } else {
+            menu.set_mode(screen.recent_files.len() as i32 - 1, MenuFlag::MenuDivider);
+        }
+        let clear = menu.add_choice("清空列表");
+        if screen.recent_files.is_empty() {
+            menu.set_mode(clear, MenuFlag::Inactive);
+        }
+        menu.popup()?;
+        usize::try_from(menu.value()).ok()
     }
 
     pub fn set_query(&mut self, query: &str) {
@@ -195,7 +228,7 @@ impl Toolbar {
             let active = tool.active(s.scrolling, s.dynamic);
             let available = s.tool_enabled(*tool);
             enabled(button, available);
-            button.set_tooltip(tool.hint(s.scrolling));
+            button.set_tooltip(tool.hint(s.scrolling, s.dynamic));
             button.set_color(Color::from_hex(if active { p.selected } else { p.window }));
             button.set_selection_color(Color::from_hex(p.hover));
             button.set_label_color(Color::from_hex(p.text));

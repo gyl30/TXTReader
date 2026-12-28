@@ -31,6 +31,7 @@ impl Toolbar {
             let tx = tx.clone();
             button.connect_clicked(move |_| {
                 let _ = tx.send(match tool {
+                    Tool::Recent => Message::Recent,
                     Tool::Open => Message::Open,
                     Tool::Font => Message::ChooseFont,
                     _ => Message::Act(tool.action().unwrap()),
@@ -51,6 +52,73 @@ impl Toolbar {
             buttons,
             compact: Cell::new(None),
         }
+    }
+
+    pub fn recent(&self, s: &Screen, window: &gtk::Window, tx: &Sender<Message>) {
+        let Some((_, anchor)) = self.buttons.iter().find(|(t, _)| *t == Tool::Recent) else {
+            return;
+        };
+        let menu = gtk::Popover::new();
+        menu.set_parent(anchor);
+        menu.set_has_arrow(false);
+        menu.set_position(gtk::PositionType::Bottom);
+        let rows = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        if s.recent_files.is_empty() {
+            let empty = gtk::Label::new(Some("（无最近文件）"));
+            empty.set_sensitive(false);
+            rows.append(&empty);
+        }
+        for (i, file) in s.recent_files.iter().enumerate() {
+            let popup = menu.downgrade();
+            let sender = tx.clone();
+            let item = super::button(&rows, "", move || {
+                if let Some(menu) = popup.upgrade() {
+                    menu.popdown();
+                }
+                let _ = sender.send(Message::Act(txtreader_core::Action::OpenRecent(i)));
+            });
+            let label = gtk::Label::new(Some(&file.name));
+            label.set_xalign(0.);
+            label.set_max_width_chars(42);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+            item.set_child(Some(&label));
+            item.set_tooltip_text(Some(&file.path));
+        }
+        rows.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let popup = menu.downgrade();
+        let parent = window.downgrade();
+        let sender = tx.clone();
+        let count = s.clear_count;
+        let clear = super::button(&rows, "清空列表", move || {
+            if let Some(menu) = popup.upgrade() {
+                menu.popdown();
+            }
+            let Some(parent) = parent.upgrade() else {
+                return;
+            };
+            let dialog = gtk::MessageDialog::builder()
+                .transient_for(&parent)
+                .modal(true)
+                .text(txtreader_core::commands::clear_confirmation(count))
+                .build();
+            dialog.add_buttons(&[
+                ("取消", gtk::ResponseType::Cancel),
+                ("清空", gtk::ResponseType::Accept),
+            ]);
+            dialog.set_default_response(gtk::ResponseType::Cancel);
+            let sender = sender.clone();
+            dialog.connect_response(move |dialog, response| {
+                if response == gtk::ResponseType::Accept {
+                    let _ = sender.send(Message::ConfirmedClear);
+                }
+                dialog.close();
+            });
+            dialog.present();
+        });
+        clear.set_sensitive(!s.recent_files.is_empty());
+        menu.set_child(Some(&rows));
+        menu.connect_closed(|popup| popup.unparent());
+        menu.popup();
     }
 
     pub fn update(&self, screen: &Screen, old: Option<&Screen>, search: &gtk::Entry) {
@@ -76,7 +144,7 @@ impl Toolbar {
         for (tool, button) in &self.buttons {
             let enabled = screen.tool_enabled(*tool);
             button.set_sensitive(enabled);
-            button.set_tooltip_text(Some(tool.hint(screen.scrolling)));
+            button.set_tooltip_text(Some(tool.hint(screen.scrolling, screen.dynamic)));
             if tool.active(screen.scrolling, screen.dynamic) {
                 button.add_css_class("active");
             } else {

@@ -17,9 +17,10 @@ slint::slint! {
     export struct Cursor { x:float, y:float }
     export struct Paragraph { content:string, start:int, top:float, heading:bool, bytes:int }
     export struct Tint { x:float, y:float, width:float, height:float }
+    export struct RecentEntry { name:string, path:string }
     export struct ToolItem {
         index:int, label:string, hint:string, icon:image, enabled:bool,
-        active:bool, separator:bool, cell:float, font-picker:bool
+        active:bool, separator:bool, cell:float, font-picker:bool, recent:bool
     }
     export enum Command {
         open, recent, chapters, marks, matches, prev-group, next-group, delete-mark,
@@ -200,6 +201,12 @@ slint::slint! {
         }
         callback command(Command);
         callback tool(int);
+        callback resize-sidebar(float);
+        callback recent-entries() -> [RecentEntry];
+        callback open-recent(int);
+        callback clear-list();
+        property <[RecentEntry]> files;
+        property <length> recent-x;
         callback select-row(int);
         callback key(string,bool,bool);
         callback resize-body(float,float);
@@ -233,6 +240,7 @@ slint::slint! {
             border-color:Skin.frame;
         }
         forward-focus: keys;
+        public function hide-recent() {recent-menu.close();}
         changed fullscreen => {
             root.hide-query();
             keys.focus();
@@ -318,7 +326,7 @@ slint::slint! {
                         padding-right:6px;
                         padding-top:5px;
                         padding-bottom:6px;
-                        if root.chrome && !root.editing-rule:HorizontalLayout {
+                        if !root.editing-rule:HorizontalLayout {
                             for item in root.tools:ToolbarButton {
                                 tool:item;
                                 compact:root.compact;
@@ -326,19 +334,23 @@ slint::slint! {
                                 clicked=>{
                                     root.tooltip="";
                                     if item.font-picker {font-popup.show();}
-                                    else {root.tool(item.index);keys.focus();}
+                                    else if item.recent {
+                                        root.files=root.recent-entries();
+                                        root.recent-x=self.absolute-position.x;
+                                        recent-menu.show();
+                                    } else {root.tool(item.index);keys.focus();}
                                 }
                             }
                         }
-                        if root.chrome && !root.editing-rule:Rectangle {horizontal-stretch:1;}
+                        if !root.editing-rule:Rectangle {horizontal-stretch:1;}
                         Rectangle{
-                            width:root.editing-rule || !root.chrome ? root.available-width - 16px :
+                            width:root.editing-rule ? root.available-width - 16px :
                                 root.compact ? 150px : clamp(root.available-width - root.row-width*1px + 80px, 80px,150px);
                             edit:=LineEdit{
                                 width:parent.width;
                                 height:24px;
                                 font-size:13px;
-                                placeholder-text:root.editing-rule?"章节正则，留空恢复默认":"搜索...";
+                                placeholder-text:root.editing-rule?"章节正则，留空不修改":"搜索...";
                                 edited(value)=>{if !root.editing-rule && value=="" {root.search("");}}
                                 accepted(value)=>{root.apply-query();}
                                 key-pressed(e)=>{
@@ -353,7 +365,7 @@ slint::slint! {
                                 }
                             }
                         }
-                        if root.chrome && !root.editing-rule:HorizontalLayout {
+                        if !root.editing-rule:HorizontalLayout {
                             for item in root.navigation:ToolbarButton {
                                 tool:item;
                                 compact:root.compact;
@@ -401,6 +413,19 @@ slint::slint! {
                         }
                         if root.current-tab==Command.marks:Button{enabled:root.selected>=0;text:"删除书签";clicked=>{root.command(Command.delete-mark);keys.focus();}}
                         if root.show-clear:Button{text:root.clear-label;clicked=>{root.command(Command.clear-recent);keys.focus();}}
+                    }
+                    if root.sidebar:Rectangle {
+                        width:6px;
+                        background:drag.has-hover || drag.pressed ? Skin.hover : Skin.window;
+                        Rectangle { x:2px; width:1px; background:Skin.border; }
+                        drag:=TouchArea {
+                            mouse-cursor:ew-resize;
+                            moved=>{
+                                if self.pressed {
+                                    root.resize-sidebar(min((self.absolute-position.x + self.mouse-x - self.pressed-x)/1px,root.available-width/2px));
+                                }
+                            }
+                        }
                     }
                     page:=Rectangle{
                         background:root.paper;
@@ -509,6 +534,68 @@ slint::slint! {
                 }
             }
         }
+        recent-menu:=PopupWindow {
+            x:root.recent-x;
+            y:36px;
+            width:320px;
+            height:(max(1,root.files.length) + 1)*30px + 10px;
+            close-policy:close-on-click-outside;
+            Rectangle {background:Skin.base;border-width:1px;border-color:Skin.border;}
+            menu-keys:=FocusScope {
+                property <int> current:0;
+                property <bool> confirming:false;
+                init=>{self.focus();}
+                function choose(index:int) {
+                    if index==root.files.length && !self.confirming {
+                        self.current=index;
+                        self.confirming=true;
+                    } else {
+                        recent-menu.close();
+                        keys.focus();
+                        if index==root.files.length {root.clear-list();}
+                        else {root.open-recent(index);}
+                    }
+                }
+                key-pressed(e)=>{
+                    if e.text==Key.Escape {recent-menu.close();keys.focus();return accept;}
+                    if root.files.length>0 {
+                        if e.text==Key.DownArrow {self.current=self.current==root.files.length?0:self.current+1;}
+                        if e.text==Key.UpArrow {self.current=self.current==0?root.files.length:self.current - 1;}
+                        if (e.text==Key.Return || e.text==Key.Space) && !e.repeat {self.choose(self.current);}
+                    }
+                    return accept;
+                }
+                VerticalLayout {
+                    padding:5px;
+                    if root.files.length==0:Text {height:30px;text:"（无最近文件）";color:Skin.muted;}
+                    for file[i] in root.files:Rectangle{
+                        height:30px;
+                        background:entry.has-hover?Skin.hover:i==menu-keys.current?Skin.selected:transparent;
+                        accessible-role:button;
+                        accessible-label:file.name;
+                        accessible-action-default=>{menu-keys.choose(i);}
+                        Text{x:6px;width:parent.width - 12px;text:file.name;color:Skin.text;overflow:elide;}
+                        entry:=TouchArea {mouse-cursor:pointer;clicked=>{menu-keys.choose(i);}}
+                        Tooltip {
+                            Rectangle {
+                                width:min(500px,path-label.preferred-width + 14px);
+                                height:path-label.preferred-height + 10px;
+                                background:Skin.base;
+                                border-color:Skin.border;
+                                border-width:1px;
+                                path-label:=Text{x:7px;width:parent.width - 14px;text:file.path;color:Skin.text;wrap:word-wrap;}
+                            }
+                        }
+                    }
+                    Button {
+                        text:menu-keys.confirming?"确认清空 " + root.files.length + " 条最近阅读记录？":"清空列表";
+                        primary:menu-keys.current==root.files.length && self.enabled;
+                        enabled:root.files.length>0;
+                        clicked=>{menu-keys.choose(root.files.length);}
+                    }
+                }
+            }
+        }
         font-popup:=PopupWindow {
             x:(root.width - self.width)/2;
             y:48px;
@@ -533,7 +620,7 @@ slint::slint! {
                 }
             }
         }
-        if root.tooltip!="" && root.chrome:Rectangle{
+        if root.tooltip!="" && (root.chrome || root.searching):Rectangle{
             x:min(root.tip-x,root.width - self.width - 4px);
             y:40px;
             height:26px;
@@ -548,8 +635,12 @@ slint::slint! {
 
 fn command(command: Command) -> Option<Action> {
     Some(match command {
-        Command::Open => Action::Open(rfd::FileDialog::new().pick_file()?),
-        Command::Recent => Action::Tab(Tab::Recent),
+        Command::Open => Action::Open(
+            rfd::FileDialog::new()
+                .add_filter("文本文件", &["txt"])
+                .pick_file()?,
+        ),
+        Command::Recent => return None,
         Command::Chapters => Action::Tab(Tab::Chapters),
         Command::Matches => Action::Tab(Tab::Matches),
         Command::Marks => Action::Tab(Tab::Marks),
@@ -649,13 +740,14 @@ fn set_toolbar(ui: &Reader, s: &Screen, ink: u32) {
         group.push(ToolItem {
             index: index as i32,
             label: tool.label(s.scrolling).into(),
-            hint: tool.hint(s.scrolling).into(),
+            hint: tool.hint(s.scrolling, s.dynamic).into(),
             icon,
             enabled: s.tool_enabled(tool),
             active: tool.active(s.scrolling, s.dynamic),
             separator: tool.separator_before(),
             cell: toolbar::text_width(tool) as f32,
             font_picker: tool == Tool::Font,
+            recent: tool == Tool::Recent,
         });
     }
     ui.set_tools(Rc::new(VecModel::from(items)).into());
@@ -807,6 +899,7 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     ui.set_rule(s.rule.into());
     ui.set_query(s.query.into());
     if switched {
+        ui.invoke_hide_recent();
         ui.invoke_reset_query();
     }
 }
@@ -930,7 +1023,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let model = state.clone();
     let dispatch = move |a| {
         let mut desktop = model.borrow_mut();
-        let opening = matches!(a, Action::Open(_))
+        let opening = matches!(a, Action::Open(_) | Action::OpenRecent(_))
             || matches!(a, Action::Item(_)) && desktop.tab() == Tab::Recent;
         desktop.dispatch(a);
         drop(desktop);
@@ -951,6 +1044,31 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     let send = dispatch.clone();
     ui.on_select_row(move |i| send(Action::Item(i as usize)));
+    let send = dispatch.clone();
+    ui.on_resize_sidebar(move |width| send(Action::SidebarWidth(width)));
+    let send = dispatch.clone();
+    ui.on_open_recent(move |i| send(Action::OpenRecent(i as usize)));
+    let model = state.clone();
+    ui.on_recent_entries(move || {
+        let names = model
+            .borrow()
+            .screen()
+            .recent_files
+            .iter()
+            .map(|file| RecentEntry {
+                name: file.name.as_str().into(),
+                path: file.path.as_str().into(),
+            })
+            .collect::<Vec<_>>();
+        Rc::new(VecModel::from(names)).into()
+    });
+    let model = state.clone();
+    let cache = revisions.clone();
+    let reader = ui.as_weak();
+    ui.on_clear_list(move || {
+        model.borrow_mut().clear_recent_confirmed();
+        render(&reader.unwrap(), &model, &cache);
+    });
     let target = Rc::new(RefCell::new(None));
     let selected = target.clone();
     let weak = ui.as_weak();

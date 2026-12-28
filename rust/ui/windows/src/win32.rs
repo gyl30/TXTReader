@@ -96,6 +96,7 @@ fn file_dialog(hwnd: HWND) -> Option<PathBuf> {
     let mut picker = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
+        lpstrFilter: w!("文本文件 (*.txt)\0*.txt\0"),
         lpstrFile: PWSTR(path.as_mut_ptr()),
         nMaxFile: path.len() as u32,
         Flags: OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST,
@@ -301,13 +302,13 @@ struct Button {
 }
 
 impl Button {
-    fn hint(&self, hwnd: HWND, tips: HWND, scrolling: bool, first: bool) {
+    fn hint(&self, hwnd: HWND, tips: HWND, active: bool, first: bool) {
         let info = TTTOOLINFOW {
             cbSize: size_of::<TTTOOLINFOW>() as u32,
             uFlags: TTF_IDISHWND | TTF_SUBCLASS,
             hwnd,
             uId: self.handle.0 as usize,
-            lpszText: PWSTR(self.hints[usize::from(scrolling)].as_ptr().cast_mut()),
+            lpszText: PWSTR(self.hints[usize::from(active)].as_ptr().cast_mut()),
             ..Default::default()
         };
         unsafe {
@@ -341,6 +342,7 @@ struct Window {
     reader: Desktop,
     previous: Option<Screen>,
     editor: Option<Editor>,
+    splitter: Option<RECT>,
 }
 
 impl Window {
@@ -400,8 +402,8 @@ impl Window {
                     handle: child(hwnd, w!("BUTTON"), caption, id, BS_OWNERDRAW)?,
                     width,
                     id,
-                    hints: [false, true].map(|scrolling| {
-                        HSTRING::from(tool_for(id).map_or("", |tool| tool.hint(scrolling)))
+                    hints: [false, true].map(|active| {
+                        HSTRING::from(tool_for(id).map_or("", |tool| tool.hint(active, active)))
                     }),
                 });
                 Ok(())
@@ -480,6 +482,7 @@ impl Window {
                 reader: Desktop::new(),
                 previous: None,
                 editor: None,
+                splitter: None,
             })
         }
     }
@@ -536,6 +539,12 @@ impl Window {
         };
         let width = (rect.right - left - 26).min(s.width as i32 + 24).max(1);
         let height = (rect.bottom - bar * 2 - extra - 18).max(1);
+        self.splitter = sidebar.then_some(RECT {
+            left: left - 4,
+            right: left + 4,
+            top: bar + extra + 9,
+            bottom: bar + extra + 9 + height,
+        });
         let x = left + (rect.right - left - width) / 2;
         place(self.body, x, bar + extra + 9, width, height, s.loaded);
         let tabs = if s.loaded && s.show_tabs() { 34 } else { 0 };
@@ -573,14 +582,14 @@ impl Window {
         } else {
             toolbar::text_width(Tool::Previous) + toolbar::text_width(Tool::Next)
         };
-        let input_end = rect.right - 6 - if full || rule { 0 } else { navigation as i32 };
+        let input_end = rect.right - 6 - if rule { 0 } else { navigation as i32 };
         let mut top = 6;
         let mut tab = 6;
         for b in &self.buttons {
             let action = self.action(b.id);
             let (x, y, width, visible) = if let Some(tool) = tool_for(b.id) {
                 if tool == Tool::Previous {
-                    let x = if full || rule {
+                    let x = if rule {
                         6
                     } else {
                         top.max(input_end - toolbar::SEARCH_MAX as i32)
@@ -602,7 +611,7 @@ impl Window {
                 } + if tool.separator_before() { 8 } else { 0 };
                 let x = top;
                 top += width;
-                (x, 5, width, !full && !rule)
+                (x, 5, width, (!full || self.editor.is_some()) && !rule)
             } else {
                 match action {
                     Some(Action::Tab(Tab::Chapters | Tab::Marks | Tab::Matches)) => {
@@ -728,7 +737,9 @@ impl Window {
                         let _ = EnableWindow(b.handle, s.tool_enabled(tool));
                         let _ = InvalidateRect(Some(b.handle), None, false);
                     }
-                    if tool == Tool::Scroll {
+                    if tool == Tool::Dynamic {
+                        b.hint(self.hwnd, self.tips, s.dynamic, false);
+                    } else if tool == Tool::Scroll {
                         set_text(b.handle, tool.label(s.scrolling));
                         b.hint(self.hwnd, self.tips, s.scrolling, false);
                     }
@@ -870,6 +881,23 @@ impl Window {
         }
         let action = match tool {
             Tool::Open => file_dialog(self.hwnd).map(Open),
+            Tool::Recent => {
+                let Some(button) = self
+                    .buttons
+                    .iter()
+                    .find(|b| tool_for(b.id) == Some(Tool::Recent))
+                else {
+                    return;
+                };
+                match reading::recent(self.hwnd, button.handle, &screen) {
+                    Ok(Some(ClearRecent)) => {
+                        self.reader.clear_recent_confirmed();
+                        None
+                    }
+                    Ok(action) => action,
+                    Err(_) => None,
+                }
+            }
             Tool::Font => reading::choose_family(self.hwnd, &screen).map(FontFamily),
             _ => tool.action(),
         };
@@ -940,6 +968,10 @@ impl Window {
                 s.enabled(&DeleteMark) && s.selected == usize::try_from(index).ok()
             }) {
                 self.reader.dispatch(DeleteMark);
+            }
+        } else if focus == self.query && ctrl && vk == 0x41 {
+            unsafe {
+                SendMessageW(self.query, EM_SETSEL, None, Some(LPARAM(-1)));
             }
         } else if focus == self.query
             && (self.editor == Some(Editor::Rule)
@@ -1022,6 +1054,34 @@ impl Window {
                     return Ok(true);
                 }
                 self.reader.dispatch(Tick);
+            }
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP if msg.hwnd == self.hwnd => {
+                let point = POINT {
+                    x: msg.lParam.0 as i16 as i32,
+                    y: (msg.lParam.0 >> 16) as i16 as i32,
+                };
+                unsafe {
+                    let captured = GetCapture() == self.hwnd;
+                    if msg.message == WM_LBUTTONUP && captured {
+                        ReleaseCapture()?;
+                        return Ok(true);
+                    }
+                    if !captured && !self.splitter.is_some_and(|r| PtInRect(&r, point).as_bool()) {
+                        return Ok(false);
+                    }
+                    SetCursor(Some(LoadCursorW(None, IDC_SIZEWE)?));
+                    if msg.message == WM_LBUTTONDOWN {
+                        SetCapture(self.hwnd);
+                        return Ok(true);
+                    }
+                    if !captured {
+                        return Ok(true);
+                    }
+                    let mut client = RECT::default();
+                    GetClientRect(self.hwnd, &mut client)?;
+                    self.reader
+                        .dispatch(SidebarWidth(point.x.min(client.right / 2) as f32));
+                }
             }
             WM_RBUTTONUP if msg.hwnd == self.body => {
                 if let Some(s) = &self.previous

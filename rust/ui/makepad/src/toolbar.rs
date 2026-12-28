@@ -37,7 +37,7 @@ impl App {
             self.toolbar_width
         };
         let compact = width < toolbar::TEXT_WIDTH;
-        let search = if compact || s.fullscreen {
+        let search = if compact {
             toolbar::SEARCH_MAX
         } else {
             (toolbar::SEARCH_MIN + width - toolbar::TEXT_WIDTH).min(toolbar::SEARCH_MAX)
@@ -124,10 +124,12 @@ impl App {
             return;
         };
         let hovered = match event {
-            Event::MouseMove(e) if !s.fullscreen => cells().find_map(|(tool, id)| {
-                let rect = self.ui.view(id).area().rect(cx);
-                rect.contains(e.abs).then_some((tool, rect))
-            }),
+            Event::MouseMove(e) if !s.fullscreen || self.searching => {
+                cells().find_map(|(tool, id)| {
+                    let rect = self.ui.view(id).area().rect(cx);
+                    rect.contains(e.abs).then_some((tool, rect))
+                })
+            }
             Event::WindowGeomChange(_)
             | Event::MouseDown(_)
             | Event::KeyDown(_)
@@ -140,7 +142,9 @@ impl App {
         self.hovered = hovered.map(|(tool, _)| tool);
         let hint = self.ui.view(id!(toolbar_hint));
         if let Some((tool, rect)) = hovered {
-            self.ui.label(id!(tip)).set_text(cx, tool.hint(s.scrolling));
+            self.ui
+                .label(id!(tip))
+                .set_text(cx, tool.hint(s.scrolling, s.dynamic));
             if let Some(mut view) = hint.borrow_mut() {
                 let right = self.ui.view(id!(body)).area().rect(cx).size.x;
                 view.walk.abs_pos = Some(dvec2(

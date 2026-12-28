@@ -1,7 +1,13 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 #[cfg(target_os = "linux")]
+mod gtk_dialogs;
+#[cfg(target_os = "linux")]
 mod gtk_drop;
+#[cfg(target_os = "linux")]
+mod gtk_recent;
+#[cfg(target_os = "linux")]
+mod gtk_splitter;
 #[cfg(target_os = "linux")]
 mod gtk_style;
 mod navigation;
@@ -37,6 +43,12 @@ enum Message {
     SearchCleared,
     #[cfg(target_os = "linux")]
     ChooseFont,
+    #[cfg(target_os = "linux")]
+    ClearMenu,
+    #[cfg(target_os = "linux")]
+    DragSidebar(f32),
+    #[cfg(target_os = "linux")]
+    EndDrag,
     Resize,
     Context(Option<std::ops::Range<usize>>, u64),
     MarkLine,
@@ -99,6 +111,8 @@ struct Ui {
     #[cfg(target_os = "linux")]
     style: gtk_style::Style,
     navigation: VerticalBox,
+    #[cfg(target_os = "linux")]
+    splitter: Area,
     list: navigation::Navigation,
     empty_hint: Label,
     rule: Entry,
@@ -177,6 +191,12 @@ impl Ui {
         let clear = action(&mut actions, tx, "清空最近", Action::ClearRecent);
         navigation.append(actions, Compact);
         middle.append(navigation.clone(), Compact);
+        #[cfg(target_os = "linux")]
+        let splitter = {
+            let splitter = gtk_splitter::new(tx);
+            middle.append(splitter.clone(), Compact);
+            splitter
+        };
         let mut context = row();
         let line_mark = button(&mut context, "添加书签", tx, || Message::MarkLine);
         action(&mut context, tx, "书签列表", Action::Tab(Tab::Marks));
@@ -228,6 +248,8 @@ impl Ui {
             #[cfg(target_os = "linux")]
             style,
             navigation,
+            #[cfg(target_os = "linux")]
+            splitter,
             list,
             empty_hint,
             rule,
@@ -290,8 +312,12 @@ impl Ui {
         if old.is_none_or(|o| o.sidebar != s.sidebar || o.fullscreen != s.fullscreen) {
             if s.sidebar {
                 self.navigation.show();
+                #[cfg(target_os = "linux")]
+                self.splitter.show();
             } else {
                 self.navigation.hide();
+                #[cfg(target_os = "linux")]
+                self.splitter.hide();
             }
         }
         if old.is_none_or(|o| {
@@ -543,7 +569,11 @@ fn main() {
                     model.dispatch(action);
                 }
                 Message::Open => {
-                    if let Some(path) = view.window.open_file() {
+                    #[cfg(target_os = "linux")]
+                    let file = gtk_dialogs::open(&view.window);
+                    #[cfg(not(target_os = "linux"))]
+                    let file = view.window.open_file();
+                    if let Some(path) = file {
                         model.dispatch(Action::Open(path));
                     }
                 }
@@ -564,6 +594,22 @@ fn main() {
                 }
                 #[cfg(target_os = "linux")]
                 Message::ChooseFont => view.toolbar.choose_font(),
+                #[cfg(target_os = "linux")]
+                Message::ClearMenu => {
+                    if gtk_dialogs::confirm_clear(&view.window, screen.clear_count) {
+                        model.clear_recent_confirmed();
+                    }
+                    gtk_style::read_focus(&view.area);
+                }
+                #[cfg(target_os = "linux")]
+                Message::EndDrag => gtk_style::read_focus(&view.area),
+                #[cfg(target_os = "linux")]
+                Message::DragSidebar(delta) => {
+                    let limit = view.window.content_size().0 as f32 / 2.;
+                    model.dispatch(Action::SidebarWidth(
+                        (screen.sidebar_width + delta).min(limit),
+                    ));
+                }
                 Message::Resize => {}
                 Message::Key(key, false, _)
                     if key == "escape" && view.finding && !screen.clear_pending =>

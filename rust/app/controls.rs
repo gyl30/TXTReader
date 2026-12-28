@@ -19,7 +19,7 @@ impl App {
         } else {
             &self.history.default_rule
         };
-        self.rule_edit = Some(rule.clone());
+        self.rule_edit = Some(crate::book::editor_rule(rule).to_owned());
     }
 
     pub(super) fn search(&mut self) {
@@ -81,6 +81,10 @@ impl App {
     }
 
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
+        if egui::Popup::is_any_open(ctx) {
+            self.prefix = None;
+            return;
+        }
         let modal = self.confirm_clear || self.rule_edit.is_some();
         if modal || ctx.text_edit_focused() {
             self.prefix = None;
