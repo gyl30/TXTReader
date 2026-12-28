@@ -2,12 +2,11 @@
 //! thread apply the latest one alongside the other preference updates.
 use crate::history::Preferences;
 use mundy::{ColorScheme, Interest};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Default)]
 struct Pending {
     scheme: Mutex<Option<ColorScheme>>,
-    ready: Condvar,
     wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
@@ -22,19 +21,10 @@ impl SystemTheme {
         let state = pending.clone();
         let subscription = mundy::Preferences::subscribe(Interest::ColorScheme, move |prefs| {
             *state.scheme.lock().unwrap() = Some(prefs.color_scheme);
-            state.ready.notify_one();
             if let Some(wake) = state.wake.get() {
                 wake();
             }
         });
-        // Usually the first notification arrives before the window opens.
-        // A slow or unavailable desktop portal must not block startup.
-        #[cfg(not(target_os = "macos"))]
-        drop(pending.ready.wait_timeout_while(
-            pending.scheme.lock().unwrap(),
-            std::time::Duration::from_millis(60),
-            |s| s.is_none(),
-        ));
         Self {
             pending,
             _subscription: subscription,

@@ -66,6 +66,7 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &egui::Context, path: Option<PathBuf>) -> Self {
+        let monitor = txtreader_core::theme::SystemTheme::watch();
         let (mut history, store, notice) = match Store::load() {
             Ok((history, Some(store))) => (history, Some(store), None),
             Ok((history, None)) => (
@@ -79,11 +80,10 @@ impl App {
                 Some(format!("无法载入阅读记录，本次暂停保存。{err}")),
             ),
         };
-        let monitor = txtreader_core::theme::SystemTheme::watch();
+        appearance::install_fonts(ctx, &history.preferences.font_family);
         let changed = monitor.apply(&mut history.preferences);
         let repaint = ctx.clone();
         monitor.on_change(move || repaint.request_repaint());
-        appearance::install_fonts(ctx, &history.preferences.font_family);
         let icon = Some(appearance::theme(ctx, history.preferences.theme));
         let mut app = Self {
             #[cfg(all(feature = "tray", target_os = "linux"))]

@@ -275,12 +275,12 @@ pub struct Desktop {
 
 impl Default for Desktop {
     fn default() -> Self {
+        let monitor = crate::theme::SystemTheme::watch();
         let (history, store, notice) = match Store::load() {
             Ok((h, s)) => (h, s, String::new()),
             Err(e) => (History::default(), None, format!("无法载入记录：{e}")),
         };
         let mut desktop = Self::with_history(history, store, notice);
-        let monitor = crate::theme::SystemTheme::watch();
         desktop.dirty = monitor.apply(&mut desktop.history.preferences);
         desktop.system_theme = Some(monitor);
         desktop
