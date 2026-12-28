@@ -416,6 +416,34 @@ mod tests {
     }
 
     #[test]
+    fn chapter_comments_do_not_change_properties_or_group_options() {
+        let text = "卷一章\n卷A章\n卷a章\n卷#章";
+        for rule in [
+            r"(?x)^卷\p{Han}章$ # \p{IsHan}",
+            r"^卷(?#\u4E00)\p{Han}章$",
+            "(?x)^卷(?i: # ) \\x{g}\n一)章$",
+        ] {
+            assert_eq!(titles(text, rule), ["卷一章"], "{rule}");
+        }
+        for rule in [
+            r"(?x)^卷[#]章$",
+            r"(?x)^卷\#章$",
+            r"(?x)^卷(?-x:#)章$",
+            r"(?x)^卷\Q#\E章$",
+        ] {
+            assert_eq!(titles(text, rule), ["[前言]", "卷#章"], "{rule}");
+        }
+        assert_eq!(
+            titles(text, "(?i)^卷(?x:# (?-i)\na)章$"),
+            ["[前言]", "卷A章", "卷a章"]
+        );
+        assert!(matches!(
+            chapters(text, "卷(?#未结束"),
+            Err(BookError::Rule(_))
+        ));
+    }
+
+    #[test]
     fn chapter_rules_require_qt_property_names() {
         for rule in [
             r"\p{IsHan}",

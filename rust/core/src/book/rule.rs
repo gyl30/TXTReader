@@ -58,9 +58,15 @@ fn unicode_property(rule: Rule<'_>, name: &str) -> Result<Option<&'static str>, 
     })
 }
 
-fn case_option(rest: &str, fold: bool) -> (bool, bool) {
+#[derive(Clone, Copy, Default)]
+struct Options {
+    fold: bool,
+    extended: bool,
+}
+
+fn group_options(rest: &str, current: Options) -> (Options, bool) {
     let Some(flags) = rest.strip_prefix('?') else {
-        return (fold, false);
+        return (current, false);
     };
     let n = flags
         .bytes()
@@ -68,8 +74,12 @@ fn case_option(rest: &str, fold: bool) -> (bool, bool) {
         .count();
     let (flags, tail) = flags.split_at(n);
     let (on, off) = flags.split_once('-').unwrap_or((flags, ""));
-    let enabled = (fold || on.contains('i')) && !off.contains('i');
-    (enabled, tail.starts_with(')'))
+    let enabled = |flag: char, was| (was || on.contains(flag)) && !off.contains(flag);
+    let options = Options {
+        fold: enabled('i', current.fold),
+        extended: enabled('x', current.extended),
+    };
+    (options, tail.starts_with(')'))
 }
 
 fn is_character_code(escape: char, rest: &str) -> bool {
@@ -163,7 +173,7 @@ fn chapter_pattern(source: Rule<'_>, engine: Engine) -> Result<String, BookError
     let mut pattern = String::with_capacity(rule.len().min(PATTERN_LIMIT));
     let mut chars = rule.chars();
     let mut class: Option<Class> = None;
-    let mut fold = false;
+    let mut options = Options::default();
     let mut groups = Vec::new();
     while let Some(c) = chars.next() {
         let in_class = class.is_some();
@@ -182,14 +192,29 @@ fn chapter_pattern(source: Rule<'_>, engine: Engine) -> Result<String, BookError
                 continue;
             }
             match c {
-                '(' => {
-                    let (enabled, global) = case_option(chars.as_str(), fold);
-                    groups.push(if global { enabled } else { fold });
-                    fold = enabled;
+                '#' if options.extended => {
+                    chars = chars
+                        .as_str()
+                        .split_once('\n')
+                        .map_or("", |(_, tail)| tail)
+                        .chars();
+                    continue;
                 }
-                ')' => fold = groups.pop().unwrap_or_default(),
+                '(' => {
+                    if let Some(body) = chars.as_str().strip_prefix("?#") {
+                        let (_, tail) = body
+                            .split_once(')')
+                            .ok_or_else(|| BookError::Rule("注释缺少右括号".into()))?;
+                        chars = tail.chars();
+                        continue;
+                    }
+                    let (next, global) = group_options(chars.as_str(), options);
+                    groups.push(if global { next } else { options });
+                    options = next;
+                }
+                ')' => options = groups.pop().unwrap_or_default(),
                 '[' => {
-                    class = Some(Class::open(&mut pattern, &mut chars, unicode, fold));
+                    class = Some(Class::open(&mut pattern, &mut chars, unicode, options.fold));
                     continue;
                 }
                 '*' | '+' | '?' | '{' => {
@@ -255,7 +280,7 @@ fn chapter_pattern(source: Rule<'_>, engine: Engine) -> Result<String, BookError
                     Some(class) => class.property_output(&mut pattern),
                     None => &mut pattern,
                 };
-                if fold && !in_class {
+                if options.fold && !in_class {
                     out.push_str("(?-i:");
                 }
                 if let Some(body) = unicode_property(source, name)? {
@@ -265,7 +290,7 @@ fn chapter_pattern(source: Rule<'_>, engine: Engine) -> Result<String, BookError
                     let kind = if negative { 'P' } else { 'p' };
                     write!(out, r"\{kind}{{{name}}}").unwrap();
                 }
-                if fold && !in_class {
+                if options.fold && !in_class {
                     out.push(')');
                 }
                 continue;
