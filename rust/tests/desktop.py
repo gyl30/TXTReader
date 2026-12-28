@@ -1,6 +1,5 @@
 """Run reader regression tests on a private X11 desktop and session bus."""
 import argparse
-from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -26,7 +25,7 @@ def window():
         ["xdotool", "search", "--onlyvisible", "--name", "."],
         capture_output=True, text=True,
     )
-    # The private desktop also contains a small tray and a drag source.
+    # Ignore small helper windows such as the GTK drag source.
     server = display.Display()
     try:
         for wid in result.stdout.splitlines():
@@ -40,11 +39,7 @@ def window():
         server.close()
 
 
-def wait_for_title(wid, binary, expected):
-    # CXX-Qt appends its own suffix in the native window bridge.
-    if binary.name == "txtreader-cxx-qt":
-        expected += " · CXX-Qt"
-
+def wait_for_title(wid, expected):
     def matches():
         title = subprocess.check_output(["xdotool", "getwindowname", wid], text=True)
         return title.rstrip("\n") == expected
@@ -288,7 +283,7 @@ def fullscreen_search():
     close_window(wid)
 
 
-def drop_check(wid, root, history, binary):
+def drop_check(wid, root, history):
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
@@ -339,20 +334,20 @@ def drop_check(wid, root, history, binary):
     initial = root / "欢迎页.txt"
     drag(initial)
     wait_for(lambda: current() == str(initial), "欢迎页未打开拖入的书籍")
-    wait_for_title(wid, binary, initial.stem)
+    wait_for_title(wid, initial.stem)
     drag(root / "不支持.txt.md")
     assert current() == str(initial), "错误后缀覆盖了原书"
     book = root / "拖放 50% #新书.TXT"
     drag(book)
     wait_for(lambda: current() == str(book), "拖入本地 TXT 后未打开对应路径")
-    wait_for_title(wid, binary, book.stem)
+    wait_for_title(wid, book.stem)
     subprocess.run(["xdotool", "windowfocus", wid], check=True)
     send("ctrl+r", "ctrl+a", "1", "Return")
     wait_for(lambda: json.loads(history.read_text())["recent"][0]["rule"] == "1",
              "第二本书未保存新规则")
     drag(initial)
     wait_for(lambda: current() == str(initial), "再次拖入原书时未打开")
-    wait_for_title(wid, binary, initial.stem)
+    wait_for_title(wid, initial.stem)
     assert json.loads(history.read_text())["recent"][0]["rule"] == "1", "拖放错误恢复了旧规则"
     source.destroy()
     close_window(wid)
@@ -441,27 +436,19 @@ def run_reader(binary, root, check_tray, scenario):
         subprocess.run(["xdotool", "windowfocus", wid], check=True)
         time.sleep(1.2)
         if scenario == "night":
-            def change(value):
-                portal.change(value)
-                if binary.name == "txtreader-cxx-qt":
-                    # The native Qt bridge has no idle wake-up entry point.
-                    time.sleep(0.25)
-                    subprocess.run(["xdotool", "windowfocus", wid], check=True)
-                    send("Home")
-
             xp, dark, mac = (250, 248, 239), (30, 30, 30), (248, 249, 251)
             check_paper(dark)
-            change(2)
+            portal.change(2)
             check_paper(xp)
             # Wait for transient notices and animation timers to stop.
             time.sleep(2)
-            change(1)
+            portal.change(1)
             check_paper(dark)
-            change(0)
+            portal.change(0)
             check_paper(xp)
             send("ctrl+t")
             check_paper(mac)
-            change(1)
+            portal.change(1)
             check_paper(dark)
             close_window(wid)
             assert proc.wait(timeout=6) == 0
@@ -470,15 +457,15 @@ def run_reader(binary, root, check_tray, scenario):
             proc = subprocess.Popen([binary, sample])
             wid = wait_for(window, "夜间重开失败")
             check_paper(dark)
-            wait_for_title(wid, binary, sample.stem)
-            change(2)
+            wait_for_title(wid, sample.stem)
+            portal.change(2)
             check_paper(mac)
             close_window(wid)
         elif scenario == "title":
-            wait_for_title(wid, binary, "三体.第一部.txt")
+            wait_for_title(wid, "三体.第一部.txt")
             close_window(wid)
         elif scenario == "welcome":
-            wait_for_title(wid, binary, "TXT 小说阅读器")
+            wait_for_title(wid, "TXT 小说阅读器")
             send("ctrl+r", "ctrl+a")
             subprocess.run(["xdotool", "type", "--delay", "75", "abc"], check=True)
             send("Return")
@@ -498,7 +485,7 @@ def run_reader(binary, root, check_tray, scenario):
                 entry = json.loads(path.read_text())["recent"][0]
                 return entry if entry["digest"] != original["digest"] else None
             saved = wait_for(reopened, "未载入修订后的文件")
-            wait_for_title(wid, binary, sample.stem)
+            wait_for_title(wid, sample.stem)
             assert saved["position"] == expected and saved["bookmarks"] == [expected], saved
             if binary.name in ("txtreader-winit", "txtreader-xilem"):
                 focus_with_held_key(wid)
@@ -530,7 +517,7 @@ def run_reader(binary, root, check_tray, scenario):
         elif scenario == "fullscreen":
             fullscreen_search()
         elif scenario == "drop":
-            drop_check(wid, root, path, binary)
+            drop_check(wid, root, path)
         elif scenario == "visual":
             visual_check(wid, binary)
         elif check_tray:
@@ -620,43 +607,6 @@ def exercise_tray(proc, wid, bookmarks, activate, release_host, quit_reader):
         quit_reader()
 
 
-def xembed_check(stack, root, host_loss):
-    # Qt's xcb plugin needs a window manager to map a withdrawn window again.
-    config = root / "twmrc"
-    config.write_text("RandomPlacement\nNoTitle\nNoGrabServer\nUsePPosition \"on\"\n" + "".join(
-        f'{name}Font "fixed"\n' for name in ("Title", "Resize", "Menu", "Icon", "IconManager")
-    ))
-    wm = stack.enter_context(subprocess.Popen(
-        ["twm", "-f", config], env=dict(os.environ, LC_ALL="C"),
-    ))
-    stack.callback(wm.terminate)
-    time.sleep(0.4)
-    assert wm.poll() is None, "窗口管理器未启动"
-    tray = stack.enter_context(subprocess.Popen([
-        "stalonetray", "--config", "/dev/null", "--geometry", "1x1-0+0",
-        "--icon-size", "32", "--slot-size", "32", "--window-type", "dock",
-    ]))
-    stack.callback(tray.terminate)
-    wait_for(lambda: subprocess.run(
-        ["xdotool", "search", "--onlyvisible", "--name", "stalonetray"],
-        capture_output=True,
-    ).returncode == 0, "X11 托盘没有启动")
-
-    def click(button):
-        subprocess.run(["xdotool", "mousemove", "1264", "16", "click", button], check=True)
-        time.sleep(0.5)
-
-    def quit_reader():
-        click("3")
-        subprocess.run(["xdotool", "mousemove", "1220", "57", "click", "1"], check=True)
-
-    def check(proc, wid, bookmarks):
-        exercise_tray(proc, wid, bookmarks, lambda: click("1"),
-                      tray.terminate if host_loss else None, quit_reader)
-
-    return check
-
-
 def tray_check(host_loss):
     # The mock host runs on the private bus. Never register on the user's desktop.
     import dbus
@@ -722,17 +672,12 @@ if __name__ == "__main__":
             "--config-file=" + str(Path(__file__).with_name("session.conf").resolve()),
             "--", sys.executable, *sys.argv,
         ], env=env))
-    with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+    with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         os.environ.update(
             XDG_CONFIG_HOME=temp, XDG_CACHE_HOME=temp + "/cache", XDG_DATA_HOME=temp + "/data",
-            NO_AT_BRIDGE="1", WEBKIT_DISABLE_DMABUF_RENDERER="1", GTK_A11Y="none", GDK_BACKEND="x11", QT_QPA_PLATFORM="xcb", WINIT_UNIX_BACKEND="x11",
+            NO_AT_BRIDGE="1", WEBKIT_DISABLE_DMABUF_RENDERER="1", GTK_A11Y="none", GDK_BACKEND="x11", WINIT_UNIX_BACKEND="x11",
             GTK_IM_MODULE="gtk-im-context-simple", XMODIFIERS="@im=none",
         )
-        check_tray = None
-        if args.tray or args.tray_loss:
-            if args.binary.name == "txtreader-cxx-qt":
-                check_tray = xembed_check(stack, root, args.tray_loss)
-            else:
-                check_tray = tray_check(args.tray_loss)
+        check_tray = tray_check(args.tray_loss) if args.tray or args.tray_loss else None
         run_reader(args.binary.resolve(), root, check_tray, args.scenario)
