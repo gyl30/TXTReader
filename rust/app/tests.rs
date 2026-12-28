@@ -616,6 +616,7 @@ fn busy_messages_keep_the_reading_area_and_keyboard_focus() {
     let mut app = reading("夜航\n".repeat(50_000));
     for fullscreen in [false, true] {
         app.fullscreen = fullscreen;
+        app.focus_search = true;
         let draw = |app: &mut App| {
             let mut area = Rect::NOTHING;
             let output = ctx.run_ui(
@@ -624,6 +625,7 @@ fn busy_messages_keep_the_reading_area_and_keyboard_focus() {
                     ..Default::default()
                 },
                 |ui| {
+                    app.toolbar(ui);
                     app.notifications(ui);
                     if !app.fullscreen {
                         app.status(ui);
@@ -641,6 +643,7 @@ fn busy_messages_keep_the_reading_area_and_keyboard_focus() {
         let _ = draw(&mut app);
         let (before, _) = draw(&mut app);
         let focus = ctx.memory(|m| m.focused());
+        assert!(focus.is_some() && ctx.text_edit_focused());
         app.input = "夜".into();
         app.search();
         assert!(app.searches.busy());
@@ -651,4 +654,34 @@ fn busy_messages_keep_the_reading_area_and_keyboard_focus() {
         app.search();
         assert_eq!(draw(&mut app), (before, false));
     }
+}
+
+#[test]
+fn font_popup_filters_without_triggering_reading_shortcuts() {
+    let ctx = egui::Context::default();
+    let mut app = reading("夜航".into());
+    let frame = reader_frame(&ctx);
+    let _ = frame(&mut app, vec![]);
+    click_button(&mut app, &frame, "设置字体");
+    let _ = frame(&mut app, vec![]);
+    press(&mut app, &ctx, Key::M, "m");
+    let _ = frame(&mut app, vec![Event::Text("issing-font-999999".into())]);
+    let filtered = frame(&mut app, vec![]);
+    assert!(filtered.shapes.iter().any(|s| matches!(
+        &s.shape, egui::Shape::Text(t) if t.galley.text() == "未找到字体"
+    )));
+    press(&mut app, &ctx, Key::Escape, "");
+    assert!(!egui::Popup::is_any_open(&ctx));
+    assert!(app.history.preferences.font_family.is_empty());
+    let Some(name) = crate::appearance::font_names().first() else {
+        return;
+    };
+    click_button(&mut app, &frame, "设置字体");
+    let _ = frame(&mut app, vec![]);
+    let _ = frame(&mut app, vec![Event::Text(name.to_lowercase())]);
+    press(&mut app, &ctx, Key::Enter, "");
+    assert_eq!(&app.history.preferences.font_family, name);
+    assert!(!egui::Popup::is_any_open(&ctx));
+    assert!(app.history.current().bookmarks.is_empty());
+    assert!(app.input.is_empty());
 }

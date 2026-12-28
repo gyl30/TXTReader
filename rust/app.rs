@@ -50,6 +50,7 @@ pub struct App {
     reveal: bool,
     reveal_after_layout: bool,
     input: String,
+    font_picker: toolbar::FontPicker,
     focus_search: bool,
     search_open: bool,
     search_group: usize,

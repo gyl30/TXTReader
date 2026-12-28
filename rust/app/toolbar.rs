@@ -105,10 +105,16 @@ impl App {
                                 });
                             }
                             Tool::Font => {
-                                egui::Popup::menu(&response).show(|ui| {
-                                    ui.set_width(250.);
-                                    self.font_picker(ui);
-                                });
+                                egui::Popup::menu(&response)
+                                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                    .show(|ui| {
+                                        ui.set_width(250.);
+                                        self.font_picker.show(
+                                            ui,
+                                            &mut self.history.preferences,
+                                            response.clicked(),
+                                        );
+                                    });
                             }
                             Tool::Open if response.clicked() => self.choose(ui.ctx()),
                             _ if response.clicked() => self.activate(tool.action().unwrap()),
@@ -117,30 +123,6 @@ impl App {
                     }
                 });
             });
-    }
-
-    fn font_picker(&mut self, ui: &mut Ui) {
-        use history::{FONT_SIZE, PX_PER_POINT};
-        let prefs = &mut self.history.preferences;
-        ui.horizontal(|ui| {
-            let label = ui.label("字号");
-            let mut points = prefs.font_size / PX_PER_POINT;
-            let size = egui::DragValue::new(&mut points)
-                .range(FONT_SIZE.min / PX_PER_POINT..=FONT_SIZE.max / PX_PER_POINT)
-                .speed(0.25)
-                .suffix(" 磅");
-            if ui.add(size).labelled_by(label.id).changed() {
-                prefs.font_size = points * PX_PER_POINT;
-            }
-        });
-        ui.separator();
-        let family = &mut prefs.font_family;
-        ScrollArea::vertical().max_height(250.).show(ui, |ui| {
-            ui.selectable_value(family, String::new(), "自动选择");
-            for name in crate::appearance::font_names() {
-                ui.selectable_value(family, name.clone(), name);
-            }
-        });
     }
 
     pub(super) fn activate(&mut self, action: Action) {
@@ -214,5 +196,85 @@ impl App {
         if submitted || (response.changed() && self.input.is_empty()) {
             self.search();
         }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct FontPicker {
+    query: String,
+    rows: Vec<&'static str>,
+}
+
+impl FontPicker {
+    fn show(&mut self, ui: &mut Ui, prefs: &mut history::Preferences, opened: bool) {
+        use history::{FONT_SIZE, PX_PER_POINT};
+        ui.horizontal(|ui| {
+            let label = ui.label("字号");
+            let mut points = prefs.font_size / PX_PER_POINT;
+            let size = egui::DragValue::new(&mut points)
+                .range(FONT_SIZE.min / PX_PER_POINT..=FONT_SIZE.max / PX_PER_POINT)
+                .speed(0.25)
+                .suffix(" 磅");
+            if ui.add(size).labelled_by(label.id).changed() {
+                prefs.font_size = points * PX_PER_POINT;
+            }
+        });
+        ui.separator();
+        if opened {
+            self.query.clear();
+        }
+        let input = ui.add(TextEdit::singleline(&mut self.query).hint_text("查找字体…"));
+        if opened {
+            input.request_focus();
+        }
+
+        let height = 24.;
+        let mut list = ScrollArea::vertical().max_height(250.);
+        if opened || input.changed() {
+            let query = self.query.trim().to_lowercase();
+            self.rows.clear();
+            if query.is_empty() {
+                self.rows.push("");
+            }
+            self.rows.extend(
+                crate::appearance::font_names()
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|name| query.is_empty() || name.to_lowercase().contains(&query)),
+            );
+            let row = self
+                .rows
+                .iter()
+                .position(|&name| query.is_empty() && name == prefs.font_family)
+                .unwrap_or(0);
+            let offset = row as f32 * (height + ui.spacing().item_spacing.y);
+            list = list.vertical_scroll_offset((offset - 100.).max(0.));
+        }
+        let Some(&first) = self.rows.first() else {
+            ui.weak("未找到字体");
+            return;
+        };
+        if input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !first.is_empty() {
+            first.clone_into(&mut prefs.font_family);
+            ui.close();
+        }
+        list.show_rows(ui, height, self.rows.len(), |ui, visible| {
+            for &name in &self.rows[visible] {
+                let label = if name.is_empty() {
+                    "自动选择"
+                } else {
+                    name
+                };
+                let button = Button::selectable(name == prefs.font_family, label).truncate();
+                if ui
+                    .add_sized([ui.available_width(), height], button)
+                    .on_hover_text(label)
+                    .clicked()
+                {
+                    name.clone_into(&mut prefs.font_family);
+                    ui.close();
+                }
+            }
+        });
     }
 }
