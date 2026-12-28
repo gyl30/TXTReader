@@ -771,6 +771,26 @@ mod tests {
     }
 
     #[test]
+    fn automatic_headings_keep_special_titles_and_numbered_prefixes() {
+        for title in [
+            "序章",
+            "楔子",
+            "引子",
+            "尾声",
+            "终章",
+            "后记",
+            "番外篇２：重逢",
+            "第十二回 归来",
+            "卷一·第２章 夜航",
+            "序章 第一次相见",
+        ] {
+            let text = format!("　{title}\n第一句话说完，又回过头来。");
+            assert_eq!(titles(&text, ""), [title]);
+        }
+        assert_eq!(titles("第一次回家\n章回小说\n去看看序章", ""), ["[全文]"]);
+    }
+
+    #[test]
     fn large_chapter_numbers_keep_their_place_in_the_sequence() {
         assert_eq!(
             titles("第1章 甲\n正文第50章 乙\n第999999999章 丙", ""),

@@ -5,11 +5,15 @@ use std::sync::LazyLock;
 const NUMBER: &str = "[0-9０-９零〇一二两三四五六七八九十百千万]+";
 static HEADING: LazyLock<Regex> = LazyLock::new(|| {
     let prefix = r"(?:.{0,30}?[ \t　卷部集篇】》\])）:：·.、])?";
-    let special = r"(?:序章|楔子|引子|尾声|终章|后记|番外篇?[0-9０-９一二三四五六七八九十]{0,3})(?:[ \t　:：].{0,30})?$";
     Regex::new(&format!(
-        r"^(?:{prefix}第({NUMBER})章|[ \t　]*(?:第{NUMBER}回(?:[ \t　:：]|$)|{special}))"
+        r"^(?:{prefix}第({NUMBER})章|[ \t　]*第{NUMBER}回(?:[ \t　:：]|$))"
     ))
     .expect("内置章节规则有效")
+});
+
+static SPECIAL: LazyLock<Regex> = LazyLock::new(|| {
+    let special = r"(?:序章|楔子|引子|尾声|终章|后记|番外篇?[0-9０-９一二三四五六七八九十]{0,3})(?:[ \t　:：].{0,30})?$";
+    Regex::new(&format!(r"^[ \t　]*{special}")).expect("内置特殊标题规则有效")
 });
 
 static CHAPTER_NO: LazyLock<Regex> =
@@ -124,7 +128,8 @@ fn automatic_headings(text: &str) -> Result<Vec<Heading<'_>>, BookError> {
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         let body = line.trim_end_matches('\n');
-        if HEADING.is_match(body) {
+        let numbered = body.contains('第') && (body.contains('章') || body.contains('回'));
+        if (numbered && HEADING.is_match(body)) || SPECIAL.is_match(body) {
             let title = body.trim();
             if !repeats_previous(text, headings.last(), offset, title) {
                 let number = CHAPTER_NO.captures(title).and_then(|c| parse_number(&c[1]));
@@ -134,7 +139,8 @@ fn automatic_headings(text: &str) -> Result<Vec<Heading<'_>>, BookError> {
                     number,
                 });
             }
-        } else if let Some(caps) = GLUED.captures(body)
+        } else if numbered
+            && let Some(caps) = GLUED.captures(body)
             && let Some(number) = parse_number(&caps[1])
         {
             let m = caps.get(0).expect("已匹配连写标题");
