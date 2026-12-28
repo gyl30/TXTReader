@@ -36,22 +36,43 @@ pub struct Hits {
 }
 
 impl Hits {
-    pub(super) fn find(text: &str, query: &str) -> Self {
+    pub(super) fn find(
+        text: &str,
+        query: &str,
+        mut keep_searching: impl FnMut() -> bool,
+    ) -> Option<Self> {
+        const CHUNK: usize = 64 * 1024;
         let mut hits = Self::default();
-        for (offset, _) in text.match_indices(query) {
-            if hits.blocks.last().is_none_or(|b| offset - b.start >= SPAN) {
-                hits.blocks.push(Block {
-                    start: offset,
-                    first: hits.len,
-                    words: [0; WORDS],
-                });
+        let mut start = 0;
+        while keep_searching() {
+            if query.is_empty() || start + query.len() > text.len() {
+                return Some(hits);
             }
-            let block = hits.blocks.last_mut().unwrap();
-            let local = offset - block.start;
-            block.words[local / BITS] |= 1 << (local % BITS);
-            hits.len += 1;
+            let end = text.ceil_char_boundary(start + query.len() + CHUNK.max(query.len()));
+            let mut last_end = start;
+            for (offset, _) in text[start..end].match_indices(query) {
+                let offset = start + offset;
+                hits.push(offset);
+                last_end = offset + query.len();
+            }
+            let first_unchecked = text.ceil_char_boundary(end - query.len() + 1);
+            start = last_end.max(first_unchecked);
         }
-        hits
+        None
+    }
+
+    fn push(&mut self, offset: usize) {
+        if self.blocks.last().is_none_or(|b| offset - b.start >= SPAN) {
+            self.blocks.push(Block {
+                start: offset,
+                first: self.len,
+                words: [0; WORDS],
+            });
+        }
+        let block = self.blocks.last_mut().unwrap();
+        let local = offset - block.start;
+        block.words[local / BITS] |= 1 << (local % BITS);
+        self.len += 1;
     }
 
     pub fn len(&self) -> usize {

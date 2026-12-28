@@ -4,7 +4,11 @@ use crate::{
     search::Search,
 };
 use encoding_rs::Encoding;
-use std::{path::PathBuf, sync::Arc, thread::JoinHandle};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    thread::JoinHandle,
+};
 
 type Task<T> = Box<dyn FnOnce() -> T + Send + Sync>;
 
@@ -278,10 +282,16 @@ impl OpenResult {
     }
 }
 
+struct PendingSearch {
+    book: Arc<String>,
+    query: Arc<str>,
+    result: OnceLock<Search>,
+}
+
 #[derive(Default)]
 pub struct Searches {
-    jobs: Latest<(Arc<String>, Search)>,
-    pending: Option<Arc<str>>,
+    jobs: Latest<()>,
+    pending: Option<Arc<PendingSearch>>,
 }
 
 impl Searches {
@@ -291,33 +301,110 @@ impl Searches {
 
     #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
     pub(crate) fn pending_query(&self) -> Option<&str> {
-        self.pending.as_deref()
+        self.pending.as_ref().map(|pending| pending.query.as_ref())
+    }
+
+    fn cancel(&mut self) {
+        self.pending = None;
+        self.jobs.next = None;
     }
 
     pub fn find(&mut self, book: &Document, query: &str) -> Option<Search> {
         if query.is_empty() || book.text.len() < 256 * 1024 {
-            self.pending = None;
-            self.jobs.next = None;
+            self.cancel();
             return Some(Search::find(&book.text, query));
         }
-        let text = book.text.clone();
-        let query = Arc::<str>::from(query);
-        self.pending = Some(query.clone());
+        let pending = Arc::new(PendingSearch {
+            book: book.text.clone(),
+            query: query.into(),
+            result: OnceLock::new(),
+        });
+        let text = pending.book.clone();
+        let query = pending.query.clone();
+        let request = Arc::downgrade(&pending);
+        self.pending = Some(pending);
         self.jobs.submit(move || {
-            let search = Search::find(&text, &query);
-            (text, search)
+            if let Some(search) = Search::find_while(&text, &query, || request.strong_count() > 0)
+                && let Some(pending) = request.upgrade()
+            {
+                let _ = pending.result.set(search);
+            }
         });
         None
     }
 
     pub fn poll(&mut self, book: &Document) -> Option<Result<Search, &'static str>> {
-        self.pending.as_ref()?;
-        let result = self.jobs.poll()?;
-        self.pending = None;
-        match result {
-            Ok((text, search)) if Arc::ptr_eq(&text, &book.text) => Some(Ok(search)),
-            Ok(_) => None,
-            Err(error) => Some(Err(error)),
+        if !Arc::ptr_eq(&self.pending.as_ref()?.book, &book.text) {
+            self.cancel();
+            return None;
         }
+        let result = self.jobs.poll()?;
+        let pending = self.pending.take()?;
+        if let Err(error) = result {
+            return Some(Err(error));
+        }
+        Arc::into_inner(pending)?.result.into_inner().map(Ok)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn document(text: String) -> Document {
+        Document::from(Book {
+            text,
+            chapters: Vec::new(),
+            encoding: "UTF-8",
+        })
+    }
+
+    #[test]
+    fn clearing_search_releases_the_book_without_polling() {
+        let book = document("月亮".repeat(100_000));
+        let text = Arc::downgrade(&book.text);
+        let mut searches = Searches::default();
+        assert!(searches.find(&book, "月").is_none());
+        assert!(searches.find(&book, "亮").is_none());
+        assert!(searches.find(&book, "").unwrap().hits.is_empty());
+        assert!(!searches.busy());
+        drop(book);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while text.strong_count() > 0 {
+            assert!(
+                Instant::now() < deadline,
+                "cleared search kept the book alive"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn search_only_returns_the_latest_query_for_the_current_book() {
+        let old = document("日".repeat(300_000));
+        let book = document("月".repeat(100_000) + "月亮");
+        let mut searches = Searches::default();
+        assert!(searches.find(&old, "日").is_none());
+        assert!(searches.poll(&book).is_none());
+        assert!(!searches.busy());
+
+        for query in ["月", "无", "月亮"] {
+            assert!(searches.find(&book, query).is_none());
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let search = loop {
+            if let Some(result) = searches.poll(&book) {
+                break result.unwrap();
+            }
+            assert!(Instant::now() < deadline, "latest search did not finish");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(search.query, "月亮");
+        assert_eq!(search.hits.len(), 1);
+        assert_eq!(search.active(), Some(300_000));
+        assert!(!searches.busy());
+        assert!(searches.poll(&book).is_none());
     }
 }

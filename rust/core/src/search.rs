@@ -12,14 +12,20 @@ pub struct Search {
 
 impl Search {
     pub fn find(text: &str, query: &str) -> Self {
-        if query.is_empty() {
-            return Self::default();
-        }
-        Self {
+        Self::find_while(text, query, || true).unwrap()
+    }
+
+    pub(crate) fn find_while(
+        text: &str,
+        query: &str,
+        keep_searching: impl FnMut() -> bool,
+    ) -> Option<Self> {
+        let hits = Hits::find(text, query, keep_searching)?;
+        Some(Self {
             query: query.into(),
-            hits: Hits::find(text, query),
+            hits,
             selected: 0,
-        }
+        })
     }
 
     /// Return the visible part of each indexed hit in absolute UTF-8 byte offsets.
@@ -210,5 +216,39 @@ mod tests {
         assert_eq!(search.visible(0..6).collect::<Vec<_>>(), [(0..6, false)]);
         assert_eq!(search.visible(3..3).count(), 0);
         assert_eq!(search.visible(12..15).count(), 0);
+    }
+
+    #[test]
+    fn cancelled_search_discards_dense_and_empty_partial_results() {
+        let text = "月".repeat(100_000);
+        assert!(Search::find_while("短文", &text, || false).is_none());
+        for query in ["月", "无"] {
+            let mut active = true;
+            let search = Search::find_while(&text, query, || std::mem::take(&mut active));
+            assert!(search.is_none());
+        }
+    }
+
+    #[test]
+    fn large_search_preserves_non_overlapping_utf8_matches() {
+        let text = "月".repeat(21_847) + "🌊沿岸" + &"月".repeat(100_001) + "🌙月亮";
+        for query in [
+            "🌊沿岸",
+            "月月",
+            "月月月",
+            "月🌙",
+            "🌙月亮",
+            &"月".repeat(32_769),
+            &"月".repeat(200_000),
+        ] {
+            let search = Search::find(&text, query);
+            let expected = text.match_indices(query).map(|(i, _)| i);
+            assert!(
+                search
+                    .visible(0..text.len())
+                    .map(|(range, _)| range.start)
+                    .eq(expected)
+            );
+        }
     }
 }
