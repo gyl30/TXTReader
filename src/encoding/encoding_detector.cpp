@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <type_traits>
+#include <utility>
 
 #include <QStringDecoder>
 #include <uchardet/uchardet.h>
@@ -19,19 +20,18 @@ namespace encoding
 {
 
 static const char* const kDefaultEncoding = "UTF-8";
-static constexpr qsizetype kSampleSize = 1024 * 1024;
 
-static std::string encoding_from_bom(const QByteArray& data)
+static std::string encoding_from_bom(QByteArrayView data)
 {
     if (data.startsWith("\xEF\xBB\xBF"))
     {
         return "UTF-8";
     }
-    if (data.startsWith(QByteArray("\xFF\xFE\x00\x00", 4)))
+    if (data.startsWith(QByteArrayView("\xFF\xFE\x00\x00", 4)))
     {
         return "UTF-32LE";
     }
-    if (data.startsWith(QByteArray("\x00\x00\xFE\xFF", 4)))
+    if (data.startsWith(QByteArrayView("\x00\x00\xFE\xFF", 4)))
     {
         return "UTF-32BE";
     }
@@ -97,20 +97,27 @@ QString decode_valid_utf8(QByteArrayView data, QString decoded)
     return decoded;
 }
 
-// “一”等汉字也会在另一侧带零，因此不能要求所有零字节都在同一侧。
-static std::string detect_utf16(const QByteArray& data)
+// 下标 0 表示低字节在前，1 表示高字节在前。
+struct utf16_features
 {
-    if (data.size() % 2 != 0)
-    {
-        return {};
-    }
-    const qsizetype pairs = std::min<qsizetype>(4096, data.size() / 2);
+    qsizetype pairs = 0;
     qsizetype count[2] = {};
     qsizetype han[2] = {};
     bool space[2] = {};
-    for (qsizetype i = 0; i < pairs; ++i)
+};
+
+// “一”等汉字也会在另一侧带零，因此不能要求所有零字节都在同一侧。不可能是 UTF-16 时各项为零。
+static utf16_features collect_utf16_features(QByteArrayView head, qsizetype size)
+{
+    if (size % 2 != 0)
     {
-        const char* pair = data.constData() + 2 * i;
+        return {};
+    }
+    utf16_features features;
+    features.pairs = std::min(kDetectionHeadSize, head.size()) / 2;
+    for (qsizetype i = 0; i < features.pairs; ++i)
+    {
+        const char* pair = head.data() + 2 * i;
         if (!pair[0] && !pair[1])
         {
             return {};
@@ -121,29 +128,48 @@ static std::string detect_utf16(const QByteArray& data)
             const auto high = static_cast<unsigned char>(pair[1 - side]);
             if (high >= 0x4E && high <= 0x9F)
             {
-                ++han[side];
+                ++features.han[side];
             }
             const bool whitespace = ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t' || ch == '\f';
             if (!pair[1 - side] && (whitespace || (ch >= ' ' && ch <= '~')))
             {
-                ++count[side];
-                space[side] |= whitespace;
+                ++features.count[side];
+                features.space[side] |= whitespace;
             }
         }
     }
+    return features;
+}
+
+static const char* utf16_name(int side) { return side == 0 ? "UTF-16LE" : "UTF-16BE"; }
+
+std::string detect_unicode(QByteArrayView head, qsizetype size)
+{
+    if (auto bom_encoding = encoding_from_bom(head); !bom_encoding.empty())
+    {
+        return bom_encoding;
+    }
+    const auto features = collect_utf16_features(head, size);
+    const auto& count = features.count;
     for (int side = 0; side < 2; ++side)
     {
-        if (count[side] >= 2 && count[side] >= 2 * count[1 - side] && (space[side] || count[side] == pairs))
+        if (count[side] >= 2 && count[side] >= 2 * count[1 - side] && (features.space[side] || count[side] == features.pairs))
         {
-            return side == 0 ? "UTF-16LE" : "UTF-16BE";
+            return utf16_name(side);
         }
     }
-    // 短中文标题可能只有一个空格或换行，弱特征不能覆盖原本有效的 UTF-8。
+    return {};
+}
+
+// 短中文标题可能只有一个空格或换行。
+std::string detect_weak_utf16(QByteArrayView head, qsizetype size)
+{
+    const auto features = collect_utf16_features(head, size);
     for (int side = 0; side < 2; ++side)
     {
-        if (space[side] && !space[1 - side] && han[side] >= 2 && decode_valid_utf8(data).isNull())
+        if (features.space[side] && !features.space[1 - side] && features.han[side] >= 2)
         {
-            return side == 0 ? "UTF-16LE" : "UTF-16BE";
+            return utf16_name(side);
         }
     }
     return {};
@@ -209,9 +235,9 @@ static std::string detect_with_uchardet(const char* data, qsizetype size)
     return uchardet_get_charset(detector.get());
 }
 
-static std::string detect_legacy_encoding(const char* sample, qsizetype sample_size)
+std::string detect_legacy_encoding(QByteArrayView sample)
 {
-    const std::string encoding = detect_with_uchardet(sample, sample_size);
+    const std::string encoding = detect_with_uchardet(sample.data(), sample.size());
     if (encoding == "BIG5")
     {
         return "Big5";
@@ -220,7 +246,7 @@ static std::string detect_legacy_encoding(const char* sample, qsizetype sample_s
     {
         return encoding;
     }
-    if (const auto chinese = detect_short_chinese(sample, sample_size); !chinese.empty())
+    if (const auto chinese = detect_short_chinese(sample.data(), sample.size()); !chinese.empty())
     {
         return chinese;
     }
@@ -233,14 +259,9 @@ static std::string detect_legacy_encoding(const char* sample, qsizetype sample_s
 
 DetectedEncoding detect_encoding(const QByteArray& data)
 {
-    const std::string bom_encoding = encoding_from_bom(data);
-    if (!bom_encoding.empty())
+    if (auto unicode = detect_unicode(data, data.size()); !unicode.empty())
     {
-        return {bom_encoding, {}};
-    }
-    if (const auto utf16 = detect_utf16(data); !utf16.empty())
-    {
-        return {utf16, {}};
+        return {std::move(unicode), {}};
     }
 
     // 文件开头可能是很长的英文或分隔线，从第一个非 ASCII 字节开始取样才有判断依据。
@@ -248,15 +269,19 @@ DetectedEncoding detect_encoding(const QByteArray& data)
     const bool ascii_only = first_non_ascii == data.end();
     if (!ascii_only)
     {
-        if (const auto text = decode_valid_utf8(data); !text.isNull())
+        if (auto text = decode_valid_utf8(data); !text.isNull())
         {
-            return {kDefaultEncoding, text};
+            return {kDefaultEncoding, std::move(text)};
+        }
+        if (auto utf16 = detect_weak_utf16(data, data.size()); !utf16.empty())
+        {
+            return {std::move(utf16), {}};
         }
     }
 
     const qsizetype sample_start = ascii_only ? 0 : std::distance(data.begin(), first_non_ascii);
-    const qsizetype sample_size = std::min(kSampleSize, data.size() - sample_start);
-    return {detect_legacy_encoding(data.constData() + sample_start, sample_size), {}};
+    const qsizetype sample_size = std::min(kDetectionSampleSize, data.size() - sample_start);
+    return {detect_legacy_encoding(QByteArrayView(data).sliced(sample_start, sample_size)), {}};
 }
 
 }    // namespace encoding

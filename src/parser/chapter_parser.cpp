@@ -40,17 +40,17 @@ static QString chapter_heading_pattern()
 // 上一版的默认规则，配置文件里可能还存着它。
 static QString previous_default_chapter_regex() { return "^" + chapter_heading_pattern(); }
 
-static QString default_rule(const QString& heading)
+// "第几回"和"番外"等要独占一行或后接分隔符，正文里也有"第一回合""番外的故事"这样的句子。
+static QString special_heading_pattern()
 {
-    // "第几回"和"番外"等要独占一行或后接分隔符，正文里也有"第一回合""番外的故事"这样的句子。
-    return "^(?:" + heading + "|[ \\t　]*(?:第" + number_pattern() +
+    return "[ \\t　]*(?:第" + number_pattern() +
            "回(?=[ \\t　:：]|$)[^\\r\\n]*|(?:序章|楔子|引子|尾声|终章|后记|番外篇?[0-9０-９一二三四五六七八九十]{0,3})"
-           "(?:[ \\t　:：][^\\r\\n]{0,30})?$))";
+           "(?:[ \\t　:：][^\\r\\n]{0,30})?$)";
 }
 
 QString default_chapter_regex()
 {
-    static const QString regex = default_rule(chapter_heading_pattern());
+    static const QString regex = "^(?:" + chapter_heading_pattern() + "|" + special_heading_pattern() + ")";
     return regex;
 }
 
@@ -71,11 +71,112 @@ QString chapter_regex_error(const QString& regex)
     return compiled.isValid() ? QString() : compiled.errorString();
 }
 
+// 默认规则要逐行检查全书，以下几个函数直接识别其中的固定结构，含义与上面的正则一致。
+static bool is_number_char(QChar ch)
+{
+    switch (ch.unicode())
+    {
+        case u'零': case u'〇': case u'一': case u'二': case u'两': case u'三': case u'四': case u'五': case u'六':
+        case u'七': case u'八': case u'九': case u'十': case u'百': case u'千': case u'万':
+            return true;
+        default:
+            return (ch >= u'0' && ch <= u'9') || (ch >= u'０' && ch <= u'９');
+    }
+}
+
+static bool is_blank(QChar ch) { return ch == u' ' || ch == u'\t' || ch == u'　'; }
+
+// position 处是"第"。后面是数字和 unit 时返回数字部分，否则为空。
+static QStringView number_at(QStringView text, qsizetype position, QChar unit)
+{
+    const qsizetype begin = position + 1;
+    qsizetype end = begin;
+    while (end < text.size() && is_number_char(text[end]))
+    {
+        ++end;
+    }
+    return end > begin && end < text.size() && text[end] == unit ? text.mid(begin, end - begin) : QStringView();
+}
+
+struct chapter_mark
+{
+    qsizetype start = 0;
+    QStringView number;
+
+    qsizetype end() const { return start + number.size() + 2; }
+};
+
+// 从 from 开始的第一处"第几章"。
+static std::optional<chapter_mark> find_chapter_mark(QStringView text, qsizetype from = 0)
+{
+    for (qsizetype start = text.indexOf(u'第', from); start >= 0; start = text.indexOf(u'第', start + 1))
+    {
+        if (const auto number = number_at(text, start, u'章'); !number.isEmpty())
+        {
+            return chapter_mark{start, number};
+        }
+    }
+    return std::nullopt;
+}
+
+// 正则按码点计数，一对代理项算一个字。
+static bool exceeds_length(QStringView text, qsizetype limit)
+{
+    return text.size() > limit && text.size() - std::count_if(text.begin(), text.end(), [](QChar ch) { return ch.isLowSurrogate(); }) > limit;
+}
+
+static bool is_chapter_heading(QStringView line)
+{
+    const auto head = line.left((kMaxPrefixLength * 2) + 2);    // 前缀最多是这么多代理对，再加分隔符和"第"
+    for (qsizetype start = 0; start < head.size(); ++start)
+    {
+        if (head[start] != u'第' || number_at(line, start, u'章').isEmpty())
+        {
+            continue;
+        }
+        if (start == 0)
+        {
+            return true;
+        }
+        const auto prefix = head.left(start - 1);
+        if (QStringView(u" \t　卷部集篇】》])）:：·.、").contains(head[start - 1]) && !prefix.contains(u'\r') &&
+            !exceeds_length(prefix, kMaxPrefixLength))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_special_heading(QStringView line)
+{
+    const auto start = std::find_if_not(line.begin(), line.end(), is_blank) - line.begin();
+    if (start == line.size())
+    {
+        return false;
+    }
+    switch (line[start].unicode())
+    {
+        case u'第':
+        {
+            const auto number = number_at(line, start, u'回');
+            const auto rest = line.mid(start + number.size() + 2);
+            return !number.isEmpty() && (rest.isEmpty() || is_blank(rest.front()) || rest.front() == u':' || rest.front() == u'：');
+        }
+        case u'序': case u'楔': case u'引': case u'尾': case u'终': case u'后': case u'番':
+        {
+            static const QRegularExpression pattern("^" + special_heading_pattern());
+            return pattern.match(line).hasMatch();
+        }
+        default:
+            return false;
+    }
+}
+
 static QString title_head(const QString& title)
 {
-    static const QRegularExpression number(chapter_number_pattern());
-    const auto match = number.match(title);
-    return match.hasMatch() ? match.captured(0) : title.simplified();
+    const auto mark = find_chapter_mark(title);
+    return mark ? title.mid(mark->start, mark->end() - mark->start) : title.simplified();
 }
 
 static bool repeats_previous(const QList<ChapterInfo>& chapters, const ChapterInfo& chapter)
@@ -137,9 +238,8 @@ struct numbered_heading
 
 static std::optional<qint64> chapter_number(const QString& title)
 {
-    static const QRegularExpression number("第(" + number_pattern() + ")章");
-    const auto match = number.match(title);
-    return match.hasMatch() ? std::optional<qint64>(parse_number(match.capturedView(1))) : std::nullopt;
+    const auto mark = find_chapter_mark(title);
+    return mark ? std::optional<qint64>(parse_number(mark->number)) : std::nullopt;
 }
 
 // 章节号最长的递增序列。正文里提到的其他章节接不上号，会被排除。
@@ -172,6 +272,9 @@ static QList<numbered_heading> longest_increasing(const QList<numbered_heading>&
     return result;
 }
 
+// U+3000 之后没有空白字符，汉字不必查 Unicode 属性表。
+static bool is_space(QChar ch) { return ch <= u'\u3000' && ch.isSpace(); }
+
 // 标题所在行之后、下一个标题之前的正文字数。
 static qsizetype body_length(const QString& text, qsizetype heading_offset, qsizetype end, qsizetype limit)
 {
@@ -183,7 +286,7 @@ static qsizetype body_length(const QString& text, qsizetype heading_offset, qsiz
     qsizetype count = 0;
     for (const QChar ch : QStringView(text).mid(newline, end - newline))
     {
-        if (!ch.isSpace() && ++count == limit)
+        if (!is_space(ch) && ++count == limit)
         {
             break;
         }
@@ -248,19 +351,40 @@ static QList<ChapterInfo> merge_short_chapters(const QString& text, const QList<
 
 static bool is_heading_line(const QString& text, qsizetype position)
 {
-    static const QRegularExpression heading = compile(default_chapter_regex());
     const qsizetype line_start = text.lastIndexOf('\n', position) + 1;
     const qsizetype newline = text.indexOf('\n', position);
     const qsizetype line_end = newline == -1 ? text.size() : newline;
-    return heading.match(QStringView(text).mid(line_start, line_end - line_start)).hasMatch();    // 只传这一行，否则每次都会检查全文的编码
+    const auto line = QStringView(text).mid(line_start, line_end - line_start);
+    return is_chapter_heading(line) || is_special_heading(line);
+}
+
+struct glued_heading
+{
+    chapter_mark mark;
+    qsizetype end = 0;
+};
+
+// 从 from 开始的第一处粘在正文后面、直到行尾的标题。
+static std::optional<glued_heading> find_glued_heading(QStringView text, qsizetype from)
+{
+    for (auto mark = find_chapter_mark(text, from); mark; mark = find_chapter_mark(text, mark->end()))
+    {
+        const auto rest = text.mid(mark->end(), (kMaxGluedTitleLength * 2) + 1);
+        const auto newline = rest.indexOf(u'\n');
+        const auto title = newline < 0 ? rest : rest.left(newline);
+        const bool after_text = mark->start > 0 && text[mark->start - 1] != u'\n';
+        if (after_text && !exceeds_length(title, kMaxGluedTitleLength) &&
+            (title.isEmpty() || (!QStringView(u"。，、；？！…”’》）").contains(title.front()) && !QStringView(u"。，、；").contains(title.back()))))
+        {
+            return glued_heading{*mark, mark->end() + title.size()};
+        }
+    }
+    return std::nullopt;
 }
 
 // 有些文件丢了换行，标题粘在上一段末尾。只在行首标题的章节号之间有空缺时，用它们填补。
 static QList<ChapterInfo> fill_with_glued_headings(const QString& text, const QList<ChapterInfo>& chapters)
 {
-    static const QRegularExpression glued("(?<=[^\\n])第(" + number_pattern() + QStringLiteral(")章(?![。，、；？！…”’》）])[^\\n]{0,%1}(?<![。，、；])$").arg(kMaxGluedTitleLength),
-                                          QRegularExpression::MultilineOption);
-
     QList<numbered_heading> anchors;
     for (const ChapterInfo& chapter : chapters)
     {
@@ -278,22 +402,22 @@ static QList<ChapterInfo> fill_with_glued_headings(const QString& text, const QL
 
     QList<ChapterInfo> result = chapters;
     const qsizetype start = consecutive == 0 ? 0 : anchors[consecutive - 1].chapter.offset;
-    auto it = glued.globalMatch(text, start);
+    auto glued = find_glued_heading(text, start);
     qint64 lower = consecutive;
-    for (qsizetype i = consecutive; i <= anchors.size() && it.hasNext(); ++i)
+    for (qsizetype i = consecutive; i <= anchors.size() && glued; ++i)
     {
         const bool has_next = i < anchors.size();
         const qsizetype end = has_next ? anchors[i].chapter.offset : text.size();
         const bool bounded = has_next && anchors[i].number > lower;
         QList<numbered_heading> candidates;
-        while (it.hasNext() && it.peekNext().capturedStart(0) < end)
+        for (; glued && glued->mark.start < end; glued = find_glued_heading(text, glued->end))
         {
-            const auto match = it.next();
-            const qint64 number = parse_number(match.capturedView(1));
+            const qsizetype offset = glued->mark.start;
+            const qint64 number = parse_number(glued->mark.number);
             const bool fills_gap = number > lower && (!bounded || number < anchors[i].number);
-            if (fills_gap && !is_heading_line(text, match.capturedStart(0)))
+            if (fills_gap && !is_heading_line(text, offset))
             {
-                candidates.append({{match.captured(0).trimmed(), match.capturedStart(0)}, number});
+                candidates.append({{text.mid(offset, glued->end - offset).trimmed(), offset}, number});
             }
         }
         qint64 last = lower;
@@ -319,11 +443,32 @@ static QList<ChapterInfo> fill_with_glued_headings(const QString& text, const QL
     return result;
 }
 
-static bool prefer_line_filter(QStringView text)
+// 正则遇到不完整的代理对会放弃整个文本，默认规则保持一致。多数文本块没有代理项，不必逐字解码。
+static bool is_valid_utf16(QStringView text)
 {
-    const auto sample = text.left(4096);
-    const bool dense = sample.count(u'第') >= 32 || sample.count(u'\n') >= 512;
-    return !dense && text.isValidUtf16();
+    constexpr qsizetype block_size = 4096;
+    for (qsizetype start = 0; start < text.size();)
+    {
+        auto block = text.mid(start, block_size);
+        bool has_surrogate = false;
+        for (const QChar ch : block)
+        {
+            has_surrogate |= ch.isSurrogate();
+        }
+        if (has_surrogate)
+        {
+            if (block.back().isHighSurrogate())
+            {
+                block = text.mid(start, block.size() + 1);
+            }
+            if (!block.isValidUtf16())
+            {
+                return false;
+            }
+        }
+        start += block.size();
+    }
+    return true;
 }
 
 QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex, const std::atomic_bool& cancelled)
@@ -334,43 +479,54 @@ QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex, con
         return chapters;
     }
 
-    static const QString chapter_lookahead = QStringLiteral("(?=.{0,%1}第)").arg(kMaxPrefixLength + 1);
-    static const QRegularExpression default_pattern = compile(default_rule(chapter_lookahead + chapter_heading_pattern()));
     const bool use_default = regex == default_chapter_regex();
-    const auto append = [&chapters](const QRegularExpressionMatch& match, qsizetype offset)
+    const auto append = [&chapters](const QString& title, qsizetype offset)
     {
-        const ChapterInfo chapter{match.captured(0).trimmed(), offset + match.capturedStart(0)};
+        const ChapterInfo chapter{title.trimmed(), offset};
         if (!chapter.title.isEmpty() && !repeats_previous(chapters, chapter))
         {
             chapters.append(chapter);
         }
     };
 
-    if (use_default && prefer_line_filter(text))
+    if (use_default)
     {
-        for (qsizetype pos = 0; pos < text.size() && !cancelled;)
+        const qsizetype scan_end = is_valid_utf16(text) ? text.size() : 0;
+        qsizetype next_mark = text.indexOf(u'第');
+        for (qsizetype pos = 0; pos < scan_end && !cancelled;)
         {
+            if (text[pos] == u'\n')
+            {
+                ++pos;
+                continue;
+            }
             const auto newline = text.indexOf(u'\n', pos);
             const auto end = newline < 0 ? text.size() : newline;
             const auto line = QStringView(text).mid(pos, end - pos);
-            const auto trimmed = line.trimmed();
-            if (line.contains(u'第') || (!trimmed.isEmpty() && QStringLiteral("序楔引尾终后番").contains(trimmed.front())))
+            if (next_mark >= 0 && next_mark < pos)
             {
-                const auto match = default_pattern.match(line);
-                if (match.hasMatch())
-                {
-                    append(match, pos);
-                }
+                next_mark = text.indexOf(u'第', pos);
+            }
+            const bool has_mark = next_mark >= 0 && next_mark < end;
+            if ((has_mark && is_chapter_heading(line)) || is_special_heading(line))
+            {
+                const auto carriage_return = line.indexOf(u'\r');
+                append((carriage_return < 0 ? line : line.left(carriage_return)).toString(), pos);
             }
             pos = end + 1;
         }
+        if (scan_end > 0 && !cancelled)
+        {
+            chapters = fill_with_glued_headings(text, merge_short_chapters(text, chapters));
+        }
     }
-    else if (const auto pattern = use_default ? default_pattern : compile(regex); pattern.isValid())
+    else if (const auto pattern = compile(regex); pattern.isValid())    // 自定义规则完全按用户写的来
     {
         auto it = pattern.globalMatch(text);
         while (!cancelled && it.hasNext())
         {
-            append(it.next(), 0);
+            const auto match = it.next();
+            append(match.captured(0), match.capturedStart(0));
         }
     }
     else
@@ -382,11 +538,6 @@ QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex, con
     {
         return {};
     }
-    if (use_default)    // 自定义规则完全按用户写的来
-    {
-        chapters = fill_with_glued_headings(text, merge_short_chapters(text, chapters));
-    }
-
     if (chapters.isEmpty())
     {
         return {{QStringLiteral("[全文]"), 0, false}};

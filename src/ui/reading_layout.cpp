@@ -3,6 +3,7 @@
 #include <QFontMetricsF>
 #include <QTextBoundaryFinder>
 #include <algorithm>
+#include <tuple>
 
 using txtreader::parser::ChapterPosition;
 
@@ -10,7 +11,11 @@ static constexpr qsizetype kBlockSize = 8192;
 static constexpr qsizetype kParagraphGroupSize = 2048;
 static constexpr int kBlockParagraphs = 128;
 static constexpr qsizetype kMaxHeadingLength = 60;
+static constexpr std::size_t kMaxSnapshots = 16;
 static const QString kIndent = QStringLiteral("　　");
+
+// 较短的章节整章实测，更长的只实测视口附近，其余使用估算高度。
+static bool is_fully_measured(const reading_block& block) { return block.content.view().size() <= 2 * kBlockSize; }
 
 std::vector<paragraph_layout>::const_iterator block_layout::at_y(qreal y) const
 {
@@ -29,10 +34,12 @@ void reading_layout::clear()
 {
     blocks_.clear();
     cache_.clear();
+    snapshots_.clear();
 }
 
 void reading_layout::set_style(const reading_style& style, qreal width)
 {
+    remember_heights();
     style_ = style;
     width_ = width;
     heading_font_ = style.font;
@@ -42,11 +49,106 @@ void reading_layout::set_style(const reading_style& style, qreal width)
     chars_per_line_ = std::max(1, int(width / std::max(1.0, metrics.horizontalAdvance("国"))));
 
     cache_.clear();
+    const auto known = take_heights();
+    auto record = known.begin();
     for (auto& block : blocks_)
     {
-        initialize_height(block);
+        const auto key = std::tie(block.chapter_index, block.start);
+        while (record != known.end() && std::tie(record->chapter_index, record->start) < key)
+        {
+            ++record;
+        }
+        if (record != known.end() && std::tie(record->chapter_index, record->start) == key)
+        {
+            block.height = record->height;
+            block.measured = true;
+        }
+        else
+        {
+            initialize_height(block);
+        }
     }
     position_blocks();
+}
+
+// 缩放和调整窗口常在几种排版间往返，记下实测高度后，返回时不必重排视口外的章节。
+// 字体相同而屏幕或字库变化时行高会变，因此行高也参与匹配。
+void reading_layout::remember_heights()
+{
+    height_snapshot snapshot{style_.font, line_height_, style_.line_spacing, width_, {}};
+    for (const auto& block : blocks_)
+    {
+        if (is_fully_measured(block))
+        {
+            snapshot.records.push_back({block.chapter_index, block.start, block.height});
+        }
+    }
+    if (snapshot.records.empty())
+    {
+        return;
+    }
+    if (snapshots_.size() == kMaxSnapshots)
+    {
+        snapshots_.erase(snapshots_.begin());
+    }
+    snapshots_.push_back(std::move(snapshot));
+}
+
+std::vector<height_snapshot::record> reading_layout::take_heights()
+{
+    const auto it = std::find_if(
+        snapshots_.begin(),
+        snapshots_.end(),
+        [this](const auto& snapshot)
+        {
+            return snapshot.font == style_.font && snapshot.line_height == line_height_ && snapshot.line_spacing == style_.line_spacing &&
+                   snapshot.width == width_;
+        });
+    if (it == snapshots_.end())
+    {
+        return {};
+    }
+    auto records = std::move(it->records);
+    snapshots_.erase(it);
+    return records;
+}
+
+static bool is_space(QChar ch)
+{
+    // U+3000 之后没有空白字符，汉字不必查 Unicode 属性表。
+    return ch.unicode() <= 0x3000 && ch.isSpace();
+}
+
+static QStringView trim(QStringView text)
+{
+    const auto* first = text.begin();
+    const auto* last = text.end();
+    while (first != last && is_space(*first))
+    {
+        ++first;
+    }
+    while (first != last && is_space(*std::prev(last)))
+    {
+        --last;
+    }
+    return {first, last};
+}
+
+// 短段在内联循环中就能找到换行，省去逐段调用库函数；长段仍由库函数查找。
+static qsizetype find_line_end(QStringView content, qsizetype pos)
+{
+    constexpr qsizetype short_line = 16;
+    const auto* const text = content.utf16();
+    const auto limit = std::min(content.size(), pos + short_line);
+    for (; pos < limit; ++pos)
+    {
+        if (text[pos] == u'\n')
+        {
+            return pos;
+        }
+    }
+    const auto found = content.indexOf(u'\n', pos);
+    return found < 0 ? content.size() : found;
 }
 
 // 过长的单段优先在句末或空格后换行，否则退到附近的字素边界。
@@ -73,11 +175,11 @@ void reading_layout::insert_chapter(int chapter_index, const txtreader::parser::
 {
     const auto content = chapter_text.view();
     QList<reading_block> chapter;
+    reading_block* block = nullptr;
     for (qsizetype pos = 0; pos < content.size();)
     {
-        const auto newline = content.indexOf('\n', pos);
-        const auto end = newline < 0 ? content.size() : newline;
-        auto text = content.mid(pos, end - pos).trimmed();
+        const auto end = find_line_end(content, pos);
+        auto text = trim(content.mid(pos, end - pos));
         pos = end + 1;
         bool continuation = false;
         while (!text.isEmpty())
@@ -85,16 +187,16 @@ void reading_layout::insert_chapter(int chapter_index, const txtreader::parser::
             const qsizetype offset = text.data() - content.data();
             const bool continues = text.size() > 2 * kBlockSize;
             const auto length = continues ? split_paragraph(text) : text.size();
-            if (chapter.isEmpty() || chapter.last().paragraph_count >= kBlockParagraphs ||
-                offset + length - chapter.last().start > kParagraphGroupSize || continuation || continues)
+            if (!block || block->paragraph_count >= kBlockParagraphs || offset + length - block->start > kParagraphGroupSize || continuation ||
+                continues)
             {
-                const bool heading = has_heading && chapter.isEmpty() && text.size() <= kMaxHeadingLength;
+                const bool heading = has_heading && !block && text.size() <= kMaxHeadingLength;
                 chapter.append({chapter_index, chapter_text, offset, offset, 0, heading, continuation});
+                block = &chapter.last();
             }
-            auto& block = chapter.last();
-            ++block.paragraph_count;
-            block.end = offset + length;
-            block.continues = continues;
+            ++block->paragraph_count;
+            block->end = offset + length;
+            block->continues = continues;
             text = text.mid(length);
             continuation = true;
         }
@@ -103,9 +205,9 @@ void reading_layout::insert_chapter(int chapter_index, const txtreader::parser::
     {
         chapter.append({chapter_index, chapter_text});
     }
-    for (auto& block : chapter)
+    for (auto& item : chapter)
     {
-        initialize_height(block);
+        initialize_height(item);
     }
     if (prepend)
     {
@@ -245,7 +347,7 @@ const block_layout& reading_layout::layout(const reading_block& block) const
 void reading_layout::initialize_height(reading_block& block)
 {
     block.measured = false;
-    if (block.content.view().size() <= 2 * kBlockSize)
+    if (is_fully_measured(block))
     {
         measure(block);
         return;

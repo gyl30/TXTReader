@@ -14,6 +14,7 @@
 #include <QVBoxLayout>
 #include <QTimer>
 #include <QToolButton>
+#include <QWindow>
 
 #include "log.h"
 #include "main_window.h"
@@ -288,7 +289,25 @@ void main_window::setup_connections()
 void main_window::showEvent(QShowEvent* event)
 {
     QMainWindow::showEvent(event);
+    if (QWindow* handle = windowHandle())
+    {
+        handle->installEventFilter(this);
+    }
     update_reading_timers();
+}
+
+bool main_window::eventFilter(QObject* watched, QEvent* event)
+{
+    if (event->type() == QEvent::Expose && watched == windowHandle())
+    {
+        const bool animating = background_animation_timer_->isActive();
+        update_reading_timers();
+        if (!animating && background_animation_timer_->isActive())
+        {
+            apply_background();    // 重新露出的第一帧就用当前颜色，不等下一次定时
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
 }
 
 void main_window::hideEvent(QHideEvent* event)
@@ -435,7 +454,9 @@ void main_window::update_reading_timers()
     };
     run(auto_save_timer_, reading);
     run(auto_scroll_timer_, reading && scroll_action_->isChecked());
-    run(background_animation_timer_, reading && dynamic_background_action_->isChecked());
+    // 切到其他工作区时窗口仍算可见，画面却无人看到；滚动会改变阅读位置，不随之停止
+    const bool exposed = windowHandle() != nullptr && windowHandle()->isExposed();
+    run(background_animation_timer_, reading && exposed && dynamic_background_action_->isChecked());
 }
 
 void main_window::on_dynamic_background_toggled(bool enabled)

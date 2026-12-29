@@ -1,4 +1,5 @@
 #include <QStringEncoder>
+#include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QtTest>
 #include <boost/locale.hpp>
@@ -15,6 +16,12 @@ using namespace txtreader;
 static QByteArray encode(const QString& text, const char* encoding)
 {
     return QByteArray::fromStdString(boost::locale::conv::from_utf(text.toStdString(), encoding));
+}
+
+static bool write_file(const QString& path, const QByteArray& bytes)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
 }
 
 static QStringList titles(const QString& text, const QString& regex = parser::default_chapter_regex())
@@ -303,6 +310,131 @@ class test_text : public QObject
         QCOMPARE(encoding::decode_text(encode(text, "GB18030")).text, text);
     }
 
+    void block_loading_matches_whole_decoding_data()
+    {
+        QTest::addColumn<QByteArray>("prefix");
+        QTest::addColumn<QByteArray>("encoding");
+        QTest::addColumn<QByteArray>("middle");
+        const QByteArray utf8_bom("\xEF\xBB\xBF");
+        QTest::newRow("utf-8 cr crlf") << QByteArray() << QByteArray("UTF-8") << QByteArray("\r\r\n\n");
+        QTest::newRow("utf-8 damaged after bom") << utf8_bom << QByteArray("UTF-8") << QByteArray("\xF0\x9F\x9B\r\n");
+        QTest::newRow("utf-8 stray continuations after bom") << utf8_bom << QByteArray("UTF-8") << QByteArray("\x80\x80\x80\x80\x80");
+        QTest::newRow("gb18030 four bytes") << QByteArray() << QByteArray("GB18030") << encode("𠀀\r\n", "GB18030");
+        QTest::newRow("gb18030 damaged") << QByteArray() << QByteArray("GB18030") << QByteArray("\xFF\x81\x30\r\n");
+        QTest::newRow("big5 newline") << QByteArray() << QByteArray("BIG5") << QByteArray("\r\n");
+        QTest::newRow("utf-16le surrogates") << QByteArray("\xFF\xFE") << QByteArray("UTF-16LE") << encode("🛶\r\n", "UTF-16LE");
+        QTest::newRow("utf-16be surrogates") << QByteArray("\xFE\xFF") << QByteArray("UTF-16BE") << encode("🛶\r\n", "UTF-16BE");
+        QTest::newRow("utf-16le lone surrogate") << QByteArray("\xFF\xFE") << QByteArray("UTF-16LE") << QByteArray("\x00\xDC\r\0", 4);
+    }
+
+    // 让 middle 的每个位置都落在 2 MiB 的块边界上。
+    void block_loading_matches_whole_decoding()
+    {
+        QFETCH(QByteArray, prefix);
+        QFETCH(QByteArray, encoding);
+        QFETCH(QByteArray, middle);
+        const qsizetype unit = encoding.startsWith("UTF-16") ? 2 : 1;
+        const QByteArray filler = encode("=", encoding.constData());
+        const QByteArray opening = prefix + encode(kSentence.repeated(1000), encoding.constData());
+        const QByteArray ending = encode("\r\n" + kSentence.repeated(1000), encoding.constData());
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        for (qsizetype split = 0; split <= middle.size(); split += unit)
+        {
+            const QByteArray padding = filler.repeated((2 * 1024 * 1024 - split - opening.size()) / unit);
+            const QByteArray bytes = opening + padding + middle + ending;
+            const QString path = directory.filePath("novel.txt");
+            QVERIFY(write_file(path, bytes));
+            const auto loaded = encoding::load_text_file(path);
+            const auto expected = encoding::decode_text(bytes);
+            QVERIFY(loaded.error.isEmpty());
+            QCOMPARE(loaded.encoding, expected.encoding);
+            QVERIFY2(loaded.text == expected.text, qPrintable(QString("split %1").arg(split)));
+        }
+    }
+
+    void reopens_files_against_previous_text_data()
+    {
+        QTest::addColumn<QByteArray>("bytes");
+        const QString body = kSentence.repeated(50000);
+        const QString crlf = QString(body).replace("\n", "\r\n");
+        QTest::newRow("small gb18030") << encode(crlf.left(3000), "GB18030");
+        QTest::newRow("utf-8") << body.toUtf8();
+        QTest::newRow("utf-8 bom crlf") << "\xEF\xBB\xBF" + crlf.toUtf8();
+        QTest::newRow("utf-8 mixed newlines") << (body + crlf + QString(crlf).replace("\r\n", "\r")).toUtf8();
+        QTest::newRow("gb18030 crlf") << encode(crlf, "GB18030");
+        QTest::newRow("big5 crlf") << encode(crlf, "BIG5");
+        QTest::newRow("utf-16le crlf") << "\xFF\xFE" + encode(crlf, "UTF-16LE");
+        QTest::newRow("utf-16be crlf") << "\xFE\xFF" + encode(crlf, "UTF-16BE");
+        QTest::newRow("ascii crlf") << QByteArray("plain text line\r\n").repeated(200000);
+        // 首块留下末尾一个字节，\r 与 \n 正好分在两块。
+        QTest::newRow("crlf across blocks") << "文" + QByteArray(2 * 1024 * 1024 - 5, 'a') + "\r\n\n\n";
+        QTest::newRow("utf-8 double bom") << "\xEF\xBB\xBF\xEF\xBB\xBF" + body.toUtf8();
+    }
+
+    void reopens_files_against_previous_text()
+    {
+        QFETCH(QByteArray, bytes);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath("novel.txt");
+        QVERIFY(write_file(path, bytes));
+        const QString text = encoding::load_text_file(path).text;
+        QCOMPARE(text, encoding::decode_text(bytes).text);
+
+        const auto reopened = encoding::load_text_file(path, false, text);
+        QVERIFY(reopened.unchanged);
+        QCOMPARE(reopened.text, text);
+
+        // 相当于文件在开头、中间、末尾被改写，以及增长和截短。
+        QStringList outdated = {text.chopped(1), text + "尾", text + "\n", text.left(text.size() / 2)};
+        for (const qsizetype position : {qsizetype(0), text.size() / 2, text.size() - 1})
+        {
+            outdated.append(QString(text).replace(position, 1, "改"));
+        }
+        for (const auto& previous : outdated)
+        {
+            const auto loaded = encoding::load_text_file(path, false, previous);
+            QVERIFY(!loaded.unchanged);
+            QCOMPARE(loaded.encoding, reopened.encoding);
+            QVERIFY(loaded.text == text);
+        }
+    }
+
+    void rejects_null_after_first_block()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath("novel.txt");
+        const QString text = kSentence.repeated(50000);
+        for (const char* name : {"UTF-8", "GB18030"})
+        {
+            QVERIFY(write_file(path, encode(text, name) + QByteArray(1, '\0')));
+            for (const auto& previous : {QString(), text})
+            {
+                const auto loaded = encoding::load_text_file(path, false, previous);
+                QVERIFY(!loaded.error.isEmpty());
+                QVERIFY(loaded.text.isEmpty());
+            }
+        }
+    }
+
+    void cancelled_loading_returns_nothing()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath("novel.txt");
+        const QString text = kSentence.repeated(50000);
+        for (const char* name : {"UTF-8", "GB18030"})
+        {
+            QVERIFY(write_file(path, encode(text, name)));
+            const auto loaded = encoding::load_text_file(path, true, text);
+            QVERIFY(loaded.text.isEmpty());
+            QVERIFY(loaded.error.isEmpty());
+            QVERIFY(!loaded.unchanged);
+        }
+    }
+
     void normalizes_newlines()
     {
         QCOMPARE(encoding::decode_text("a\r\nb\rc\n").text, QString("a\nb\nc\n"));
@@ -356,6 +488,73 @@ class test_text : public QObject
             text += QStringLiteral("\t　 ") + label + "\n" + body;
         }
         QCOMPARE(titles(text), labels);
+    }
+
+    void default_rule_scan_matches_the_regex_data()
+    {
+        QTest::addColumn<QString>("line");
+        const QString han = QStringLiteral("山");
+        const QString wide = QStringLiteral("𠀀");
+        const QStringList lines = {
+            han.repeated(30) + " 第1章 甲",
+            han.repeated(31) + " 第1章 甲",
+            wide.repeated(30) + "】第１章",
+            wide.repeated(31) + "】第１章",
+            "第一卷 第二章 甲",
+            "他说第二章 甲",
+            "第第二章 甲",
+            "第章",
+            "第二",
+            "卷\r 第1章 甲",
+            "第1章 甲\r乙",
+            "\r第1章 甲",
+            "第一回",
+            "　第一回：甲\r乙",
+            "第一回\r",
+            "第一回合",
+            "第回",
+            "番外",
+            "番外篇十二 " + wide.repeated(30),
+            "番外篇十二 " + wide.repeated(31),
+            "番外1234",
+            "番外的故事",
+            "番外\r",
+            "序章：甲",
+            "序言",
+            " \t　",
+        };
+        for (const auto& line : lines)
+        {
+            QTest::newRow(qPrintable(line)) << line;
+        }
+    }
+
+    void default_rule_scan_matches_the_regex()
+    {
+        QFETCH(QString, line);
+        const QRegularExpression rule(parser::default_chapter_regex(), QRegularExpression::MultilineOption);
+        const auto match = rule.match(line);
+        const QString body = QStringLiteral("江上的风吹过竹林。\n").repeated(40);
+        const auto chapters = parser::parse_chapters(body + line + "\n" + body, parser::default_chapter_regex());
+        // 行首不是标题时，行内的章节号仍可能当作粘连标题，位置不在行首。
+        const bool found = chapters.size() == 2 && chapters[1].offset == body.size();
+        QCOMPARE(found, match.hasMatch());
+        if (found)
+        {
+            QCOMPARE(chapters[1].title, match.captured(0).trimmed());
+        }
+    }
+
+    void default_rule_ignores_text_with_broken_surrogates()
+    {
+        const QString text = QStringLiteral("第1章 甲\n正文\n");
+        for (const qsizetype length : {0, 4095, 4096, 8191})
+        {
+            const QString padding(length, u'山');
+            QCOMPARE(titles(text + padding + QChar(0xd840)), QStringList({"[全文]"}));
+            QCOMPARE(titles(text + padding + QChar(0xdc00) + "山"), QStringList({"[全文]"}));
+            QCOMPARE(titles(text + padding + QStringLiteral("𠀀")), QStringList({"第1章 甲"}));
+        }
     }
 
     void keeps_text_before_first_chapter()

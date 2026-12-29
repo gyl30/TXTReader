@@ -59,6 +59,7 @@ class novel_manager : public QObject
 
     quint64 search_request_id_ = 0;
     QString file_path_;
+    qint64 file_size_ = -1;    // 上次成功打开前的大小，只用来判断是否值得提前解析
     QString content_id_;
     QString chapter_regex_;
     QString text_;

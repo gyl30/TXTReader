@@ -443,10 +443,35 @@ void novel_view::update_scrollbar(qreal top)
     bar->setValue(value);
 }
 
+// 视口中没有被窗口直属控件（如无边框窗口的缩放边条）盖住的部分。
+static QRegion uncovered_region(const QWidget* viewport)
+{
+    const QWidget* window = viewport->window();
+    const QPoint origin = viewport->mapTo(window, QPoint());
+    QRegion region(viewport->rect());
+    for (const QObject* child : window->children())
+    {
+        const auto* widget = qobject_cast<const QWidget*>(child);
+        if (widget != nullptr && !widget->isWindow() && widget->isVisible() && !widget->isAncestorOf(viewport))
+        {
+            region -= widget->geometry().translated(-origin);
+        }
+    }
+    return region;
+}
+
 void novel_view::scrollContentsBy(int dx, int dy)
 {
     selection_end_row_ = {};
-    viewport()->scroll(dx, dy);
+    // 只要有一点重叠，Qt 就会放弃移动已有像素而重绘整个区域，所以被盖住的窄条单独重绘。
+    const QRegion uncovered = uncovered_region(viewport());
+    if (uncovered.rectCount() != 1)
+    {
+        viewport()->scroll(dx, dy);
+        return;
+    }
+    viewport()->scroll(dx, dy, uncovered.boundingRect());
+    viewport()->update(QRegion(viewport()->rect()) - uncovered);
 }
 
 bool novel_view::needs_next_chapter() const { return !layout_.blocks().isEmpty() && scroll_top() > layout_.height() - viewport()->height() * 1.5; }

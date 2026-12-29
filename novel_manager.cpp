@@ -1,10 +1,12 @@
 #include "novel_manager.h"
 
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <future>
 
 #include <QCryptographicHash>
+#include <QFileInfo>
 
 #include "log.h"
 #include "src/encoding/text_loader.h"
@@ -44,8 +46,35 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
         chapters_.clear();
     }
     file_path_.clear();
+
+    // 大文件只改了规则时，核对文件的同时按新规则解析旧正文，文件有变就作废。大小已变的不必尝试，大小相同的仍要逐字核对。
+    constexpr qsizetype min_parallel_size = 1024 * 1024;
+    const qint64 file_size = QFileInfo(file_path).size();
+    std::atomic_bool stale = false;
+    std::future<QList<txtreader::parser::ChapterInfo>> reparsed;
+    if (chapter_regex != chapter_regex_)
+    {
+        chapters_.clear();
+        if (text_.size() >= min_parallel_size && file_size == file_size_)
+        {
+            reparsed = std::async(txtreader::parser::parse_chapters, text_, chapter_regex, std::cref(stale));
+        }
+    }
     auto loaded = txtreader::encoding::load_text_file(file_path, cancelled, std::move(text_));
-    if (cancelled || !loaded.unchanged || chapter_regex != chapter_regex_)
+    stale = cancelled || !loaded.unchanged;
+    if (reparsed.valid())
+    {
+        auto status = std::future_status::timeout;
+        while ((status = reparsed.wait_for(std::chrono::milliseconds(10))) == std::future_status::timeout)
+        {
+            stale = stale || cancelled;
+        }
+        if (status == std::future_status::ready)    // 线程不足时任务没有启动，由下面直接解析
+        {
+            chapters_ = reparsed.get();
+        }
+    }
+    if (stale)
     {
         chapters_.clear();
     }
@@ -93,6 +122,7 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
         return;
     }
     file_path_ = file_path;
+    file_size_ = file_size;
     chapter_regex_ = chapter_regex;
     result.content_id = content_id_;
     emit file_loaded(request_id, result);

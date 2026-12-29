@@ -52,6 +52,23 @@ struct reading_block
     [[nodiscard]] QList<paragraph_text> texts() const;
 };
 
+// 某种排版下整章实测的分块高度，顺序与分块索引一致。
+struct height_snapshot
+{
+    struct record
+    {
+        int chapter_index;
+        qsizetype start;
+        qreal height;
+    };
+
+    QFont font;
+    qreal line_height;
+    qreal line_spacing;
+    qreal width;
+    std::vector<record> records;
+};
+
 class reading_layout
 {
    public:
@@ -73,9 +90,12 @@ class reading_layout
     void position_blocks(qsizetype first = 0);
     void initialize_height(reading_block& block);
     bool measure(reading_block& block);
+    void remember_heights();
+    [[nodiscard]] std::vector<height_snapshot::record> take_heights();
 
     QList<reading_block> blocks_;
     mutable QCache<QPair<int, qsizetype>, block_layout> cache_{16};
+    std::vector<height_snapshot> snapshots_;
     reading_style style_;
     QFont heading_font_;
     qreal width_ = 1;

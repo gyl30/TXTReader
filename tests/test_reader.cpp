@@ -1,5 +1,6 @@
 #include <functional>
 #include <array>
+#include <limits>
 #include <QAction>
 #include <QClipboard>
 #include <QCryptographicHash>
@@ -22,6 +23,8 @@
 #include <QWindow>
 #include <QtTest>
 
+#include <atomic>
+#include <future>
 #include <memory>
 
 #include "app_controller.h"
@@ -30,6 +33,7 @@
 #include "src/ui/dialogs.h"
 #include "settings_manager.h"
 #include "src/ui/reading_background.h"
+#include "src/ui/reading_layout.h"
 #include "src/ui/reading_status_bar.h"
 #include "src/ui/app_theme.h"
 #include "src/ui/theme_icons.h"
@@ -614,6 +618,134 @@ class test_reader : public QObject
         QCOMPARE(view.reading_position().offset, 1);
     }
 
+    void chapter_index_covers_every_trimmed_paragraph()
+    {
+        QString spaces;
+        for (int code = 0; code <= 0xffff; ++code)
+        {
+            if (QChar(code).isSpace() && code != '\n')
+            {
+                spaces += QChar(code);
+            }
+        }
+        QVERIFY(spaces.contains(QChar(0x3000)));
+        QVERIFY(spaces.contains('\r'));
+
+        // 段长跨越行尾查找的短行界限，首尾带各种空白，并夹杂空行。
+        QString text;
+        for (int i = 0; i < 4000; ++i)
+        {
+            const QChar space = spaces.at(i % spaces.size());
+            text += QString(i % 4, space) + QString(i % 37, QChar(0x3001 + i)) + QString(i % 3, space) + (i % 5 ? "\n" : "\n\n");
+        }
+        for (const auto& source : {text, text + "末尾没有换行", QString(" \n　\r\n"), QString()})
+        {
+            QList<QPair<qsizetype, QString>> expected;
+            qsizetype pos = 0;
+            for (const auto& line : source.split('\n'))
+            {
+                const auto trimmed = QStringView(line).trimmed();
+                if (!trimmed.isEmpty())
+                {
+                    expected.append({pos + (trimmed.data() - line.constData()), trimmed.toString()});
+                }
+                pos += line.size() + 1;
+            }
+
+            reading_style style;
+            style.font = QFont("Noto Sans CJK SC", 15);
+            reading_layout layout;
+            layout.set_style(style, 700);
+            layout.insert_chapter(0, source, false, false);
+            QList<QPair<qsizetype, QString>> actual;
+            for (const auto& block : layout.blocks())
+            {
+                const auto paragraphs = block.texts();
+                QCOMPARE(paragraphs.size(), block.paragraph_count);
+                for (const auto& para : paragraphs)
+                {
+                    actual.append({para.source_offset, para.text.mid(para.indent_length)});
+                }
+            }
+            QCOMPARE(actual, expected);
+        }
+    }
+
+    void returning_to_an_earlier_layout_matches_a_fresh_one()
+    {
+        // 章节足够多，视口外的排版已被淘汰；第 2 章在两次缩放之间才加载。
+        const auto chapter = [](int index)
+        {
+            QString text = QString("第%1章\n").arg(index);
+            for (int i = 0; i < 60; ++i)
+            {
+                text += QString::number(i) + kSentence.trimmed().repeated(1 + (i + index) % 4) + '\n';
+            }
+            return text;
+        };
+        const auto fill = [&](novel_view& view, int first, int last)
+        {
+            for (int i = first; i <= last; ++i)
+            {
+                view.append_chapter_content(i, chapter(i), true);
+            }
+        };
+        const auto styled = [](int size, qreal line_spacing = 1.5)
+        {
+            reading_style style;
+            style.font = QFont("Noto Sans CJK SC", size);
+            style.line_spacing = line_spacing;
+            return style;
+        };
+        const auto matches_fresh_view = [&](novel_view& view, const reading_style& style, int last)
+        {
+            novel_view fresh;
+            fresh.resize(view.size());
+            fresh.set_reading_style(style);
+            fresh.show();
+            fill(fresh, 0, last);
+            QCOMPARE(view.verticalScrollBar()->maximum(), fresh.verticalScrollBar()->maximum());
+            for (int index = 0; index <= last; ++index)
+            {
+                view.scroll_to_top({index, 300});
+                fresh.scroll_to_top({index, 300});
+                QCOMPARE(view.verticalScrollBar()->value(), fresh.verticalScrollBar()->value());
+                QCOMPARE(view.top_line().start, fresh.top_line().start);
+                QCOMPARE(view.viewport()->grab().toImage(), fresh.viewport()->grab().toImage());
+            }
+        };
+
+        novel_view view;
+        view.resize(760, 500);
+        view.set_reading_style(styled(15));
+        view.show();
+        fill(view, 0, 1);
+        view.set_reading_style(styled(20));
+        fill(view, 2, 5);
+        view.set_reading_style(styled(15));
+        matches_fresh_view(view, styled(15), 5);
+        view.set_reading_style(styled(20));
+        matches_fresh_view(view, styled(20), 5);
+        view.set_reading_style(styled(20, 2));
+        matches_fresh_view(view, styled(20, 2), 5);
+        view.resize(640, 500);
+        view.set_reading_style(styled(20));
+        matches_fresh_view(view, styled(20), 5);
+        view.resize(760, 500);
+        matches_fresh_view(view, styled(20), 5);
+
+        // 换书后同一章节号对应别的内容，不能沿用旧高度。
+        view.clear_content();
+        view.append_chapter_content(0, chapter(3), true);
+        view.set_reading_style(styled(15));
+        novel_view fresh;
+        fresh.resize(760, 500);
+        fresh.set_reading_style(styled(15));
+        fresh.show();
+        fresh.append_chapter_content(0, chapter(3), true);
+        QCOMPARE(view.verticalScrollBar()->maximum(), fresh.verticalScrollBar()->maximum());
+    }
+
     void centered_jumps_keep_the_target_line_across_mixed_paragraphs()
     {
         novel_view view;
@@ -944,6 +1076,109 @@ class test_reader : public QObject
         QSignalSpy chapters(&manager, &novel_manager::chapter_ready);
         manager.fetch_chapter(8, 0);
         QCOMPARE(chapters.count(), 0);
+    }
+
+    void rule_change_rechecks_large_file()
+    {
+        const auto body = kSentence.toUtf8().repeated(60000);
+        const QByteArray original = "第1章 原文\n" + body + "第2章 终点\n" + body;
+        QVERIFY(QString::fromUtf8(original).size() > 2 * 1024 * 1024);
+        const QString rule = txtreader::parser::default_chapter_regex();
+        const QString custom = "^第2章.*";
+        const QString name = "rule-change.txt";
+        const auto path = write_file(name, original);
+        const auto modified = QFileInfo(path).lastModified();
+
+        // 改规则后的结果必须与重新打开同一份文件一致。
+        const auto check = [&](const QByteArray& content, const QString& regex)
+        {
+            novel_manager reused;
+            novel_manager fresh;
+            novel_load_result actual;
+            novel_load_result expected;
+            connect(&reused, &novel_manager::file_loaded, this, [&](quint64, const novel_load_result& loaded) { actual = loaded; });
+            connect(&fresh, &novel_manager::file_loaded, this, [&](quint64, const novel_load_result& loaded) { expected = loaded; });
+            write_file(name, original);
+            reused.load_file(1, path, rule, {});
+            const auto before = actual;
+            write_file(name, content);
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.setFileTime(modified, QFileDevice::FileModificationTime));
+            file.close();
+
+            const saved_progress progress{before.text.size() - 10, {}};
+            reused.load_file(2, path, regex, progress);
+            fresh.load_file(1, path, regex, progress);
+            QVERIFY(actual.error.isEmpty());
+            QCOMPARE(actual.text, QString::fromUtf8(content));
+            QCOMPARE(actual.content_id, expected.content_id);
+            QCOMPARE(actual.content_id == before.content_id, content == original);
+            QCOMPARE(actual.start_offset, expected.start_offset);
+            QCOMPARE(actual.chapters.size(), expected.chapters.size());
+            for (qsizetype i = 0; i < actual.chapters.size(); ++i)
+            {
+                QCOMPARE(actual.chapters[i].title, expected.chapters[i].title);
+                QCOMPARE(actual.chapters[i].offset, expected.chapters[i].offset);
+            }
+            QCOMPARE(before.text, QString::fromUtf8(original));    // 界面仍持有的旧正文不受影响
+        };
+        auto rewritten = original;
+        rewritten.replace("终点", "改动");
+        QCOMPARE(rewritten.size(), original.size());
+        for (const QByteArray& content : {original, rewritten, original + "第2章 追加\n" + body, original.chopped(body.size())})
+        {
+            check(content, custom);
+            check(content, "第(");    // 非法规则
+        }
+
+        write_file(name, original);
+        novel_manager manager;
+        novel_load_result result;
+        int count = 0;
+        connect(&manager, &novel_manager::file_loaded, this,
+                [&](quint64, const novel_load_result& loaded)
+                {
+                    result = loaded;
+                    ++count;
+                });
+        manager.load_file(1, path, rule, {});
+        std::atomic_bool cancelled = false;
+        auto cancel = std::async(std::launch::async,
+                                 [&]()
+                                 {
+                                     QThread::msleep(1);
+                                     cancelled = true;
+                                 });
+        manager.load_file(2, path, "[^\\n]", {}, cancelled);    // 逐字匹配，取消前不可能完成
+        cancel.get();
+        QCOMPARE(count, 1);
+        manager.load_file(3, path, custom, {});
+        QCOMPARE(result.chapters.size(), 2);
+        QCOMPARE(result.chapters.last().title, QStringLiteral("第2章 终点"));
+
+        // 同一个窗口里反复增长、改写和还原，每次都换规则。
+        const QByteArray grown = original + "第2章 追加\n" + body;
+        const QByteArray regrown = QByteArray(grown).replace("追加", "改写");
+        QCOMPARE(regrown.size(), grown.size());
+        QString regex = custom;
+        for (const QByteArray& content : {grown, grown, regrown, original, rewritten, original})
+        {
+            regex = regex == rule ? custom : rule;
+            write_file(name, content);
+            manager.load_file(4, path, regex, {});
+            QCOMPARE(result.text, QString::fromUtf8(content));
+            const auto expected = txtreader::parser::parse_chapters(result.text, regex);
+            QCOMPARE(result.chapters.size(), expected.size());
+            QCOMPARE(result.chapters.last().title, expected.last().title);
+            QCOMPARE(result.chapters.last().offset, expected.last().offset);
+        }
+
+        QVERIFY(QFile::remove(path));
+        manager.load_file(4, path, rule, {});
+        QVERIFY(!result.error.isEmpty());
+        QVERIFY(result.text.isEmpty());
+        QVERIFY(result.chapters.isEmpty());
     }
 
     void latest_chapter_choice_wins()
@@ -1917,6 +2152,39 @@ class test_reader : public QObject
         }
     }
 
+    void search_offsets_locate_rows_in_dense_and_sparse_pages()
+    {
+        // 前半每页都落在同一区间内，后半每页横跨许多区间，命中正好在区间首尾。
+        QList<int> expected;
+        search_offsets offsets;
+        const auto append = [&](int offset)
+        {
+            expected.append(offset);
+            offsets.append(offset);
+        };
+        for (int i = 0; i < 200000; ++i)
+        {
+            append(i);
+        }
+        const search_offsets snapshot = offsets;
+        for (int i = 4; i < 3000; ++i)
+        {
+            append((i << 16) - 1);
+            append(i << 16);
+        }
+        append(std::numeric_limits<int>::max());
+
+        QCOMPARE(offsets.size(), expected.size());
+        QCOMPARE(snapshot.size(), 200000);
+        for (int i = expected.size() - 1; i >= 0; --i)
+        {
+            if (offsets[i] != expected[i] || (i < snapshot.size() && snapshot[i] != expected[i]))
+            {
+                QFAIL(qPrintable(QStringLiteral("row %1").arg(i)));
+            }
+        }
+    }
+
     void search_yields_to_chapter_requests_and_stops_when_replaced()
     {
         novel_manager manager;
@@ -2223,6 +2491,71 @@ class test_reader : public QObject
             r.window->showNormal();
             QTRY_VERIFY(bar->value() > paused);
             QVERIFY(r.find_action("动态背景")->isChecked());
+        }
+    }
+
+    // 不上屏的窗口仍算可见但不暴露，与切到其他工作区时相同
+    void animations_pause_while_the_window_is_not_exposed()
+    {
+        reader r;
+        r.open_and_wait(write_book("unexposed.txt", 3, 60));
+        r.click_action("动态背景");
+        QSplitterHandle* handle = r.window->findChild<QSplitter*>()->handle(1);
+        const auto edge = [handle] { return handle->grab().toImage(); };
+        const auto paper = [&r] { return r.view->viewport()->grab().toImage().pixelColor(4, 4); };
+
+        r.window->hide();
+        QTRY_VERIFY(!r.window->windowHandle()->isExposed());
+        r.window->setAttribute(Qt::WA_DontShowOnScreen);
+        r.window->show();
+        QVERIFY(handle->isVisible());
+        QVERIFY(!r.window->windowHandle()->isExposed());
+        const QImage still_edge = edge();
+        const QColor still_paper = paper();
+        QTest::qWait(2600);
+        QCOMPARE(edge(), still_edge);
+        QCOMPARE(paper(), still_paper);
+
+        r.window->hide();
+        r.window->setAttribute(Qt::WA_DontShowOnScreen, false);
+        r.window->show();
+        QTRY_VERIFY(r.window->windowHandle()->isExposed());
+        QTRY_VERIFY(edge() != still_edge);
+        QTRY_VERIFY(paper() != still_paper);
+    }
+
+    void scrolling_repaints_only_newly_exposed_lines()
+    {
+        class painted_area final : public QObject
+        {
+           public:
+            bool eventFilter(QObject* watched, QEvent* event) override
+            {
+                if (event->type() == QEvent::Paint)
+                {
+                    for (const QRect& rect : static_cast<QPaintEvent*>(event)->region())
+                    {
+                        pixels += rect.width() * rect.height();
+                    }
+                }
+                return QObject::eventFilter(watched, event);
+            }
+            int pixels = 0;
+        } painted;
+
+        reader r;
+        r.open_and_wait(write_book("local-scroll.txt", 3, 200));
+        QWidget* viewport = r.view->viewport();
+        auto* bar = r.view->verticalScrollBar();
+        bar->setValue(600);
+        r.settle();
+        viewport->installEventFilter(&painted);
+        for (int delta : {1, 1, -1, 9})
+        {
+            painted.pixels = 0;
+            bar->setValue(bar->value() + delta);
+            QTRY_VERIFY(painted.pixels > 0);
+            QVERIFY(painted.pixels < viewport->width() * viewport->height() / 4);
         }
     }
 

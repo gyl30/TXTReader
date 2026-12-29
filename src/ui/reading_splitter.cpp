@@ -3,6 +3,7 @@
 #include <QPainter>
 #include <QStyle>
 #include <QTimer>
+#include <QWindow>
 
 namespace
 {
@@ -26,16 +27,26 @@ class reading_handle final : public QSplitterHandle
     void showEvent(QShowEvent* event) override
     {
         QSplitterHandle::showEvent(event);
-        if (style()->styleHint(QStyle::SH_Widget_Animate, nullptr, this))
+        if (QWindow* handle = window()->windowHandle())
         {
-            timer_.start();
+            handle->installEventFilter(this);
         }
+        update_animation();
     }
 
     void hideEvent(QHideEvent* event) override
     {
         timer_.stop();
         QSplitterHandle::hideEvent(event);
+    }
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() == QEvent::Expose)
+        {
+            update_animation();
+        }
+        return QSplitterHandle::eventFilter(watched, event);
     }
 
     void paintEvent(QPaintEvent*) override
@@ -55,6 +66,21 @@ class reading_handle final : public QSplitterHandle
     }
 
    private:
+    // 切到其他工作区时控件仍算可见，只有窗口的暴露状态会变
+    void update_animation()
+    {
+        const QWindow* handle = window()->windowHandle();
+        const bool exposed = handle != nullptr && handle->isExposed();
+        if (!isVisible() || !exposed || !style()->styleHint(QStyle::SH_Widget_Animate, nullptr, this))
+        {
+            timer_.stop();
+        }
+        else if (!timer_.isActive())
+        {
+            timer_.start();
+        }
+    }
+
     QTimer timer_;
     int offset_ = 0;
 };
