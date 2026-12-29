@@ -1,6 +1,8 @@
 #ifndef TXTREADER_APP_CONTROLLER_H
 #define TXTREADER_APP_CONTROLLER_H
 
+#include <atomic>
+#include <memory>
 #include <optional>
 
 #include <QObject>
@@ -75,6 +77,7 @@ class app_controller : public QObject
 
     // 每次发出请求都取新编号，回复的编号与当前值不同即已过期。
     quint64 last_request_id_ = 0;
+    std::shared_ptr<std::atomic_bool> cancel_load_;
     quint64 load_request_id_ = 0;
     quint64 view_request_id_ = 0;    // 同一次"清空视图后连续加载"共用一个编号
     quint64 search_request_id_ = 0;

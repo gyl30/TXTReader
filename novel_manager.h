@@ -1,6 +1,7 @@
 #ifndef TXTREADER_NOVEL_MANAGER_H
 #define TXTREADER_NOVEL_MANAGER_H
 
+#include <atomic>
 #include <optional>
 
 #include <QList>
@@ -34,7 +35,8 @@ class novel_manager : public QObject
     explicit novel_manager(QObject* parent = nullptr);
     ~novel_manager() override;
 
-    void load_file(quint64 request_id, const QString& file_path, const QString& chapter_regex, const saved_progress& progress);
+    void load_file(quint64 request_id, const QString& file_path, const QString& chapter_regex, const saved_progress& progress,
+                   const std::atomic_bool& cancelled = false);
     void fetch_chapter(quint64 request_id, int chapter_index);
     void search(quint64 request_id, const QString& keyword);
 

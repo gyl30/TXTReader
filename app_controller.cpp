@@ -28,6 +28,10 @@ app_controller::app_controller(QObject* parent) : QObject(parent)
 
 app_controller::~app_controller()
 {
+    if (cancel_load_)
+    {
+        *cancel_load_ = true;
+    }
     worker_thread_->quit();
     worker_thread_->wait();
     delete main_window_;
@@ -112,6 +116,11 @@ void app_controller::load_new_file(const QString& file_path, const QString& rege
         LOG_WARN("ignore invalid chapter regex {}: {}", regex.toStdString(), regex_error.toStdString());
     }
 
+    if (cancel_load_)
+    {
+        *cancel_load_ = true;
+    }
+    cancel_load_ = std::make_shared<std::atomic_bool>(false);
     on_save_progress_requested();
     const saved_progress progress = settings_manager_->load_progress(file_path);
 
@@ -125,8 +134,8 @@ void app_controller::load_new_file(const QString& file_path, const QString& rege
     settings_manager_->set_chapter_regex(usable_regex);
 
     QMetaObject::invokeMethod(novel_manager_,
-                              [manager = novel_manager_, id = load_request_id_, file_path, usable_regex, progress]()
-                              { manager->load_file(id, file_path, usable_regex, progress); });
+                              [manager = novel_manager_, id = load_request_id_, file_path, usable_regex, progress, cancel = cancel_load_]()
+                              { manager->load_file(id, file_path, usable_regex, progress, *cancel); });
 }
 
 void app_controller::on_file_loaded(quint64 request_id, const novel_load_result& result)
@@ -135,6 +144,7 @@ void app_controller::on_file_loaded(quint64 request_id, const novel_load_result&
     {
         return;
     }
+    cancel_load_.reset();
     if (!result.error.isEmpty())
     {
         main_window_->set_status_message("打开失败: " + result.error, "");

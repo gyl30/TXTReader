@@ -19,12 +19,22 @@ static QString compute_content_id(const QString& text)
     return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha1).toHex());
 }
 
-void novel_manager::load_file(quint64 request_id, const QString& file_path, const QString& chapter_regex, const saved_progress& progress)
+void novel_manager::load_file(quint64 request_id, const QString& file_path, const QString& chapter_regex, const saved_progress& progress,
+                              const std::atomic_bool& cancelled)
 {
+    if (cancelled)
+    {
+        return;
+    }
     search_request_id_ = request_id;
-    auto loaded = txtreader::encoding::load_text_file(file_path);
-    text_ = std::move(loaded.text);
+    text_.clear();
     chapters_.clear();
+    auto loaded = txtreader::encoding::load_text_file(file_path, cancelled);
+    if (cancelled)
+    {
+        return;
+    }
+    text_ = std::move(loaded.text);
 
     novel_load_result result;
     if (!loaded.error.isEmpty())
@@ -37,6 +47,10 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
 
     auto content_id = std::async(compute_content_id, text_);
     chapters_ = txtreader::parser::parse_chapters(text_, chapter_regex);
+    if (cancelled)
+    {
+        return;
+    }
     LOG_INFO("loaded {} encoding {} chapters {}", file_path.toStdString(), loaded.encoding, chapters_.size());
 
     result.chapters = chapters_;
@@ -45,7 +59,10 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
         progress.legacy ? txtreader::parser::legacy_progress_offset(text_, loaded.encoding, *progress.legacy) : progress.text_offset;
     result.start_offset = std::clamp<qsizetype>(result.start_offset, 0, text_.size());
     result.content_id = content_id.get();
-    emit file_loaded(request_id, result);
+    if (!cancelled)
+    {
+        emit file_loaded(request_id, result);
+    }
 }
 
 void novel_manager::fetch_chapter(quint64 request_id, int chapter_index)

@@ -1,6 +1,7 @@
 #ifndef TXTREADER_TEXT_LOADER_H
 #define TXTREADER_TEXT_LOADER_H
 
+#include <atomic>
 #include <string>
 
 #include <QByteArray>
@@ -20,7 +21,7 @@ struct LoadedText
 
 // 解码后的文本不含 BOM，换行统一为 \n。
 LoadedText decode_text(const QByteArray& data);
-LoadedText load_text_file(const QString& file_path);
+LoadedText load_text_file(const QString& file_path, const std::atomic_bool& cancelled = false);
 
 }    // namespace encoding
 }    // namespace txtreader

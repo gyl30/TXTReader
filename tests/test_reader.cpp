@@ -860,6 +860,33 @@ class test_reader : public QObject
         QCOMPARE(r.list->model()->rowCount(), 3);
     }
 
+    void superseded_loads_do_not_replace_the_selected_book()
+    {
+        const auto stale = write_book("stale.txt", 250, 200);
+        const auto current = write_book("current.txt", 4, 20);
+        reader r;
+        r.open(stale);
+        r.open(stale);
+        r.open_and_wait(current);
+        QCOMPARE(r.titles().size(), 4);
+        QCOMPARE(recent_paths(), QStringList{current});
+        QCOMPARE(r.view->reading_position().chapter_index, 0);
+    }
+
+    void cancelled_load_does_not_publish_an_error_or_replace_the_book()
+    {
+        novel_manager manager;
+        int replies = 0;
+        connect(&manager, &novel_manager::file_loaded, this, [&](quint64, const novel_load_result&) { ++replies; });
+        manager.load_file(1, write_book("loaded.txt", 2, 20), txtreader::parser::default_chapter_regex(), {});
+        manager.load_file(2, dir_.filePath("missing.txt"), txtreader::parser::default_chapter_regex(), {}, true);
+        QCOMPARE(replies, 1);
+        bool ready = false;
+        connect(&manager, &novel_manager::chapter_ready, this, [&](quint64, int index, const QString&) { ready = index == 1; });
+        manager.fetch_chapter(3, 1);
+        QVERIFY(ready);
+    }
+
     void latest_chapter_choice_wins()
     {
         reader r;

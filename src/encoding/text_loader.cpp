@@ -150,13 +150,13 @@ LoadedText decode_text(const QByteArray& data)
 
 static constexpr qsizetype kBlockSize = 2 * 1024 * 1024;
 
-static QString try_read_utf8(QFile& file, qsizetype size)
+static QString try_read_utf8(QFile& file, qsizetype size, const std::atomic_bool& cancelled)
 {
     QByteArray block(kBlockSize, Qt::Uninitialized);
     QString text;
     qsizetype carry = 0;
     qsizetype remaining = size;
-    while (remaining > 0)
+    while (remaining > 0 && !cancelled)
     {
         const qsizetype count = std::min(remaining, kBlockSize - carry);
         if (file.read(block.data() + carry, count) != count)
@@ -203,7 +203,7 @@ static QString try_read_utf8(QFile& file, qsizetype size)
     return text;
 }
 
-static LoadedText read_text(QFile& file)
+static LoadedText read_text(QFile& file, const std::atomic_bool& cancelled)
 {
     constexpr qint64 max_bytes = 128 * 1024 * 1024;
     const qint64 size = file.size();
@@ -213,7 +213,11 @@ static LoadedText read_text(QFile& file)
     }
     if (size > kBlockSize && !file.isSequential())
     {
-        QString text = try_read_utf8(file, size);
+        QString text = try_read_utf8(file, size, cancelled);
+        if (cancelled)
+        {
+            return {};
+        }
         if (file.error() != QFileDevice::NoError)
         {
             return {{}, {}, file.errorString()};
@@ -240,10 +244,10 @@ static LoadedText read_text(QFile& file)
     {
         return {{}, {}, QStringLiteral("文件大小超过 128 MiB")};
     }
-    return decode_text(data);
+    return cancelled ? LoadedText{} : decode_text(data);
 }
 
-LoadedText load_text_file(const QString& file_path)
+LoadedText load_text_file(const QString& file_path, const std::atomic_bool& cancelled)
 {
     const QFileInfo info(file_path);
     if (info.exists() && !info.isFile())
@@ -255,8 +259,8 @@ LoadedText load_text_file(const QString& file_path)
     {
         return {{}, {}, file.errorString()};
     }
-    auto loaded = read_text(file);
-    if (!loaded.error.isEmpty())
+    auto loaded = read_text(file, cancelled);
+    if (cancelled || !loaded.error.isEmpty())
     {
         return loaded;
     }
