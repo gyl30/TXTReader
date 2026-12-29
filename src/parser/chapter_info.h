@@ -22,6 +22,13 @@ class ChapterText
    public:
     ChapterText(const QString& book = {}, qsizetype start = 0, qsizetype length = -1) : book_(book), start_(start), length_(length) {}
 
+    static ChapterText from_book(const QString& book, const QList<ChapterInfo>& chapters, int index)
+    {
+        const auto start = chapters[index].offset;
+        const auto end = index + 1 < chapters.size() ? chapters[index + 1].offset : book.size();
+        return {book, start, end - start};
+    }
+
     [[nodiscard]] QStringView view() const { return QStringView(book_).mid(start_, length_); }
 
    private:

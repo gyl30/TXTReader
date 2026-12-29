@@ -167,7 +167,9 @@ void app_controller::on_file_loaded(quint64 request_id, const novel_load_result&
     bookmarks.removeIf([&result](qsizetype offset) { return offset >= result.text.size(); });    // 文件变短后，有些书签的位置已不存在
     app_state_->set_bookmarks(bookmarks);
     main_window_->show_transient_status_message(QString("找到 %1 个章节").arg(result.chapters.size()), 3000);
-    open_position({txtreader::parser::locate(result.chapters, start_offset), scroll_alignment::top});
+    open_position({txtreader::parser::locate(result.chapters, start_offset), scroll_alignment::top}, &result);
+    // 只处理阅读窗口已经排队的绘制，让正文先于 QSettings 的磁盘同步呈现。
+    QCoreApplication::sendPostedEvents(main_window_, QEvent::UpdateRequest);
 }
 
 void app_controller::go_to(const scroll_target& target)
@@ -192,14 +194,22 @@ void app_controller::go_to_text_offset(qsizetype text_offset)
     }
 }
 
-void app_controller::open_position(const scroll_target& target)
+void app_controller::open_position(const scroll_target& target, const novel_load_result* opening)
 {
     on_save_progress_requested();
     view_request_id_ = ++last_request_id_;
     pending_target_ = target;
     main_window_->clear_novel_view();
     app_state_->set_current_chapter_index(target.position.chapter_index);
-    request_chapter(target.position.chapter_index);
+    const int index = target.position.chapter_index;
+    if (opening)
+    {
+        on_chapter_ready(view_request_id_, index, txtreader::parser::ChapterText::from_book(opening->text, opening->chapters, index));
+    }
+    else
+    {
+        request_chapter(index);
+    }
 }
 
 void app_controller::settle_pending_target()

@@ -62,7 +62,7 @@ class app_controller : public QObject
     void load_new_file(const QString& file_path, const QString& regex);
     void go_to(const scroll_target& target);
     void go_to_text_offset(qsizetype text_offset);
-    void open_position(const scroll_target& target);
+    void open_position(const scroll_target& target, const novel_load_result* opening = nullptr);
     void settle_pending_target();
     void request_chapter(int chapter_index);
     void update_bookmarks(const QList<qsizetype>& bookmarks);
