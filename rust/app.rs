@@ -229,8 +229,7 @@ impl App {
         let prefs = &self.history.preferences;
         let action = reader.view.show(
             ui,
-            &reader.book.text,
-            &reader.book.chapters,
+            &reader.book,
             prefs,
             &reader.search,
             &self.history.current().bookmarks,

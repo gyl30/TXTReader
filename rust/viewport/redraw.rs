@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn redraw_matches_a_fresh_view_after_layout_and_font_changes() {
     let text = "第一章 夜航\n  A boat on the river.\n\n水面上有一叶小舟。\n".repeat(12);
-    let chapters = crate::book::chapters(&text, "").unwrap();
+    let book = document(&text);
     let ctx = egui::Context::default();
     let mut view = Viewport::new(&text, 0);
     let mut prefs = Preferences::default();
@@ -44,7 +44,7 @@ fn redraw_matches_a_fresh_view_after_layout_and_font_changes() {
                 .unwrap()
                 .native_pixels_per_point = Some(ppp);
             ctx.run_ui(raw, |ui| {
-                view.show(ui, &text, &chapters, &prefs, &search, &[]);
+                view.show(ui, &book, &prefs, &search, &[]);
             })
             .shapes
         };

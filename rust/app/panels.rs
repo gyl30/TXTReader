@@ -156,7 +156,7 @@ impl App {
         };
         let index = reader.chapter();
         let chapters = &reader.book.chapters;
-        let progress = reader.book.percent(reader.view.top_line().start);
+        let progress = reader.view.progress(&reader.book);
         let mut change = None;
         Panel::bottom("progress").show(ui, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

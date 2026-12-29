@@ -16,7 +16,7 @@ fn scroll_and_redraw() {
     let ctx = egui::Context::default();
     let mut prefs = Preferences::default();
     prefs.font_size = 24.;
-    let chapters = crate::book::chapters(&text, "").unwrap();
+    let book = document(&text);
     let search = Search::find(&text, "");
     let mut view = Viewport::new(&text, 0);
     let mut previous = Vec::new();
@@ -34,7 +34,7 @@ fn scroll_and_redraw() {
             view.scroll(step);
             let out = ctx.run_ui(raw, |ui| {
                 let before = Instant::now();
-                view.show(ui, &text, &chapters, &prefs, &search, &[]);
+                view.show(ui, &book, &prefs, &search, &[]);
                 layout += before.elapsed();
             });
             let current: Vec<_> = out

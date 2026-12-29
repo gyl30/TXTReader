@@ -6,7 +6,9 @@ use eframe::egui::{
 };
 
 use crate::history::Preferences;
-use txtreader_core::{Anchor, block_starts, book::Chapter, paragraph_ranges, search::Search};
+use txtreader_core::{
+    Anchor, block_starts, book::Chapter, jobs::Document, paragraph_ranges, search::Search,
+};
 
 pub enum MenuAction {
     ToggleBookmark(Range<usize>),
@@ -69,6 +71,13 @@ impl Viewport {
         self.anchor.saved_position(self.top.start)
     }
 
+    pub fn progress(&self, book: &Document) -> f64 {
+        match self.anchor {
+            Anchor::End => 100.,
+            _ => book.percent(self.position()),
+        }
+    }
+
     pub fn top_line(&self) -> Range<usize> {
         self.top.clone()
     }
@@ -113,12 +122,12 @@ impl Viewport {
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        text: &str,
-        chapters: &[Chapter],
+        book: &Document,
         style: &Preferences,
         search: &Search,
         bookmarks: &[usize],
     ) -> Option<MenuAction> {
+        let text = book.text.as_str();
         let (id, area) = ui.allocate_space(ui.available_size());
         let mut body = area;
         body.max.x -= 16.;
@@ -139,7 +148,7 @@ impl Viewport {
             self.anchor = Anchor::Text(self.top.start);
         }
         let track = Rect::from_min_max(body.right_top(), area.max);
-        self.scrollbar(ui, track, text.len());
+        self.scrollbar(ui, track, book);
         if self.scrolling {
             self.pending.pixels += style.speed * ui.input(|i| i.stable_dt.min(0.1));
             ui.ctx().request_repaint();
@@ -155,7 +164,7 @@ impl Viewport {
         let page = Page {
             origin: pos2(body.center().x - width / 2., body.top()),
             body,
-            blocks: self.layout(ui, text, chapters, style, width, body.height()),
+            blocks: self.layout(ui, text, &book.chapters, style, width, body.height()),
         };
         if response.clicked() {
             self.selection = None;
@@ -235,27 +244,40 @@ impl Viewport {
         action
     }
 
-    fn scrollbar(&mut self, ui: &mut Ui, track: Rect, len: usize) {
+    fn scrollbar(&mut self, ui: &mut Ui, track: Rect, book: &Document) {
         let bar = ui.interact(track, ui.id().with("progress"), Sense::click_and_drag());
         let half = (track.height() * 0.045).clamp(12., 32.);
         let span = track.height() - 2. * half;
-        if span <= 0. || len == 0 {
+        if span <= 0. || book.text.is_empty() {
             return;
         }
-        if (bar.clicked() || bar.dragged())
-            && let Some(p) = bar.interact_pointer_pos()
-        {
-            let fraction = ((p.y - track.top() - half) / span).clamp(0., 1.);
-            self.jump((fraction * len as f32) as usize);
-        }
-        if !bar.hovered() && !bar.dragged() {
+        let Some(pointer) = bar.interact_pointer_pos().or_else(|| bar.hover_pos()) else {
             return;
-        }
-        let fraction = if self.at_end {
-            1.
-        } else {
-            self.position() as f32 / len as f32
         };
+        let fraction = ((pointer.y - track.top() - half) / span).clamp(0., 1.);
+        let offset = if fraction == 1. {
+            book.text.len()
+        } else {
+            book.offset_at(fraction)
+        };
+        if bar.clicked() || bar.dragged() {
+            self.jump(offset);
+        }
+        let title = book.chapters[book.chapter_at(offset)].label();
+        let preview = format!(
+            "{:.2}%  {}",
+            book.percent(offset),
+            title.lines().next().unwrap_or_default()
+        );
+        egui::Tooltip::for_widget(&bar)
+            .at_pointer()
+            .gap(12.)
+            .show(|ui| {
+                // A moving tooltip otherwise keeps the previous chapter’s shorter width.
+                ui.set_max_width(ui.spacing().tooltip_width);
+                ui.add(egui::Label::new(preview).truncate());
+            });
+        let fraction = self.progress(book) as f32 / 100.;
         let center = pos2(track.center().x, track.top() + half + span * fraction);
         let rect = Rect::from_center_size(center, egui::vec2(7., 2. * half));
         ui.painter().rect_filled(
@@ -678,6 +700,16 @@ impl Block {
 }
 
 #[cfg(test)]
+fn document(text: &str) -> Document {
+    crate::book::Book {
+        text: text.to_owned(),
+        chapters: crate::book::chapters(text, "").unwrap(),
+        encoding: "UTF-8",
+    }
+    .into()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -688,7 +720,7 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run_ui(raw, |ui| {
-            view.show(ui, text, &[], prefs, &Search::find(text, "句"), &[]);
+            view.show(ui, &document(text), prefs, &Search::find(text, "句"), &[]);
         });
     }
 
@@ -918,6 +950,7 @@ mod tests {
     }
 
     fn check_drag_copy(text: &str) {
+        let book = document(text);
         let mut view = Viewport::new(text, 0);
         let mut prefs = Preferences::default();
         prefs.font_size = 14.;
@@ -929,7 +962,7 @@ mod tests {
                 ..Default::default()
             };
             ctx.run_ui(raw, |ui| {
-                view.show(ui, text, &[], &prefs, &Search::find(text, "江"), &[]);
+                view.show(ui, &book, &prefs, &Search::find(text, "江"), &[]);
             })
         };
         let press = |pos, pressed| egui::Event::PointerButton {
@@ -960,3 +993,6 @@ mod bench;
 
 #[cfg(test)]
 mod redraw;
+
+#[cfg(test)]
+mod progress;
