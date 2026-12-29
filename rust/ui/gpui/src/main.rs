@@ -66,6 +66,7 @@ struct Reader {
     book_revision: u64,
     body_revision: u64,
     area: Option<(f32, f32)>,
+    wake: async_channel::Sender<()>,
     ticking: bool,
     scrolling: bool,
     fullscreen: bool,
@@ -94,22 +95,31 @@ impl Reader {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let core = Desktop::new();
+        // Coalesce invalidations while the single timer is already active.
+        let (wake, events) = async_channel::bounded(1);
+        let appearance = wake.clone();
+        core.on_theme_change(move || {
+            let _ = appearance.try_send(());
+        });
         cx.spawn(async move |reader, cx| {
-            let mut ms = 100;
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(ms))
-                    .await;
-                let Ok(next) = reader.update(cx, |this, cx| {
-                    if this.ticking || this.core.busy() {
+            while events.recv().await.is_ok() {
+                loop {
+                    let Ok(delay) = reader.update(cx, |this, cx| {
+                        if !this.ticking && !this.core.busy() {
+                            return None;
+                        }
                         this.core.dispatch(Action::Tick);
                         cx.notify();
-                    }
-                    if this.scrolling { 25 } else { 100 }
-                }) else {
-                    break;
-                };
-                ms = next;
+                        Some(if this.scrolling { 25 } else { 100 })
+                    }) else {
+                        return;
+                    };
+                    let Some(ms) = delay else { break };
+                    cx.background_executor()
+                        .timer(Duration::from_millis(ms))
+                        .await;
+                }
             }
         })
         .detach();
@@ -126,8 +136,9 @@ impl Reader {
             selection: 0..0,
             book_revision: 0,
             body_revision: 0,
-            core: Desktop::new(),
+            core,
             area: None,
+            wake,
             ticking: false,
             scrolling: false,
             fullscreen: false,
@@ -568,10 +579,13 @@ impl Reader {
         let (page, column) = reading::Paragraphs::layout(page, runs, s);
         let layout = page.clone();
         let visible = s.visible.clone();
+        let wake = self.wake.clone();
         let measure = canvas(
             |_, _, _| (),
             move |bounds, _, _, _| {
-                visible.report(layout.visible_end(bounds.bottom()));
+                if visible.report(layout.visible_end(bounds.bottom())) {
+                    let _ = wake.try_send(());
+                }
             },
         )
         .absolute()
@@ -786,6 +800,9 @@ impl Render for Reader {
         }
         self.ticking = s.dynamic || s.scrolling;
         self.scrolling = s.scrolling;
+        if self.ticking || s.busy {
+            let _ = self.wake.try_send(());
+        }
         window.set_window_title(&s.title);
         let p = s.theme.reader_palette(s.paper, s.ink);
         let mut ui = div()

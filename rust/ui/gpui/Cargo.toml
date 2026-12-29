@@ -10,6 +10,7 @@ default = ["tray"]
 tray = ["txtreader-core/tray"]
 
 [dependencies]
+async-channel = "2"
 txtreader-core.workspace = true
 rfd.workspace = true
 gpui = "0.3"
