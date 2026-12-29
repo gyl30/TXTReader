@@ -1822,6 +1822,42 @@ class test_reader : public QObject
         QVERIFY(!r.find_action("上一个")->isEnabled());
     }
 
+    void search_offsets_survive_large_gaps_and_preserve_the_first_batch()
+    {
+        QList<int> expected;
+        for (int i = 0; i < 5000; ++i)
+        {
+            expected.append(i);
+        }
+        expected.append({65535, 65536, 65537, 131071, 131072, 400000, 400001});
+        QByteArray text(expected.last() + 1, 'a');
+        for (int offset : expected)
+        {
+            text[offset] = 'b';
+        }
+        novel_manager manager;
+        manager.load_file(1, write_file("offsets.txt", text), txtreader::parser::default_chapter_regex(), {});
+        search_offsets first;
+        search_offsets all;
+        connect(&manager, &novel_manager::search_results_ready, this,
+                [&](quint64, const QString&, const search_offsets& matches, bool complete)
+                {
+                    (complete ? all : first) = matches;
+                });
+        manager.search(2, "b");
+        QTRY_COMPARE(all.size(), expected.size());
+        QVERIFY(!first.isEmpty());
+        QVERIFY(first.size() < all.size());
+        for (int i = all.size() - 1; i >= 0; --i)
+        {
+            QCOMPARE(all[i], expected[i]);
+            if (i < first.size())
+            {
+                QCOMPARE(first[i], expected[i]);
+            }
+        }
+    }
+
     void search_yields_to_chapter_requests_and_stops_when_replaced()
     {
         novel_manager manager;
@@ -1838,7 +1874,7 @@ class test_reader : public QObject
         connect(&manager,
                 &novel_manager::search_results_ready,
                 this,
-                [&](quint64 id, const QString&, const QList<int>& offsets, bool complete)
+                [&](quint64 id, const QString&, const search_offsets& offsets, bool complete)
                 {
                     if (id == 2)
                     {

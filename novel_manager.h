@@ -8,6 +8,7 @@
 #include <QObject>
 #include <QString>
 
+#include "search_offsets.h"
 #include "src/parser/chapter_info.h"
 #include "src/parser/legacy_progress.h"
 
@@ -43,7 +44,7 @@ class novel_manager : public QObject
    signals:
     void file_loaded(quint64 request_id, const novel_load_result& result);
     void chapter_ready(quint64 request_id, int chapter_index, const QString& content);
-    void search_results_ready(quint64 request_id, const QString& keyword, const QList<int>& offsets, bool complete);
+    void search_results_ready(quint64 request_id, const QString& keyword, const search_offsets& offsets, bool complete);
 
    private:
     struct search_task
@@ -51,7 +52,7 @@ class novel_manager : public QObject
         quint64 request_id;
         QString keyword;
         qsizetype next_offset = 0;
-        QList<int> offsets;    // 文件上限 128 MiB，全文字符偏移可用 32 位表示
+        search_offsets offsets;
     };
 
     void search_chunk(search_task task);

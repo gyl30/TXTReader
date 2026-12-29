@@ -31,7 +31,7 @@ txtreader::parser::ChapterPosition app_state::search_result(int row) const { ret
 
 int app_state::current_search_result_index() const { return current_search_result_index_; }
 
-int app_state::total_search_results() const { return static_cast<int>(search_offsets_.size()); }
+int app_state::total_search_results() const { return search_offsets_.size(); }
 
 // 调整字号后会重新折行，书签不一定还在行首。
 int app_state::find_bookmark(const txtreader::parser::TextLine& line) const
@@ -80,7 +80,7 @@ void app_state::set_bookmarks(const QList<qsizetype>& bookmarks)
     emit bookmarks_changed();
 }
 
-void app_state::set_search_results(const QString& keyword, const QList<int>& offsets, bool extended)
+void app_state::set_search_results(const QString& keyword, const search_offsets& offsets, bool extended)
 {
     if (extended && offsets.size() == search_offsets_.size())
     {

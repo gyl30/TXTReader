@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QString>
 
+#include "search_offsets.h"
 #include "src/parser/chapter_info.h"
 
 class app_state : public QObject
@@ -38,7 +39,7 @@ class app_state : public QObject
     void set_current_chapter_index(int index);
     void set_bookmarks(const QList<qsizetype>& bookmarks);
 
-    void set_search_results(const QString& keyword, const QList<int>& offsets, bool extended);
+    void set_search_results(const QString& keyword, const search_offsets& offsets, bool extended);
     void clear_search_results();
     void set_current_search_result_index(int index);
 
@@ -59,7 +60,7 @@ class app_state : public QObject
     QList<qsizetype> bookmarks_;
 
     QString search_keyword_;
-    QList<int> search_offsets_;
+    search_offsets search_offsets_;
     int current_search_result_index_ = -1;
 };
 
