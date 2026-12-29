@@ -76,7 +76,25 @@ def resources(proc):
     return {child.pid for child in tree}, cpu, rss
 
 
-def measure(server, proc, book, start):
+def scroll_once(server, proc, window, letter):
+    original = body(window)
+    if not readable(original):
+        raise RuntimeError("滚动前正文不可见")
+
+    def changed():
+        current = body(window)
+        return readable(current) and sum(ImageChops.difference(original, current).histogram()[64:]) > 500
+
+    key = server.keysym_to_keycode(XK.string_to_keysym(letter))
+    sent = monotonic()
+    xtest.fake_input(server, X.KeyPress, key)
+    xtest.fake_input(server, X.KeyRelease, key)
+    server.flush()
+    wait_frame(proc, changed, 3, f"按 {letter} 后正文未滚动")
+    return round((monotonic() - sent) * 1000, 1)
+
+
+def measure(server, proc, book, start, scroll_steps):
     window = wait_frame(proc, lambda: reader_window(server), 20, "窗口未映射")
     mapped = monotonic()
     title = server.intern_atom("_NET_WM_NAME")
@@ -117,46 +135,44 @@ def measure(server, proc, book, start):
     duration = monotonic() - idle
     if pids != after_pids:
         raise RuntimeError("空闲采样期间子进程发生变化")
-    original = body(window)
-    if not readable(original):
-        raise RuntimeError("空闲后正文不可见")
-
-    def changed():
-        current = body(window)
-        return readable(current) and sum(ImageChops.difference(original, current).histogram()[64:]) > 500
-
-    key = server.keysym_to_keycode(XK.string_to_keysym("j"))
-    sent = monotonic()
-    xtest.fake_input(server, X.KeyPress, key)
-    xtest.fake_input(server, X.KeyRelease, key)
-    server.flush()
-    wait_frame(proc, changed, 3, "按 j 后正文未滚动")
-    moved = monotonic()
+    delays = []
+    for i in range(scroll_steps):
+        if i:
+            sleep(0.13)
+        delays.append(scroll_once(server, proc, window, "jk"[i % 2]))
     desktop.close_window(window.id)
     if proc.wait(timeout=10):
         raise RuntimeError(f"退出失败 {proc.returncode}")
-    return dict(map_ms=round((mapped - start) * 1000, 1),
-                open_ms=round((opened - drop) * 1000, 1),
-                rss_mib=round(rss / 2**20, 1), processes=len(pids),
-                idle_pct=round(100 * (after - before) / duration, 2),
-                scroll_ms=round((moved - sent) * 1000, 1))
+    result = dict(
+        map_ms=round((mapped - start) * 1000, 1),
+        open_ms=round((opened - drop) * 1000, 1),
+        rss_mib=round(rss / 2**20, 1), processes=len(pids),
+        idle_pct=round(100 * (after - before) / duration, 2),
+        scroll_ms=delays[0],
+    )
+    if len(delays) > 1:
+        result["scroll_samples_ms"] = delays
+    return result
 
 
-def sample(server, binary, book):
+def sample(server, binary, book, args):
     with tempfile.TemporaryDirectory() as home:
         env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home + "/config",
                    XDG_DATA_HOME=home + "/data", XDG_CACHE_HOME=home + "/cache",
                    XDG_RUNTIME_DIR=home, GTK_A11Y="none", NO_AT_BRIDGE="1",
                    GDK_BACKEND="x11", WINIT_UNIX_BACKEND="x11", QT_QPA_PLATFORM="xcb",
                    WEBKIT_DISABLE_DMABUF_RENDERER="1", XMODIFIERS="@im=none")
+        stdin = {"inherit": None, "null": subprocess.DEVNULL, "pipe": subprocess.PIPE}[args.stdin]
         start = monotonic()
-        proc = psutil.Popen([binary], env=env, cwd=home, stdout=sys.stderr)
+        proc = psutil.Popen([binary], env=env, cwd=home, stdin=stdin, stdout=sys.stderr)
         try:
-            return measure(server, proc, book, start)
+            return measure(server, proc, book, start, args.scroll_steps)
         finally:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+            if proc.stdin is not None:
+                proc.stdin.close()
 
 
 def main():
@@ -164,7 +180,11 @@ def main():
     parser.add_argument("binaries", type=Path, nargs="+")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--sizes", type=int, nargs="+", choices=(1, 10, 100), default=(1, 10, 100))
+    parser.add_argument("--stdin", choices=("inherit", "null", "pipe"), default="inherit")
+    parser.add_argument("--scroll-steps", type=int, default=1)
     args = parser.parse_args()
+    if args.scroll_steps < 1:
+        parser.error("--scroll-steps 必须为正数")
     if args.rounds < 1:
         parser.error("--rounds 必须为正数")
     if not os.getenv("TXTREADER_BENCH_DESKTOP"):
@@ -191,9 +211,9 @@ def main():
         for run in range(args.rounds):
             for size, book in books.items():
                 for binary in args.binaries:
-                    row = dict(binary=binary.name, mb=size, run=run + 1)
+                    row = dict(binary=binary.name, mb=size, run=run + 1, stdin=args.stdin)
                     try:
-                        row.update(sample(server, binary.resolve(), book))
+                        row.update(sample(server, binary.resolve(), book, args))
                     except Exception as exc:
                         row["error"] = str(exc)
                         failed += 1
