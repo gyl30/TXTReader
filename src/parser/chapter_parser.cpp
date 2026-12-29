@@ -195,6 +195,13 @@ static qsizetype body_length(const QString& text, qsizetype heading_offset, qsiz
 // 这样相邻的两个标题只留一个：优先留接得上全书编号的，否则留后面那个，因为正文跟在它后面。
 static QList<ChapterInfo> merge_short_chapters(const QString& text, const QList<ChapterInfo>& chapters)
 {
+    const auto short_body = [&text](const ChapterInfo& chapter, const ChapterInfo& next)
+    { return body_length(text, chapter.offset, next.offset, kMinChapterLength) < kMinChapterLength; };
+    if (std::adjacent_find(chapters.cbegin(), chapters.cend(), short_body) == chapters.cend())
+    {
+        return chapters;
+    }
+
     QList<qsizetype> lengths;
     QList<numbered_heading> numbered;
     qsizetype total = 0;
@@ -312,6 +319,13 @@ static QList<ChapterInfo> fill_with_glued_headings(const QString& text, const QL
     return result;
 }
 
+static bool prefer_line_filter(QStringView text)
+{
+    const auto sample = text.left(4096);
+    const bool dense = sample.count(u'第') >= 32 || sample.count(u'\n') >= 512;
+    return !dense && text.isValidUtf16();
+}
+
 QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex)
 {
     QList<ChapterInfo> chapters;
@@ -323,18 +337,40 @@ QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex)
     static const QString chapter_lookahead = QStringLiteral("(?=.{0,%1}第)").arg(kMaxPrefixLength + 1);
     static const QRegularExpression default_pattern = compile(default_rule(chapter_lookahead + chapter_heading_pattern()));
     const bool use_default = regex == default_chapter_regex();
-    const QRegularExpression pattern = use_default ? default_pattern : compile(regex);
-    if (pattern.isValid())
+    const auto append = [&chapters](const QRegularExpressionMatch& match, qsizetype offset)
+    {
+        const ChapterInfo chapter{match.captured(0).trimmed(), offset + match.capturedStart(0)};
+        if (!chapter.title.isEmpty() && !repeats_previous(chapters, chapter))
+        {
+            chapters.append(chapter);
+        }
+    };
+
+    if (use_default && prefer_line_filter(text))
+    {
+        for (qsizetype pos = 0; pos < text.size();)
+        {
+            const auto newline = text.indexOf(u'\n', pos);
+            const auto end = newline < 0 ? text.size() : newline;
+            const auto line = QStringView(text).mid(pos, end - pos);
+            const auto trimmed = line.trimmed();
+            if (line.contains(u'第') || (!trimmed.isEmpty() && QStringLiteral("序楔引尾终后番").contains(trimmed.front())))
+            {
+                const auto match = default_pattern.match(line);
+                if (match.hasMatch())
+                {
+                    append(match, pos);
+                }
+            }
+            pos = end + 1;
+        }
+    }
+    else if (const auto pattern = use_default ? default_pattern : compile(regex); pattern.isValid())
     {
         auto it = pattern.globalMatch(text);
         while (it.hasNext())
         {
-            const auto match = it.next();
-            const ChapterInfo chapter{match.captured(0).trimmed(), match.capturedStart(0)};
-            if (!chapter.title.isEmpty() && !repeats_previous(chapters, chapter))
-            {
-                chapters.append(chapter);
-            }
+            append(it.next(), 0);
         }
     }
     else
