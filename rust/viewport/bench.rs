@@ -17,13 +17,20 @@ fn scroll_and_redraw() {
     let mut prefs = Preferences::default();
     prefs.font_size = 24.;
     let book = document(&text);
-    let search = Search::find(&text, "");
     let mut view = Viewport::new(&text, 0);
     let mut previous = Vec::new();
-    for (mode, frames, step) in [("warmup", 8, 0.), ("redraw", 400, 0.), ("scroll", 800, 20.)] {
+    for (mode, frames, step, query) in [
+        ("warmup", 8, 0., ""),
+        ("redraw", 400, 0., ""),
+        ("scroll", 800, 20., ""),
+        ("highlight", 800, 20., "e"),
+    ] {
+        view.jump(0);
+        let search = Search::find(&text, query);
         let mut layout = Duration::ZERO;
         let mut samples = Vec::with_capacity(frames);
         let (mut blocks, mut rows, mut rebuilt) = (0, 0, 0);
+        let (mut marks, mut visible) = (0, 0);
         let mut checksum = 0;
         for _ in 0..frames {
             let raw = egui::RawInput {
@@ -37,10 +44,17 @@ fn scroll_and_redraw() {
                 view.show(ui, &book, &prefs, &search, &[]);
                 layout += before.elapsed();
             });
+            let frame = start.elapsed();
             let current: Vec<_> = out
                 .shapes
                 .iter()
                 .filter_map(|shape| {
+                    if let egui::Shape::Rect(r) = &shape.shape {
+                        marks += 1;
+                        if r.rect.intersect(shape.clip_rect).is_positive() {
+                            visible += 1;
+                        }
+                    }
                     let egui::Shape::Text(t) = &shape.shape else {
                         return None;
                     };
@@ -53,18 +67,20 @@ fn scroll_and_redraw() {
                 .collect();
             blocks += current.len();
             previous = current;
+            let tessellate = Instant::now();
             let primitives = ctx.tessellate(out.shapes, out.pixels_per_point);
-            samples.push(start.elapsed());
+            samples.push(frame + tessellate.elapsed());
             assert!(!primitives.is_empty() && !previous.is_empty());
             assert!(!view.at_end() && !text[view.top_line()].is_empty());
             checksum += view.position();
         }
         assert_eq!(checksum == 0, step == 0.);
+        assert_eq!(visible == 0, query.is_empty());
         let total: Duration = samples.iter().sum();
         samples.sort_unstable();
         let percentile = |n: usize| samples[(n * frames).div_ceil(100) - 1].as_nanos();
         println!(
-            "viewport mode={mode} frames={frames} show_us={} total_us={} p95_ns={} p99_ns={} blocks={blocks} rows={rows} rebuilt={rebuilt} checksum={checksum} end={}",
+            "viewport mode={mode} frames={frames} show_us={} total_us={} p95_ns={} p99_ns={} blocks={blocks} rows={rows} rebuilt={rebuilt} marks={marks} visible={visible} checksum={checksum} end={}",
             layout.as_micros(),
             total.as_micros(),
             percentile(95),

@@ -144,6 +144,9 @@ cargo +stable test --locked -p txtreader-gpui
 从仓库根目录运行。测试使用临时书籍和独立的阅读记录。默认测试会跳过这些计时用例。
 
 ```sh
+for mib in 10 100 500; do
+    TXTREADER_BENCH_MIB=$mib cargo test --release --locked -p txtreader-core --lib desktop::tests::perf::large_book -- --ignored --exact --nocapture
+done
 for mib in 1 10 100; do
     TXTREADER_BENCH_MIB=$mib cargo test --release --locked -p txtreader-core --lib desktop::tests::perf::reading_session -- --ignored --exact --nocapture
 done
@@ -151,11 +154,13 @@ cargo test --release --locked -p txtreader-core --lib desktop::tests::perf::high
 cargo test --release --locked -p txtreader --bin txtreader viewport::bench::scroll_and_redraw -- --ignored --exact --nocapture
 ```
 
+- `large_book` 生成每章 16 KiB 的 UTF-8 小说。样书写入不计时，通常命中系统页缓存。对不超过 128 MiB 的文件，`open_us` 从提交打开请求计到首屏快照就绪，`locate_us` 从提交搜索计到显示书尾唯一命中。更大的文件只检查是否拒绝打开。
+- 同一测试独立测量内存文本的自动分章、常见单字搜索和唯一短语搜索，分别输出 `parse_us`、`frequent_us` 和 `unique_us`。测试会核对每章偏移、命中数和书尾命中位置。500 MiB 仅用于验证文件限制和测试内存算法。
 - `reading_session` 从提交打开请求计到共享核心完成后台任务并生成首屏快照，包含阅读记录写入。另测 2,000 次空闲刷新，以及提交高频单字后立即换词、定位到书尾唯一结果的耗时。测试规模上限为 128 MiB。
 - `highlighted_page` 对同一张含搜索高亮的页面生成并克隆 5,000 次快照。比较时应核对正文长度与命中数。
-- `scroll_and_redraw` 预热后测量 400 帧静止重绘和 800 帧滚动。`show_us` 是视口绘制累计耗时，`total_us` 还包括 egui 界面处理和 CPU 三角化。`p95_ns` 和 `p99_ns` 为单帧耗时分位数。测试不含 GPU 显示和垂直同步。
+- `scroll_and_redraw` 预热后测量 400 帧静止重绘、800 帧普通滚动和 800 帧搜索高亮滚动。`marks` 和 `visible` 分别统计提交和可见的高亮矩形。`show_us` 是视口绘制累计耗时，`total_us` 还包括 egui 界面处理和 CPU 三角化。`p95_ns` 和 `p99_ns` 为单帧耗时分位数。测试不含 GPU 显示和垂直同步。
 
-比较两个版本时，在同一机器上使用相同的测试代码、工具链和输入，交替运行至少五组。先核对行数、位置校验和与终点，再比较中位数和取值范围。
+比较两个版本时，在同一机器上使用相同的测试代码、工具链和输入，交替运行至少五组。先核对可见高亮数、位置校验和与终点，再比较中位数和取值范围。
 
 ### Linux 桌面性能对比
 

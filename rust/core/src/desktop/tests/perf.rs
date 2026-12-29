@@ -82,3 +82,91 @@ fn highlighted_page() {
         start.elapsed().as_micros()
     );
 }
+
+#[test]
+#[ignore = "release multi-chapter benchmark"]
+fn large_book() {
+    use std::fmt::Write;
+
+    const CHAPTER_BYTES: usize = 16 * 1024;
+    const LINE: &str = "渡口的风吹过水面，船头灯火轻轻摇晃。远处有一座小桥，岸边有人正等着归船。\n";
+    const END: &str = "抵达终点🌉";
+    let mib = std::env::var("TXTREADER_BENCH_MIB").map_or(10, |s| s.parse::<usize>().unwrap());
+    assert!((1..=500).contains(&mib));
+    let bytes = mib << 20;
+    let count = bytes / CHAPTER_BYTES;
+    let mut text = String::with_capacity(bytes);
+    let mut lines = 0;
+    for chapter in 1..=count {
+        writeln!(text, "第{chapter}章 夜航").unwrap();
+        let suffix = if chapter == count { END } else { "" };
+        let end = chapter * CHAPTER_BYTES - 1 - suffix.len();
+        while text.len() + LINE.len() <= end {
+            text.push_str(LINE);
+            lines += 1;
+        }
+        text.extend(std::iter::repeat_n(' ', end - text.len()));
+        writeln!(text, "{suffix}").unwrap();
+    }
+    assert_eq!(text.len(), bytes);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("夜航.txt");
+    std::fs::write(&path, &text).unwrap();
+    if mib <= 128 {
+        let mut d = session(dir.path());
+        let start = Instant::now();
+        d.dispatch(Open(path));
+        let first = d.screen();
+        let open = start.elapsed();
+        assert!(
+            first.loaded && first.body.contains("第1章 夜航"),
+            "{}",
+            first.status
+        );
+        let start = Instant::now();
+        d.dispatch(Search(END.into()));
+        let last = d.screen();
+        let locate = start.elapsed();
+        assert_eq!(last.search_label, "1 / 1");
+        assert!(last.body.contains(END) && last.active_hit.is_some());
+        assert!(
+            last.status.contains(&format!("第 {count} / {count} 章")),
+            "{}",
+            last.status
+        );
+        println!(
+            "file mib={mib} open_us={} locate_us={}",
+            open.as_micros(),
+            locate.as_micros()
+        );
+    } else {
+        assert!(matches!(
+            book::Book::open(&path, "", None),
+            Err(book::BookError::TooLarge)
+        ));
+        println!("file mib={mib} rejected=TooLarge");
+    }
+
+    let start = Instant::now();
+    let chapters = book::chapters(&text, "").unwrap();
+    let parse = start.elapsed();
+    assert_eq!(chapters.len(), count);
+    for (i, chapter) in chapters.iter().enumerate() {
+        assert_eq!(chapter.offset, i * CHAPTER_BYTES);
+    }
+    let start = Instant::now();
+    let dense = crate::search::Search::find(&text, "的");
+    let frequent = start.elapsed();
+    assert_eq!(dense.hits.len(), lines);
+    let start = Instant::now();
+    let rare = crate::search::Search::find(&text, END);
+    let unique = start.elapsed();
+    assert_eq!(rare.hits.len(), 1);
+    assert_eq!(rare.active(), Some(bytes - END.len() - 1));
+    println!(
+        "memory mib={mib} chapters={count} hits={lines} parse_us={} frequent_us={} unique_us={}",
+        parse.as_micros(),
+        frequent.as_micros(),
+        unique.as_micros()
+    );
+}
