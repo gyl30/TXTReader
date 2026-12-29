@@ -219,7 +219,12 @@ class test_text : public QObject
         QCOMPARE(QByteArray::fromStdString(loaded.encoding), QByteArray("UTF-8"));
     }
 
-    void normalizes_newlines() { QCOMPARE(encoding::decode_text("a\r\nb\rc\n").text, QString("a\nb\nc\n")); }
+    void normalizes_newlines()
+    {
+        QCOMPARE(encoding::decode_text("a\r\nb\rc\n").text, QString("a\nb\nc\n"));
+        QCOMPARE(encoding::decode_text("\r\r\n\r\n\n尾\r").text, QStringLiteral("\n\n\n\n尾\n"));
+        QCOMPARE(encoding::decode_text(QByteArrayLiteral("甲\r\n\0乙\r\n丙")).text, QStringLiteral("甲\n\0乙\n丙"));
+    }
 
     void reports_unreadable_file() { QVERIFY(!encoding::load_text_file("/nonexistent/novel.txt").error.isEmpty()); }
 

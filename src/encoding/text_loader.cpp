@@ -100,6 +100,33 @@ static QString convert_to_unicode(const QByteArray& data, const std::string& enc
     }
 }
 
+static void normalize_newlines(QString& text)
+{
+    const qsizetype first_cr = text.indexOf(u'\r');
+    if (first_cr < 0)
+    {
+        return;
+    }
+
+    QChar* chars = text.data();
+    const qsizetype size = text.size();
+    qsizetype written = first_cr;
+    for (qsizetype read = first_cr; read < size; ++read)
+    {
+        QChar ch = chars[read];
+        if (ch == u'\r')
+        {
+            ch = u'\n';
+            if (read + 1 < size && chars[read + 1] == u'\n')
+            {
+                ++read;
+            }
+        }
+        chars[written++] = ch;
+    }
+    text.truncate(written);
+}
+
 LoadedText decode_text(const QByteArray& data)
 {
     LoadedText result;
@@ -110,11 +137,7 @@ LoadedText decode_text(const QByteArray& data)
     {
         result.text.remove(0, 1);
     }
-    if (result.text.contains('\r'))
-    {
-        result.text.replace("\r\n", "\n");
-        result.text.replace('\r', '\n');
-    }
+    normalize_newlines(result.text);
     return result;
 }
 
