@@ -614,6 +614,29 @@ class test_reader : public QObject
         QCOMPARE(view.reading_position().offset, 1);
     }
 
+    void centered_jumps_keep_the_target_line_across_mixed_paragraphs()
+    {
+        novel_view view;
+        view.resize(760, 500);
+        view.set_reading_style({});
+        view.show();
+        QString text;
+        QList<qsizetype> starts;
+        for (int i = 0; i < 2000; ++i)
+        {
+            starts.append(text.size());
+            text += QString::number(i) + QString(i % 173, i % 2 ? QChar(u'山') : QChar(u'i')) + '\n';
+        }
+        view.append_chapter_content(0, text, false);
+        for (int i = 0; i < 40; ++i)
+        {
+            const auto target = starts.at(100 + i * 257 % 1800);
+            QVERIFY(view.scroll_to_center({0, target}));
+            view.scroll_by_pages(0.5);
+            QCOMPARE(view.reading_position().offset, target);
+        }
+    }
+
     void unbroken_text_preserves_selection_highlight_and_anchor()
     {
         novel_view view;

@@ -69,8 +69,8 @@ class reading_layout
     [[nodiscard]] qreal prepare_viewport(qreal top, int height);
 
    private:
-    qreal prepare_blocks(qsizetype index, qreal offset, int height, bool at_end);
-    void position_blocks();
+    qreal prepare_neighbors(qsizetype index, qreal offset, int height, bool changed);
+    void position_blocks(qsizetype first = 0);
     void initialize_height(reading_block& block);
     bool measure(reading_block& block);
 

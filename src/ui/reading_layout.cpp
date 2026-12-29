@@ -7,6 +7,7 @@
 using txtreader::parser::ChapterPosition;
 
 static constexpr qsizetype kBlockSize = 8192;
+static constexpr qsizetype kParagraphGroupSize = 2048;
 static constexpr int kBlockParagraphs = 128;
 static constexpr qsizetype kMaxHeadingLength = 60;
 static const QString kIndent = QStringLiteral("　　");
@@ -83,8 +84,8 @@ void reading_layout::insert_chapter(int chapter_index, const QString& content, b
             const qsizetype offset = text.data() - content.constData();
             const bool continues = text.size() > 2 * kBlockSize;
             const auto length = continues ? split_paragraph(text) : text.size();
-            if (chapter.isEmpty() || chapter.last().paragraph_count >= kBlockParagraphs || offset + length - chapter.last().start > kBlockSize ||
-                continuation || continues)
+            if (chapter.isEmpty() || chapter.last().paragraph_count >= kBlockParagraphs ||
+                offset + length - chapter.last().start > kParagraphGroupSize || continuation || continues)
             {
                 const bool heading = has_heading && chapter.isEmpty() && text.size() <= kMaxHeadingLength;
                 chapter.append({chapter_index, content, offset, offset, 0, heading, continuation});
@@ -156,13 +157,13 @@ void reading_layout::trim_after(qreal bottom)
 
 qreal reading_layout::height() const { return blocks_.isEmpty() ? 0 : blocks_.last().y + blocks_.last().height; }
 
-void reading_layout::position_blocks()
+void reading_layout::position_blocks(qsizetype first)
 {
-    qreal y = 0;
-    for (auto& block : blocks_)
+    qreal y = first == 0 ? 0 : blocks_[first].y;
+    for (auto it = blocks_.begin() + first, end = blocks_.end(); it != end; ++it)
     {
-        block.y = y;
-        y += block.height;
+        it->y = y;
+        y += it->height;
     }
 }
 
@@ -257,9 +258,10 @@ bool reading_layout::measure(reading_block& block)
     {
         return false;
     }
+    const auto estimate = block.height;
     block.height = layout(block).height;
     block.measured = true;
-    return true;
+    return block.height != estimate;
 }
 
 // 前后各预排一屏，实测高度替代估算时保持当前块在视口中的位置。
@@ -271,14 +273,10 @@ qreal reading_layout::prepare_viewport(qreal top, int height)
     }
     const bool at_end = top > 0 && top + 0.5 >= this->height() - height;
     const auto index = at_end ? blocks_.size() - 1 : index_at(top);
-    return prepare_blocks(index, top - blocks_[index].y, height, at_end);
-}
-
-qreal reading_layout::prepare_blocks(qsizetype index, qreal offset, int height, bool at_end)
-{
     auto& anchor = blocks_[index];
+    qreal offset = top - anchor.y;
     const qreal old_height = anchor.height;
-    bool changed = measure(anchor);
+    const bool changed = measure(anchor);
     if (changed && old_height > 0)
     {
         offset *= anchor.height / old_height;
@@ -287,11 +285,19 @@ qreal reading_layout::prepare_blocks(qsizetype index, qreal offset, int height, 
     {
         offset = anchor.height - height;
     }
+    return prepare_neighbors(index, offset, height, changed);
+}
+
+qreal reading_layout::prepare_neighbors(qsizetype index, qreal offset, int height, bool changed)
+{
+    const auto& anchor = blocks_[index];
     qreal above = offset;
-    for (auto i = index; i > 0 && above < height; --i)
+    auto first = index;
+    while (first > 0 && above < height)
     {
-        changed |= measure(blocks_[i - 1]);
-        above += blocks_[i - 1].height;
+        auto& previous = blocks_[--first];
+        changed |= measure(previous);
+        above += previous.height;
     }
     qreal below = anchor.height - offset;
     for (auto i = index + 1; i < blocks_.size() && below < 2 * height; ++i)
@@ -301,7 +307,7 @@ qreal reading_layout::prepare_blocks(qsizetype index, qreal offset, int height, 
     }
     if (changed)
     {
-        position_blocks();
+        position_blocks(first);
     }
     return anchor.y + offset;
 }
@@ -326,10 +332,10 @@ qreal reading_layout::line_top(const ChapterPosition& position, int viewport_hei
     {
         return it->y;
     }
-    // 居中跳转时，目标行上方可能包含尚未测量的块。
-    prepare_blocks(it - blocks_.begin(), 0, viewport_height, false);
+    const bool changed = measure(*it);
     const auto& para = layout(*it).at_offset(position.offset);
     const auto offset = std::clamp<qsizetype>(position.offset - para.source_offset, 0, para.text_layout->text().size() - para.indent_length);
     const auto line = para.text_layout->lineForTextPosition(int(offset) + para.indent_length);
-    return it->y + para.y + (offset && line.isValid() ? line.y() : 0);
+    const qreal y = para.y + (offset && line.isValid() ? line.y() : 0);
+    return prepare_neighbors(it - blocks_.begin(), y, viewport_height, changed);
 }
