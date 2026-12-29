@@ -3,6 +3,7 @@
 #include <QtTest>
 #include <boost/locale.hpp>
 
+#include "src/encoding/encoding_detector.h"
 #include "src/encoding/file_name_repair.h"
 #include "src/encoding/text_loader.h"
 #include "src/parser/chapter_parser.h"
@@ -217,6 +218,29 @@ class test_text : public QObject
         const auto loaded = encoding::decode_text((line + "\r\n" + line + "\r" + line + "\n").toUtf8());
         QCOMPARE(loaded.text, (line + "\n").repeated(3));
         QCOMPARE(QByteArray::fromStdString(loaded.encoding), QByteArray("UTF-8"));
+    }
+
+    void decodes_large_utf8_text()
+    {
+        const QString text = QString(5000, '=') + kSentence.repeated(20000) + QStringLiteral("𠀀\0尾\uFEFF🛶");
+        const auto detected = encoding::detect_encoding(text.toUtf8());
+        QCOMPARE(QByteArray::fromStdString(detected.name), QByteArray("UTF-8"));
+        QCOMPARE(detected.decoded, text);
+    }
+
+    void rejects_invalid_utf8_after_large_valid_prefix()
+    {
+        const QByteArray prefix = kSentence.toUtf8().repeated(20000);
+        for (const auto& tail : {QByteArray("\xE4\xB8"), QByteArray("\xED\xA0\x80"), QByteArray("\xC0\xAF")})
+        {
+            QVERIFY(encoding::detect_encoding(prefix + tail).decoded.isNull());
+        }
+    }
+
+    void falls_back_to_gb18030_for_large_text()
+    {
+        const QString text = kSentence.repeated(24000);
+        QCOMPARE(encoding::decode_text(encode(text, "GB18030")).text, text);
     }
 
     void normalizes_newlines()

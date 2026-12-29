@@ -22,6 +22,7 @@ include_directories(${Boost_INCLUDE_DIRS})
 message(STATUS "Found Boost:    V${Boost_VERSION} (in ${Boost_DIR})")
 
 find_package(Iconv REQUIRED)
+find_package(ICU QUIET COMPONENTS uc)
 
 find_package(uchardet REQUIRED)
 message(STATUS "Found uchardet: V${uchardet_VERSION} (in ${uchardet_DIR})")
@@ -52,6 +53,11 @@ target_link_libraries(encoding_detector
     uchardet::libuchardet
     ${Boost_LIBRARIES}
 )
+
+if(ICU_FOUND)
+    target_link_libraries(encoding_detector PRIVATE ICU::uc)
+    target_compile_definitions(encoding_detector PRIVATE TXTREADER_HAS_ICU)
+endif()
 
 add_library(chapter_parser STATIC
     src/parser/chapter_parser.cpp

@@ -1,11 +1,15 @@
 #include "encoding_detector.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <type_traits>
 
 #include <QStringDecoder>
 #include <uchardet/uchardet.h>
+#ifdef TXTREADER_HAS_ICU
+#include <unicode/ustring.h>
+#endif
 
 #include "../../log.h"
 
@@ -42,8 +46,45 @@ static std::string encoding_from_bom(const QByteArray& data)
     return {};
 }
 
+static bool non_ascii(unsigned char byte) { return byte >= 0x80; }
+
+#ifdef TXTREADER_HAS_ICU
+// Qt 处理 ASCII 更快。避开可能很长的文件头，在正文的三处取样。
+static bool prefer_icu_utf8(const QByteArray& data)
+{
+    if (data.size() < 1024 * 1024 || data.size() > INT32_MAX)
+    {
+        return false;
+    }
+    constexpr qsizetype block_size = 1024;
+    qsizetype high_bytes = 0;
+    for (int i = 1; i <= 3; ++i)
+    {
+        const char* block = data.constData() + (data.size() / 4) * i;
+        high_bytes += std::count_if(block, block + block_size, non_ascii);
+    }
+    return high_bytes > 3 * block_size / 2;
+}
+#endif
+
 static QString decode_valid_utf8(const QByteArray& data)
 {
+#ifdef TXTREADER_HAS_ICU
+    if (prefer_icu_utf8(data))
+    {
+        const auto size = static_cast<int32_t>(data.size());
+        QString decoded(size, Qt::Uninitialized);
+        int32_t written = 0;
+        UErrorCode error = U_ZERO_ERROR;
+        u_strFromUTF8(reinterpret_cast<UChar*>(decoded.data()), size, &written, data.constData(), size, &error);
+        if (U_FAILURE(error))
+        {
+            return {};
+        }
+        decoded.truncate(written);
+        return decoded;
+    }
+#endif
     QStringDecoder decoder(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
     const QString decoded = decoder(data);
     return decoder.hasError() ? QString() : decoded;
@@ -196,7 +237,7 @@ DetectedEncoding detect_encoding(const QByteArray& data)
     }
 
     // 文件开头可能是很长的英文或分隔线，从第一个非 ASCII 字节开始取样才有判断依据。
-    const auto first_non_ascii = std::find_if(data.begin(), data.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80; });
+    const auto first_non_ascii = std::find_if(data.begin(), data.end(), non_ascii);
     const bool ascii_only = first_non_ascii == data.end();
     if (!ascii_only)
     {
