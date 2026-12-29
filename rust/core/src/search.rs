@@ -231,7 +231,12 @@ mod tests {
 
     #[test]
     fn large_search_preserves_non_overlapping_utf8_matches() {
-        let text = "月".repeat(21_847) + "🌊沿岸" + &"月".repeat(100_001) + "🌙月亮";
+        let text = "月".repeat(21_847)
+            + "🌊沿岸"
+            + &"月".repeat(100_001)
+            + "🌙月亮"
+            + &"山".repeat(48_000)
+            + "月月🌊沿岸月月月";
         for query in [
             "🌊沿岸",
             "月月",

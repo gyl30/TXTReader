@@ -42,23 +42,42 @@ impl Hits {
         mut keep_searching: impl FnMut() -> bool,
     ) -> Option<Self> {
         const CHUNK: usize = 64 * 1024;
+        const DENSE_BYTES_PER_HIT: usize = 16;
+        if !keep_searching() {
+            return None;
+        }
         let mut hits = Self::default();
+        if query.is_empty() || query.len() > text.len() {
+            return Some(hits);
+        }
         let mut start = 0;
-        while keep_searching() {
-            if query.is_empty() || start + query.len() > text.len() {
-                return Some(hits);
-            }
+        let finder = memchr::memmem::Finder::new(query);
+        let mut dense = false;
+        while start + query.len() <= text.len() {
             let end = text.ceil_char_boundary(start + query.len() + CHUNK.max(query.len()));
             let mut last_end = start;
-            for (offset, _) in text[start..end].match_indices(query) {
+            let before = hits.len;
+            let mut record = |offset: usize| {
                 let offset = start + offset;
                 hits.push(offset);
                 last_end = offset + query.len();
+            };
+            let chunk = &text[start..end];
+            if dense {
+                chunk
+                    .match_indices(query)
+                    .for_each(|(offset, _)| record(offset));
+            } else {
+                finder.find_iter(chunk.as_bytes()).for_each(record);
             }
+            if !keep_searching() {
+                return None;
+            }
+            dense = hits.len - before > chunk.len() / DENSE_BYTES_PER_HIT;
             let first_unchecked = text.ceil_char_boundary(end - query.len() + 1);
             start = last_end.max(first_unchecked);
         }
-        None
+        Some(hits)
     }
 
     fn push(&mut self, offset: usize) {

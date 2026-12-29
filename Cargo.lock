@@ -13030,6 +13030,7 @@ dependencies = [
  "fancy-regex",
  "fastrand",
  "ksni",
+ "memchr",
  "mundy",
  "percent-encoding",
  "regex",
