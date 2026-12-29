@@ -555,6 +555,185 @@ class test_reader : public QObject
         QTRY_VERIFY(!r.view->needs_next_chapter());
     }
 
+    void large_chapter_keeps_offsets_on_jump_resize_and_scroll()
+    {
+        novel_view view;
+        view.resize(840, 400);
+        reading_style style;
+        style.font = QFont("Noto Sans CJK SC", 15);
+        style.max_chars_per_line = 24;
+        view.set_reading_style(style);
+        view.show();
+        const QString paragraph = "　短段落。\n\n";
+        const auto text = paragraph.repeated(35000);
+        view.append_chapter_content(0, text, false);
+        const auto target = paragraph.size() * 30000 + 1;
+        QVERIFY(view.scroll_to_top({0, target}));
+        QCOMPARE(view.top_line().start.offset, target);
+        QCOMPARE(view.top_line().length, 4);
+        view.resize(920, 500);
+        QCOMPARE(view.top_line().start.offset, target);
+
+        auto* bar = view.verticalScrollBar();
+        auto previous = target;
+        for (int direction : {1, -1})
+        {
+            for (int i = 0; i < 500; ++i)
+            {
+                bar->setValue(bar->value() + direction * 25);
+                const auto offset = view.reading_position().offset;
+                const auto distance = direction * (offset - previous);
+                QVERIFY(distance == 0 || distance == paragraph.size());
+                previous = offset;
+            }
+        }
+        QCOMPARE(previous, target);
+        bar->setValue(bar->maximum());
+        QVERIFY(view.reading_position().offset > text.size() - 1000);
+        bar->setValue(0);
+        QCOMPARE(view.reading_position().offset, 1);
+    }
+
+    void unbroken_text_preserves_selection_highlight_and_anchor()
+    {
+        novel_view view;
+        view.resize(710, 460);
+        reading_style style;
+        style.font = QFont("Noto Sans CJK SC", 16);
+        view.set_reading_style(style);
+        view.show();
+        const QString keyword = "风🌙起";
+        const qsizetype target = 8190;
+        const auto text = QString(target, QChar(u'山')) + keyword + QString(240000, QChar(u'月'));
+        view.append_chapter_content(0, text, false);
+        view.set_search_highlight(keyword, {0, target});
+        QVERIFY(view.scroll_to_top({0, target}));
+        const auto first = view.top_line();
+        QVERIFY(first.start.offset <= target && first.start.offset + first.length > target);
+        QVERIFY(!text.at(first.start.offset + first.length).isLowSurrogate());
+        const auto paper = reading_backgrounds().first();
+        const auto image = view.viewport()->grab().toImage();
+        int highlighted_rows = 0;
+        for (int y = 0; y < image.height(); ++y)
+        {
+            for (int x = 0; x < image.width(); ++x)
+            {
+                if (image.pixelColor(x, y) == paper.highlight)
+                {
+                    ++highlighted_rows;
+                    break;
+                }
+            }
+        }
+        QVERIFY(highlighted_rows > 0);
+
+        auto* area = view.viewport();
+        const QPoint left(1, 3);
+        QTest::mousePress(area, Qt::LeftButton, {}, left);
+        QVERIFY(view.scroll_to_top({0, 210000}));
+        const auto end = view.reading_position().offset;
+        QMouseEvent move(QEvent::MouseMove, left, area->mapToGlobal(left), Qt::NoButton, Qt::LeftButton, {});
+        QApplication::sendEvent(area, &move);
+        QTest::mouseRelease(area, Qt::LeftButton, {}, left);
+        QVERIFY(view.has_selected_text());
+        view.copy_selection();
+        QCOMPARE(QApplication::clipboard()->text(), text.mid(first.start.offset, end - first.start.offset));
+
+        view.resize(550, 460);
+        const auto resized = view.top_line();
+        QVERIFY(resized.start.offset <= end && resized.start.offset + resized.length > end);
+        style.font.setPointSize(19);
+        view.set_reading_style(style);
+        const auto enlarged = view.top_line();
+        QVERIFY(enlarged.start.offset <= resized.start.offset && enlarged.start.offset + enlarged.length > resized.start.offset);
+        QVERIFY(view.scroll_to_top(first.start));
+        QCOMPARE(view.reading_position().chapter_index, 0);
+    }
+
+    void repeated_keyword_highlights_current_match_after_wrapping()
+    {
+        novel_view view;
+        view.resize(710, 460);
+        view.set_reading_style({});
+        view.show();
+        view.append_chapter_content(0, QString(30000, QChar(u'山')), false);
+        QVERIFY(view.scroll_to_center({0, 8200}));
+        view.set_search_highlight("山山", {0, 8200});
+        const auto image = view.viewport()->grab().toImage();
+        const auto highlight = reading_backgrounds().first().highlight;
+        int highlighted = 0;
+        for (int y = 0; y < image.height(); ++y)
+        {
+            for (int x = 0; x < image.width(); ++x)
+            {
+                highlighted += image.pixelColor(x, y) == highlight;
+            }
+        }
+        QVERIFY(highlighted > 0);
+    }
+
+    void upward_page_uses_measured_previous_chapter_height()
+    {
+        novel_view view;
+        view.resize(760, 530);
+        view.set_reading_style({});
+        view.show();
+        const QString previous(22000, QChar('i'));
+        const auto current = kSentence.repeated(200);
+        view.append_chapter_content(0, previous, false);
+        view.append_chapter_content(1, current, false);
+        QVERIFY(view.scroll_to_top({1, 0}));
+        view.scroll_by_pages(-1);
+        const auto expected = view.top_line();
+        QCOMPARE(expected.start.chapter_index, 0);
+
+        view.clear_content();
+        view.append_chapter_content(1, current, false);
+        view.scroll_by_pages(-1);
+        view.prepend_chapter_content(0, previous, false);
+        QCOMPARE(view.top_line().start, expected.start);
+        QCOMPARE(view.top_line().length, expected.length);
+    }
+
+    void tall_document_preserves_pixel_scrolling_and_reaches_last_line()
+    {
+        // 放大行距，以少量文字覆盖超过 int 像素的文档。
+        novel_view view;
+        view.resize(760, 530);
+        reading_style style;
+        style.font = QFont("Noto Sans CJK SC", 16);
+        style.line_spacing = 6000;
+        view.set_reading_style(style);
+        view.show();
+        const auto text = QString("山\n").repeated(30000);
+        view.append_chapter_content(0, text, false);
+        view.scroll_to_top({0, text.size()});
+        QCOMPARE(view.reading_position().offset, text.size() - 2);
+        view.scroll_by_lines(-2);
+        QVERIFY(view.reading_position().offset < text.size() - 2);
+        QVERIFY(view.reading_position().offset > text.size() - 20);
+        QVERIFY(view.scroll_to_top({0, 0}));
+        QCOMPARE(view.reading_position().offset, 0);
+    }
+
+    void dragging_above_first_line_selects_from_start()
+    {
+        novel_view view;
+        view.resize(760, 530);
+        view.set_reading_style({});
+        view.show();
+        view.append_chapter_content(0, "山间明月", false);
+        auto* area = view.viewport();
+        QTest::mousePress(area, Qt::LeftButton, {}, QPoint(600, 5));
+        const QPointF above(600, -10);
+        QMouseEvent move(QEvent::MouseMove, above, area->mapToGlobal(above), Qt::NoButton, Qt::LeftButton, {});
+        QApplication::sendEvent(area, &move);
+        QTest::mouseRelease(area, Qt::LeftButton, {}, above.toPoint());
+        QVERIFY(view.has_selected_text());
+        view.copy_selection();
+        QCOMPARE(QApplication::clipboard()->text(), QString("　　山间明月"));
+    }
+
     void search_highlight_is_quick_in_a_book_without_line_breaks()
     {
         reader r;

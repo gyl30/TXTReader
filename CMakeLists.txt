@@ -97,6 +97,7 @@ add_library(txtreader_app STATIC
     app_state.cpp
     main_window.cpp
     novel_view.cpp
+    src/ui/reading_layout.cpp
     novel_manager.cpp
     app_controller.cpp
     settings_manager.cpp

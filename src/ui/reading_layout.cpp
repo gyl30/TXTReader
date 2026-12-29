@@ -1,0 +1,335 @@
+#include "reading_layout.h"
+
+#include <QFontMetricsF>
+#include <QTextBoundaryFinder>
+#include <algorithm>
+
+using txtreader::parser::ChapterPosition;
+
+static constexpr qsizetype kBlockSize = 8192;
+static constexpr int kBlockParagraphs = 128;
+static constexpr qsizetype kMaxHeadingLength = 60;
+static const QString kIndent = QStringLiteral("　　");
+
+std::vector<paragraph_layout>::const_iterator block_layout::at_y(qreal y) const
+{
+    const auto it = std::upper_bound(paragraphs.begin(), paragraphs.end(), y, [](qreal value, const auto& para) { return value < para.y; });
+    return it == paragraphs.begin() ? it : std::prev(it);
+}
+
+const paragraph_layout& block_layout::at_offset(qsizetype offset) const
+{
+    const auto it =
+        std::upper_bound(paragraphs.begin(), paragraphs.end(), offset, [](qsizetype value, const auto& para) { return value < para.source_offset; });
+    return it == paragraphs.begin() ? *it : *std::prev(it);
+}
+
+void reading_layout::clear()
+{
+    blocks_.clear();
+    cache_.clear();
+}
+
+void reading_layout::set_style(const reading_style& style, qreal width)
+{
+    style_ = style;
+    width_ = width;
+    heading_font_ = style.font;
+    heading_font_.setWeight(QFont::Normal);
+    const QFontMetricsF metrics(style.font);
+    line_height_ = metrics.height() * style.line_spacing;
+    chars_per_line_ = std::max(1, int(width / std::max(1.0, metrics.horizontalAdvance("国"))));
+
+    cache_.clear();
+    for (auto& block : blocks_)
+    {
+        initialize_height(block);
+    }
+    position_blocks();
+}
+
+// 过长的单段优先在句末或空格后换行，否则退到附近的字素边界。
+static qsizetype split_paragraph(QStringView text)
+{
+    constexpr qsizetype context = 64;
+    const QString sample = text.mid(kBlockSize - context, context * 2).toString();
+    QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme, sample);
+    finder.setPosition(context);
+    const auto nearest = finder.isAtBoundary() ? context : finder.toPreviousBoundary();
+    for (auto i = nearest; i > 0; i = finder.toPreviousBoundary())
+    {
+        const QChar ch = sample.at(i - 1);
+        if (ch.isSpace() || QStringLiteral("。！？.!?").contains(ch))
+        {
+            return kBlockSize - context + i;
+        }
+    }
+    const auto split = kBlockSize - context + std::max<qsizetype>(0, nearest);
+    return text.at(split).isLowSurrogate() ? split - 1 : split;
+}
+
+void reading_layout::insert_chapter(int chapter_index, const QString& content, bool has_heading, bool prepend)
+{
+    QList<reading_block> chapter;
+    for (qsizetype pos = 0; pos < content.size();)
+    {
+        const auto newline = content.indexOf('\n', pos);
+        const auto end = newline < 0 ? content.size() : newline;
+        auto text = QStringView(content).mid(pos, end - pos).trimmed();
+        pos = end + 1;
+        bool continuation = false;
+        while (!text.isEmpty())
+        {
+            const qsizetype offset = text.data() - content.constData();
+            const bool continues = text.size() > 2 * kBlockSize;
+            const auto length = continues ? split_paragraph(text) : text.size();
+            if (chapter.isEmpty() || chapter.last().paragraph_count >= kBlockParagraphs || offset + length - chapter.last().start > kBlockSize ||
+                continuation || continues)
+            {
+                const bool heading = has_heading && chapter.isEmpty() && text.size() <= kMaxHeadingLength;
+                chapter.append({chapter_index, content, offset, offset, 0, heading, continuation});
+            }
+            auto& block = chapter.last();
+            ++block.paragraph_count;
+            block.end = offset + length;
+            block.continues = continues;
+            text = text.mid(length);
+            continuation = true;
+        }
+    }
+    if (chapter.isEmpty())
+    {
+        chapter.append({chapter_index, content});
+    }
+    for (auto& block : chapter)
+    {
+        initialize_height(block);
+    }
+    if (prepend)
+    {
+        for (auto it = chapter.rbegin(); it != chapter.rend(); ++it)
+        {
+            blocks_.prepend(std::move(*it));
+        }
+    }
+    else
+    {
+        blocks_.append(std::move(chapter));
+    }
+    position_blocks();
+}
+
+void reading_layout::trim_before(qreal top)
+{
+    qsizetype remove = 0;
+    for (qsizetype i = 1; i < blocks_.size() && blocks_[i].y < top; ++i)
+    {
+        if (blocks_[i].chapter_index != blocks_[i - 1].chapter_index)
+        {
+            remove = i;
+        }
+    }
+    if (remove > 0)
+    {
+        blocks_.remove(0, remove);
+        position_blocks();
+    }
+}
+
+void reading_layout::trim_after(qreal bottom)
+{
+    while (!blocks_.isEmpty() && blocks_.last().y > bottom)
+    {
+        const auto last = blocks_.last().chapter_index;
+        auto first = blocks_.size() - 1;
+        while (first > 0 && blocks_[first - 1].chapter_index == last)
+        {
+            --first;
+        }
+        if (first == 0 || blocks_[first].y <= bottom)
+        {
+            return;
+        }
+        blocks_.resize(first);
+    }
+}
+
+qreal reading_layout::height() const { return blocks_.isEmpty() ? 0 : blocks_.last().y + blocks_.last().height; }
+
+void reading_layout::position_blocks()
+{
+    qreal y = 0;
+    for (auto& block : blocks_)
+    {
+        block.y = y;
+        y += block.height;
+    }
+}
+
+qsizetype reading_layout::index_at(qreal y) const
+{
+    const auto it = std::upper_bound(blocks_.begin(), blocks_.end(), y, [](qreal value, const auto& block) { return value < block.y; });
+    return std::max<qsizetype>(0, it - blocks_.begin() - 1);
+}
+
+QList<paragraph_text> reading_block::texts() const
+{
+    QList<paragraph_text> result;
+    result.reserve(paragraph_count);
+    auto rest = QStringView(content).mid(start, end - start);
+    while (!rest.isEmpty())
+    {
+        const auto newline = rest.indexOf('\n');
+        auto text = newline < 0 ? rest : rest.left(newline);
+        rest = newline < 0 ? QStringView{} : rest.mid(newline + 1);
+        const bool first = result.empty();
+        if (!first || (!continuation && !continues))
+        {
+            text = text.trimmed();
+        }
+        if (text.isEmpty())
+        {
+            continue;
+        }
+        const QString indent = first && continuation ? QString{} : kIndent;
+        result.append({text.data() - content.constData(), int(indent.size()), indent + text.toString()});
+    }
+    return result;
+}
+
+const block_layout& reading_layout::layout(const reading_block& block) const
+{
+    const auto key = qMakePair(block.chapter_index, block.start);
+    if (const auto* cached = cache_.object(key))
+    {
+        return *cached;
+    }
+    auto result = std::make_unique<block_layout>();
+    result->paragraphs.reserve(block.paragraph_count);
+    for (const auto& para : block.texts())
+    {
+        const bool heading = block.heading && para.source_offset == block.start;
+        auto layout = std::make_unique<QTextLayout>(para.text, heading ? heading_font_ : style_.font);
+        QTextOption option;
+        option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        layout->setTextOption(option);
+        layout->setCacheEnabled(true);
+        const qreal y = result->height;
+        layout->beginLayout();
+        while (true)
+        {
+            QTextLine line = layout->createLine();
+            if (!line.isValid())
+            {
+                break;
+            }
+            line.setLineWidth(width_);
+            line.setPosition(QPointF(0, result->height - y));
+            result->height += line.height() * style_.line_spacing;
+        }
+        layout->endLayout();
+        result->paragraphs.push_back({std::move(layout), para.source_offset, para.indent_length, heading, y});
+        if (!block.continues)
+        {
+            result->height += style_.font.pointSizeF();
+        }
+    }
+    auto* cached = result.release();
+    cache_.insert(key, cached);
+    return *cached;
+}
+
+void reading_layout::initialize_height(reading_block& block)
+{
+    block.measured = false;
+    if (block.content.size() <= 2 * kBlockSize)
+    {
+        measure(block);
+        return;
+    }
+    const auto lines = std::max<qsizetype>(block.paragraph_count, (block.end - block.start + chars_per_line_ - 1) / chars_per_line_);
+    block.height = lines * line_height_ + (block.paragraph_count - int(block.continues)) * style_.font.pointSizeF();
+}
+
+bool reading_layout::measure(reading_block& block)
+{
+    if (block.measured)
+    {
+        return false;
+    }
+    block.height = layout(block).height;
+    block.measured = true;
+    return true;
+}
+
+// 前后各预排一屏，实测高度替代估算时保持当前块在视口中的位置。
+qreal reading_layout::prepare_viewport(qreal top, int height)
+{
+    if (blocks_.isEmpty())
+    {
+        return top;
+    }
+    const bool at_end = top > 0 && top + 0.5 >= this->height() - height;
+    const auto index = at_end ? blocks_.size() - 1 : index_at(top);
+    return prepare_blocks(index, top - blocks_[index].y, height, at_end);
+}
+
+qreal reading_layout::prepare_blocks(qsizetype index, qreal offset, int height, bool at_end)
+{
+    auto& anchor = blocks_[index];
+    const qreal old_height = anchor.height;
+    bool changed = measure(anchor);
+    if (changed && old_height > 0)
+    {
+        offset *= anchor.height / old_height;
+    }
+    if (at_end)
+    {
+        offset = anchor.height - height;
+    }
+    qreal above = offset;
+    for (auto i = index; i > 0 && above < height; --i)
+    {
+        changed |= measure(blocks_[i - 1]);
+        above += blocks_[i - 1].height;
+    }
+    qreal below = anchor.height - offset;
+    for (auto i = index + 1; i < blocks_.size() && below < 2 * height; ++i)
+    {
+        changed |= measure(blocks_[i]);
+        below += blocks_[i].height;
+    }
+    if (changed)
+    {
+        position_blocks();
+    }
+    return anchor.y + offset;
+}
+
+qreal reading_layout::line_top(const ChapterPosition& position, int viewport_height)
+{
+    auto it = std::upper_bound(
+        blocks_.begin(),
+        blocks_.end(),
+        position,
+        [](const auto& pos, const auto& block)
+        { return pos.chapter_index < block.chapter_index || (pos.chapter_index == block.chapter_index && pos.offset < block.start); });
+    if (it != blocks_.begin() && std::prev(it)->chapter_index == position.chapter_index)
+    {
+        --it;
+    }
+    if (it == blocks_.end() || it->chapter_index != position.chapter_index)
+    {
+        return 0;
+    }
+    if (!it->paragraph_count)
+    {
+        return it->y;
+    }
+    // 居中跳转时，目标行上方可能包含尚未测量的块。
+    prepare_blocks(it - blocks_.begin(), 0, viewport_height, false);
+    const auto& para = layout(*it).at_offset(position.offset);
+    const auto offset = std::clamp<qsizetype>(position.offset - para.source_offset, 0, para.text_layout->text().size() - para.indent_length);
+    const auto line = para.text_layout->lineForTextPosition(int(offset) + para.indent_length);
+    return it->y + para.y + (offset && line.isValid() ? line.y() : 0);
+}
