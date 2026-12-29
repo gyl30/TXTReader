@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstring>
 #include <exception>
 #include <memory>
 #include <type_traits>
@@ -127,12 +128,8 @@ static void normalize_newlines(QString& text)
     text.truncate(written);
 }
 
-LoadedText decode_text(const QByteArray& data)
+static LoadedText normalize_text(LoadedText result)
 {
-    LoadedText result;
-    auto detected = detect_encoding(data);
-    result.encoding = std::move(detected.name);
-    result.text = detected.decoded.isNull() ? convert_to_unicode(data, result.encoding) : std::move(detected.decoded);
     if (result.text.startsWith(QChar(0xFEFF)))
     {
         result.text.remove(0, 1);
@@ -141,23 +138,95 @@ LoadedText decode_text(const QByteArray& data)
     return result;
 }
 
-LoadedText load_text_file(const QString& file_path)
+LoadedText decode_text(const QByteArray& data)
+{
+    auto detected = detect_encoding(data);
+    if (detected.decoded.isNull())
+    {
+        detected.decoded = convert_to_unicode(data, detected.name);
+    }
+    return normalize_text({std::move(detected.decoded), std::move(detected.name), {}});
+}
+
+static constexpr qsizetype kBlockSize = 2 * 1024 * 1024;
+
+static QString try_read_utf8(QFile& file, qsizetype size)
+{
+    QByteArray block(kBlockSize, Qt::Uninitialized);
+    QString text;
+    qsizetype carry = 0;
+    qsizetype remaining = size;
+    while (remaining > 0)
+    {
+        const qsizetype count = std::min(remaining, kBlockSize - carry);
+        if (file.read(block.data() + carry, count) != count)
+        {
+            return {};
+        }
+        QByteArrayView bytes(block.constData(), carry + count);
+        if (remaining == size)
+        {
+            // 有零字节时可能是 UTF-16，纯 ASCII 样本也可能是旧编码，保留原有探测顺序。
+            if (bytes.contains('\0') || std::none_of(bytes.begin(), bytes.end(), [](unsigned char ch) { return ch >= 0x80; }))
+            {
+                return {};
+            }
+            if (bytes.startsWith("\xEF\xBB\xBF"))
+            {
+                bytes = bytes.sliced(3);
+            }
+            text.reserve(size);
+        }
+        remaining -= count;
+
+        // 非末块的最后一个字符可能不完整，连同起始字节移到下一块。
+        carry = 0;
+        if (remaining > 0)
+        {
+            carry = 1;
+            while (carry < 4 && (bytes[bytes.size() - carry] & 0xC0) == 0x80)
+            {
+                ++carry;
+            }
+        }
+        const QString decoded = decode_valid_utf8(bytes.chopped(carry));
+        if (decoded.isNull())
+        {
+            return {};
+        }
+        text += decoded;
+        std::memmove(block.data(), bytes.end() - carry, carry);
+    }
+    if (!file.atEnd())
+    {
+        return {};
+    }
+    return text;
+}
+
+static LoadedText read_text(QFile& file)
 {
     constexpr qint64 max_bytes = 128 * 1024 * 1024;
-    const QFileInfo info(file_path);
-    if (info.exists() && !info.isFile())
-    {
-        return {{}, {}, QStringLiteral("请选择普通文本文件")};
-    }
-    QFile file(file_path);
-    if (!file.open(QIODevice::ReadOnly))
-    {
-        return {{}, {}, file.errorString()};
-    }
     const qint64 size = file.size();
     if (size > max_bytes)
     {
         return {{}, {}, QStringLiteral("文件大小超过 128 MiB")};
+    }
+    if (size > kBlockSize && !file.isSequential())
+    {
+        QString text = try_read_utf8(file, size);
+        if (file.error() != QFileDevice::NoError)
+        {
+            return {{}, {}, file.errorString()};
+        }
+        if (!text.isNull())
+        {
+            return normalize_text({std::move(text), "UTF-8", {}});
+        }
+        if (!file.seek(0))
+        {
+            return {{}, {}, file.errorString()};
+        }
     }
     QByteArray data = file.read(size);
     if (!file.atEnd() && file.error() == QFileDevice::NoError)
@@ -172,7 +241,26 @@ LoadedText load_text_file(const QString& file_path)
     {
         return {{}, {}, QStringLiteral("文件大小超过 128 MiB")};
     }
-    auto loaded = decode_text(data);
+    return decode_text(data);
+}
+
+LoadedText load_text_file(const QString& file_path)
+{
+    const QFileInfo info(file_path);
+    if (info.exists() && !info.isFile())
+    {
+        return {{}, {}, QStringLiteral("请选择普通文本文件")};
+    }
+    QFile file(file_path);
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        return {{}, {}, file.errorString()};
+    }
+    auto loaded = read_text(file);
+    if (!loaded.error.isEmpty())
+    {
+        return loaded;
+    }
     if (QStringView(loaded.text).trimmed().isEmpty())
     {
         return {{}, {}, QStringLiteral("文件没有正文")};

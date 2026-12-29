@@ -228,6 +228,50 @@ class test_text : public QObject
         QCOMPARE(detected.decoded, text);
     }
 
+    void loads_large_utf8_files_data()
+    {
+        QTest::addColumn<QByteArray>("prefix");
+        QTest::addColumn<QString>("middle");
+        QTest::newRow("split emoji") << QByteArray() << QStringLiteral("🛶");
+        QTest::newRow("split han with bom") << QByteArray("\xEF\xBB\xBF") << QStringLiteral("夜");
+        QTest::newRow("interior bom") << QByteArray() << QStringLiteral("\uFEFF");
+        QTest::newRow("split newline") << QByteArray("\xEF\xBB\xBF") << QStringLiteral("\r\n");
+    }
+
+    void loads_large_utf8_files()
+    {
+        QFETCH(QByteArray, prefix);
+        QFETCH(QString, middle);
+        const QString start = "序" + QString(2 * 1024 * 1024 - 3 - prefix.size() - 1, '=');
+        const QString end = kSentence.repeated(30000);
+        const QByteArray bytes = prefix + (start + middle + end).toUtf8();
+        QTemporaryFile file;
+        QVERIFY(file.open());
+        QCOMPARE(file.write(bytes), bytes.size());
+        QVERIFY(file.flush());
+        const auto loaded = encoding::load_text_file(file.fileName());
+        QVERIFY(loaded.error.isEmpty());
+        QCOMPARE(QByteArray::fromStdString(loaded.encoding), QByteArray("UTF-8"));
+        QCOMPARE(loaded.text, start + (middle == "\r\n" ? QStringLiteral("\n") : middle) + end);
+    }
+
+    void falls_back_after_damaged_utf8_tail()
+    {
+        const QByteArray body = kSentence.toUtf8().repeated(30000);
+        for (const auto& bytes : {body + "\xE4\xB8", "\xEF\xBB\xBF" + body + "\xF0\x9F", encode(kSentence.repeated(50000), "GB18030")})
+        {
+            QTemporaryFile file;
+            QVERIFY(file.open());
+            QCOMPARE(file.write(bytes), bytes.size());
+            QVERIFY(file.flush());
+            const auto loaded = encoding::load_text_file(file.fileName());
+            const auto expected = encoding::decode_text(bytes);
+            QVERIFY(loaded.error.isEmpty());
+            QCOMPARE(loaded.encoding, expected.encoding);
+            QCOMPARE(loaded.text, expected.text);
+        }
+    }
+
     void rejects_invalid_utf8_after_large_valid_prefix()
     {
         const QByteArray prefix = kSentence.toUtf8().repeated(20000);

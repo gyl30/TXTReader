@@ -50,7 +50,7 @@ static bool non_ascii(unsigned char byte) { return byte >= 0x80; }
 
 #ifdef TXTREADER_HAS_ICU
 // Qt 处理 ASCII 更快。避开可能很长的文件头，在正文的三处取样。
-static bool prefer_icu_utf8(const QByteArray& data)
+static bool prefer_icu_utf8(QByteArrayView data)
 {
     if (data.size() < 1024 * 1024 || data.size() > INT32_MAX)
     {
@@ -67,7 +67,7 @@ static bool prefer_icu_utf8(const QByteArray& data)
 }
 #endif
 
-static QString decode_valid_utf8(const QByteArray& data)
+QString decode_valid_utf8(QByteArrayView data)
 {
 #ifdef TXTREADER_HAS_ICU
     if (prefer_icu_utf8(data))
@@ -85,7 +85,7 @@ static QString decode_valid_utf8(const QByteArray& data)
         return decoded;
     }
 #endif
-    QStringDecoder decoder(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
+    QStringDecoder decoder(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless | QStringDecoder::Flag::ConvertInitialBom);
     const QString decoded = decoder(data);
     return decoder.hasError() ? QString() : decoded;
 }
