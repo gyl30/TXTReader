@@ -30,10 +30,11 @@ static const char* kAutoScrollSpeed = "auto_scroll_speed";
 static QFont default_font(qreal font_size)
 {
     const QStringList preferred_families = {"Microsoft YaHei UI", "Noto Sans CJK SC", "PingFang SC", "WenQuanYi Zen Hei"};
+    const auto families = QFontDatabase::families();
 
     for (const QString& family : preferred_families)
     {
-        if (QFontDatabase::families().contains(family, Qt::CaseInsensitive))
+        if (families.contains(family, Qt::CaseInsensitive))
         {
             QFont font(family);
             font.setPointSizeF(font_size);
@@ -82,7 +83,8 @@ void settings_manager::load_defaults()
 {
     split_legacy_theme();
     QSettings settings(kSelfName, kSelfName);
-    view_font_ = settings.value(kViewFont, default_font(38.0)).value<QFont>();
+    const QVariant stored_font = settings.value(kViewFont);
+    view_font_ = stored_font.isValid() ? stored_font.value<QFont>() : default_font(38.0);
     line_spacing_ = settings.value(kLineSpacing, 1.5).toReal();
     letter_spacing_ = settings.value(kLetterSpacing, 1.5).toReal();
     max_chars_per_line_ = settings.value(kMaxCharsPerLine, reading_style().max_chars_per_line).toInt();
@@ -132,9 +134,6 @@ void settings_manager::write_progress(QSettings& settings, const QString& file_p
 saved_progress settings_manager::load_progress(const QString& file_path) const
 {
     QSettings settings(kSelfName, kSelfName);
-    const QString global_regex = settings.value(kChapterRegex, txtreader::parser::legacy_default_chapter_regex()).toString();
-    const QVariantList recent_files = settings.value(kRecentFiles).toList();
-
     saved_progress progress;
     settings.beginGroup(progress_group(file_path));
     if (settings.contains(kLastTextOffset))
@@ -144,9 +143,11 @@ saved_progress settings_manager::load_progress(const QString& file_path) const
     else if (settings.contains(kLastChapterIndex))
     {
         txtreader::parser::LegacyProgress legacy;
-        legacy.regex = global_regex;
         legacy.chapter_index = settings.value(kLastChapterIndex).toInt();
         legacy.ratio = settings.value(kLastScrollRatio, 0.0).toDouble();
+        settings.endGroup();
+        legacy.regex = settings.value(kChapterRegex, txtreader::parser::legacy_default_chapter_regex()).toString();
+        const QVariantList recent_files = settings.value(kRecentFiles).toList();
         for (const QVariant& recent : recent_files)
         {
             const QVariantMap file_info = recent.toMap();
@@ -205,7 +206,8 @@ QList<qsizetype> settings_manager::load_bookmarks(const QString& file_path, cons
 void settings_manager::record_book_opened(const QString& file_path, const QString& content_id, qsizetype start_offset)
 {
     QSettings settings(kSelfName, kSelfName);
-    QVariantList recent_files = settings.value(kRecentFiles).toList();
+    const QVariantList previous = settings.value(kRecentFiles).toList();
+    QVariantList recent_files = previous;
     const auto is_superseded = [&](const QVariant& recent)
     {
         const QVariantMap file_info = recent.toMap();
@@ -216,7 +218,13 @@ void settings_manager::record_book_opened(const QString& file_path, const QStrin
 
     QVariantMap file_info;
     file_info["filePath"] = file_path;
-    file_info["regex"] = upgrade_regex(settings.value(kChapterRegex).toString());
+    const QVariant stored_regex = settings.value(kChapterRegex);
+    const QString regex = upgrade_regex(stored_regex.toString());
+    if (!stored_regex.isValid())
+    {
+        settings.setValue(kChapterRegex, regex);
+    }
+    file_info["regex"] = regex;
     file_info["contentId"] = content_id;
 
     recent_files.prepend(file_info);
@@ -226,7 +234,10 @@ void settings_manager::record_book_opened(const QString& file_path, const QStrin
         recent_files.removeLast();
     }
 
-    settings.setValue(kRecentFiles, recent_files);
+    if (recent_files != previous)
+    {
+        settings.setValue(kRecentFiles, recent_files);
+    }
     if (should_save_progress(file_path, content_id, start_offset))
     {
         write_progress(settings, file_path, content_id, start_offset);
@@ -274,6 +285,10 @@ void settings_manager::set_chapter_regex(const QString& regex)
 {
     QSettings settings(kSelfName, kSelfName);
     const QVariant stored = settings.value(kChapterRegex);
+    if (!stored.isValid() && regex == txtreader::parser::default_chapter_regex())
+    {
+        return;
+    }
     if (!stored.isValid() || stored.toString() != regex)
     {
         settings.setValue(kChapterRegex, regex);
