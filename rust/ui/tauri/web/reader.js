@@ -291,7 +291,7 @@ document.onkeydown = event => {
         });
     } else if (key === "/") {
         focusSearch(true);
-    } else if (ctrl ? ["d","u","f","b","p","t"].includes(key) :
+    } else if (ctrl ? ["d","u","f","b","p","t","z"].includes(key) :
         ["j","k","g","[","]","n","m","escape","f5","f11","pageup","pagedown","home","end","arrowup","arrowdown"," "].includes(key)) {
         update("Key",[key.replace(/^arrow/,""),ctrl,event.shiftKey]);
     } else return;

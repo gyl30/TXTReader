@@ -233,7 +233,8 @@ impl Ui {
         let activation = held.clone();
         window.connect_is_active_notify(move |_| activation.set(None));
         key.connect_key_pressed(move |_, k, code, mods| {
-            let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+            let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK)
+                || cfg!(target_os = "macos") && mods.contains(gdk::ModifierType::META_MASK);
             let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
             let c = k.to_lower().to_unicode();
             let focused = input.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN);
@@ -265,7 +266,7 @@ impl Ui {
                         | gdk::Key::Escape => k.name().unwrap_or_default().to_lowercase(),
                         _ => match c {
                             Some(c)
-                                if (ctrl && "ptdufb".contains(c))
+                                if (ctrl && "ptdufbz".contains(c))
                                     || (!ctrl && "jkg[]mn' ".contains(c)) =>
                             {
                                 c.to_string()

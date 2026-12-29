@@ -11,12 +11,21 @@ use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 const RECENT_LIMIT: usize = 10;
+pub(crate) const UNDO_WINDOW: Duration = Duration::from_secs(5);
+
+#[derive(Clone)]
+struct DeletedBookmark {
+    offset: usize,
+    until: Instant,
+}
+
 pub const MIN_SIDEBAR_WIDTH: f32 = 160.;
 pub const MIN_READING_WIDTH: f32 = 160.;
 
@@ -303,17 +312,6 @@ impl Record {
         self.bookmark_on_line(line)
     }
 
-    pub fn toggle_bookmark(&mut self, line: Range<usize>) {
-        if let Some(i) = self.bookmark_in_view(line.clone(), self.position) {
-            self.bookmarks.remove(i);
-        } else {
-            let i = self
-                .bookmarks
-                .partition_point(|&offset| offset < line.start);
-            self.bookmarks.insert(i, line.start);
-        }
-    }
-
     fn has_state(&self) -> bool {
         self.position != 0
             || !self.bookmarks.is_empty()
@@ -334,6 +332,8 @@ impl Record {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct History {
+    #[serde(skip)]
+    deleted: Option<DeletedBookmark>,
     pub preferences: Preferences,
     pub recent: Vec<Record>,
     #[serde(default)]
@@ -506,6 +506,7 @@ impl History {
         self.recent.retain(|record| {
             record.digest != digest || !matches!(record.path.try_exists(), Ok(false))
         });
+        self.deleted = None;
         self.recent.insert(
             0,
             Record {
@@ -524,6 +525,45 @@ impl History {
         if self.recent.len() > RECENT_LIMIT {
             self.reconcile_archive(RECENT_LIMIT);
         }
+    }
+
+    /// Returns true when a bookmark was added.
+    pub fn toggle_bookmark(&mut self, line: Range<usize>) -> bool {
+        let record = self.current();
+        if let Some(i) = record.bookmark_in_view(line.clone(), record.position) {
+            self.remove_bookmark(i);
+            false
+        } else {
+            let i = record.bookmarks.partition_point(|&at| at < line.start);
+            self.current_mut().bookmarks.insert(i, line.start);
+            self.deleted = None;
+            true
+        }
+    }
+
+    pub fn remove_bookmark(&mut self, index: usize) {
+        self.deleted = Some(DeletedBookmark {
+            offset: self.current_mut().bookmarks.remove(index),
+            until: Instant::now() + UNDO_WINDOW,
+        });
+    }
+
+    pub fn can_undo_bookmark(&self) -> bool {
+        self.deleted
+            .as_ref()
+            .is_some_and(|d| Instant::now() < d.until)
+    }
+
+    pub fn undo_bookmark(&mut self) -> bool {
+        let Some(deleted) = self.deleted.take().filter(|d| Instant::now() < d.until) else {
+            return false;
+        };
+        let marks = &mut self.current_mut().bookmarks;
+        let Err(index) = marks.binary_search(&deleted.offset) else {
+            return false;
+        };
+        marks.insert(index, deleted.offset);
+        true
     }
 
     pub fn current(&self) -> &Record {
@@ -617,6 +657,21 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bookmark_undo_expires_and_never_enters_the_history_file() {
+        let mut history = History::default();
+        history.open("山.txt".into(), "山水", String::new());
+        history.toggle_bookmark(0..3);
+        history.remove_bookmark(0);
+        assert!(history.can_undo_bookmark());
+        let saved = serde_json::to_vec(&history).unwrap();
+        let mut restored: History = serde_json::from_slice(&saved).unwrap();
+        assert!(!restored.undo_bookmark());
+        history.deleted.as_mut().unwrap().until = Instant::now();
+        assert!(!history.undo_bookmark());
+        assert!(history.current().bookmarks.is_empty());
+    }
 
     #[test]
     fn night_mode_restores_each_day_theme_and_its_paper_after_restart() {
@@ -823,10 +878,10 @@ mod tests {
             fs::copy(&original, &copy).unwrap();
             open(&mut history, &original);
             history.current_mut().position = 1;
-            history.current_mut().toggle_bookmark(1..2);
+            history.toggle_bookmark(1..2);
             open(&mut history, &copy);
             history.current_mut().position = 3;
-            history.current_mut().toggle_bookmark(1..2);
+            history.toggle_bookmark(1..2);
             if clear {
                 history.clear_recent(false);
             }
@@ -835,7 +890,7 @@ mod tests {
             assert_eq!(history.current().position, 3);
             assert!(history.current().bookmarks.is_empty());
             history.current_mut().position = 4;
-            history.current_mut().toggle_bookmark(4..5);
+            history.toggle_bookmark(4..5);
 
             history.write_to(&path).unwrap();
             let mut restored = History::read_from(&path).unwrap();
@@ -853,10 +908,10 @@ mod tests {
         let mut history = History::default();
         history.open(book.clone(), "甲乙", String::new());
         history.current_mut().position = 3;
-        history.current_mut().toggle_bookmark(3..6);
+        history.toggle_bookmark(3..6);
         history.open(book.clone(), "甲乙丙", String::new());
         history.current_mut().position = 0;
-        history.current_mut().toggle_bookmark(3..6);
+        history.toggle_bookmark(3..6);
         history.clear_recent(false);
         history.write_to(&path).unwrap();
 
@@ -931,7 +986,7 @@ mod tests {
                 if !marks.insert(position) {
                     marks.remove(&position);
                 }
-                book.toggle_bookmark(position..position + 3);
+                history.toggle_bookmark(position..position + 3);
             }
             let reading = rng.bool();
             if !reading {
@@ -979,7 +1034,7 @@ mod tests {
         let mut history = History::default();
         history.open(original.clone(), text, String::new());
         history.current_mut().position = 3;
-        history.current_mut().toggle_bookmark(3..6);
+        history.toggle_bookmark(3..6);
         history.open(latest.clone(), text, String::new());
         history.current_mut().position = 0;
         history.current_mut().bookmarks.clear();
@@ -1004,9 +1059,9 @@ mod tests {
         fs::write(&latest, text).unwrap();
         let mut history = History::default();
         history.open(original.clone(), text, String::new());
-        history.current_mut().toggle_bookmark(0..3);
+        history.toggle_bookmark(0..3);
         history.open(latest.clone(), text, String::new());
-        history.current_mut().toggle_bookmark(0..3);
+        history.toggle_bookmark(0..3);
         for i in 1..RECENT_LIMIT {
             let other = dir.path().join(format!("书{i}.txt"));
             let content = format!("其他书{i}");

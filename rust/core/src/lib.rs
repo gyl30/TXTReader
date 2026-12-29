@@ -118,6 +118,7 @@ pub enum Action {
     ToggleMark,
     ToggleMarkAt { line: Range<usize>, revision: u64 },
     DeleteMark,
+    UndoBookmark,
     DeleteMarkAt(usize),
     Rule(String),
     FontFamily(String),

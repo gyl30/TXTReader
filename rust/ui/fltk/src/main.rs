@@ -124,7 +124,7 @@ fn key_event(input: &Input, tx: Tx) -> bool {
             Key::End => "end".into(),
             Key::Delete => "delete".into(),
             _ => match c {
-                Some(c) if !ctrl || "ptubdf".contains(c) => c.to_string(),
+                Some(c) if !ctrl || "ptubdfz".contains(c) => c.to_string(),
                 _ => return false,
             },
         };

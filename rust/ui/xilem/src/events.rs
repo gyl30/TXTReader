@@ -403,7 +403,7 @@ impl<D> Window<D> {
             (true, "o") => Input::Choose,
             (true, "r") => Input::EditRule,
             (false, "/") => Input::Search,
-            (true, "d" | "u" | "f" | "b" | "p" | "t")
+            (true, "d" | "u" | "f" | "b" | "p" | "t" | "z")
             | (
                 false,
                 "g" | "[" | "]" | "m" | "'" | "n" | "j" | "k" | "up" | "down" | "f5" | "f11"

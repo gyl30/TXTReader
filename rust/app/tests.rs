@@ -713,3 +713,20 @@ fn manual_navigation_pauses_automatic_scrolling() {
     );
     assert!(!app.reader.as_ref().unwrap().view.scrolling);
 }
+
+#[test]
+fn undo_is_reserved_for_text_edits_while_typing() {
+    let ctx = egui::Context::default();
+    let mut app = reading("山水\n".repeat(100));
+    let _ = reader_frame(&ctx)(&mut app, vec![]);
+    press(&mut app, &ctx, Key::M, "m");
+    press(&mut app, &ctx, Key::M, "m");
+    assert!(app.history.current().bookmarks.is_empty());
+    press(&mut app, &ctx, Key::Slash, "/");
+    press(&mut app, &ctx, Key::A, "a");
+    key_down(&mut app, &ctx, Key::Z, egui::Modifiers::COMMAND);
+    assert!(app.history.current().bookmarks.is_empty());
+    press(&mut app, &ctx, Key::Escape, "");
+    key_down(&mut app, &ctx, Key::Z, egui::Modifiers::COMMAND);
+    assert_eq!(app.history.current().bookmarks, [0]);
+}

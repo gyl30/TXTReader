@@ -461,6 +461,18 @@ def run_reader(binary, root, check_tray, scenario):
             portal.change(2)
             check_paper(mac)
             close_window(wid)
+        elif scenario == "undo":
+            send("m")
+            wait_for(lambda: bookmarks() == [0], "未能在首行添加书签")
+            for keys in (("m",), ("apostrophe", "Delete")):
+                send(*keys)
+                wait_for(lambda: not bookmarks(), "未能删除书签")
+                send("ctrl+z")
+                wait_for(lambda: bookmarks() == [0], "未能撤销删除书签")
+            send("Escape", "m")
+            wait_for(lambda: not bookmarks(), "输入测试前未能删除书签")
+            send("slash", "a", "ctrl+z", "Escape")
+            close_window(wid)
         elif scenario == "title":
             wait_for_title(wid, "三体.第一部.txt")
             close_window(wid)
@@ -557,6 +569,8 @@ def run_reader(binary, root, check_tray, scenario):
             wait_for(lambda: not bookmarks(), "选中可见书签时无法删除")
             close_window(wid)
         assert proc.wait(timeout=6) == 0
+        if scenario == "undo":
+            assert not bookmarks(), "在输入框撤销时误恢复了书签"
         if scenario == "rule":
             assert reloaded(), "留空覆盖了已应用的章节规则"
         if scenario == "welcome":
@@ -661,7 +675,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tray", action="store_true")
     mode.add_argument("--tray-loss", action="store_true")
-    for scenario in ("visual", "welcome", "rule", "fullscreen", "drop", "dynamic", "trimmed", "revision", "title", "night"):
+    for scenario in ("visual", "welcome", "rule", "fullscreen", "drop", "dynamic", "trimmed", "revision", "title", "night", "undo"):
         mode.add_argument("--" + scenario, dest="scenario", action="store_const", const=scenario)
     args = parser.parse_args()
     if not os.environ.get("TXTREADER_TEST_DESKTOP"):

@@ -52,12 +52,23 @@ impl Notice {
     }
 
     pub fn bookmark(added: bool) -> Self {
-        let text = if added {
-            "已添加书签"
+        if added {
+            Self::new("已添加书签".into(), Duration::from_millis(1500))
         } else {
-            "已删除书签"
-        };
-        Self::new(text.into(), Duration::from_millis(1500))
+            let key = if cfg!(target_os = "macos") {
+                "⌘Z"
+            } else {
+                "Ctrl+Z"
+            };
+            Self::new(
+                format!("已删除书签，按 {key} 撤销"),
+                crate::history::UNDO_WINDOW,
+            )
+        }
+    }
+
+    pub fn restored_bookmark() -> Self {
+        Self::new("已恢复书签".into(), Duration::from_millis(1500))
     }
 
     pub fn theme(theme: Theme) -> Self {

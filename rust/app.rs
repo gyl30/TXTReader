@@ -218,10 +218,7 @@ impl App {
     }
 
     fn toggle_mark(&mut self, line: std::ops::Range<usize>) {
-        let record = self.history.current_mut();
-        let count = record.bookmarks.len();
-        record.toggle_bookmark(line);
-        self.feedback = Some(Notice::bookmark(record.bookmarks.len() > count));
+        self.feedback = Some(Notice::bookmark(self.history.toggle_bookmark(line)));
         self.changed();
     }
 

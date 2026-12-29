@@ -774,6 +774,7 @@ impl App {
             KeyB => "b",
             KeyP => "p",
             KeyT => "t",
+            KeyZ => "z",
             LBracket => "[",
             RBracket => "]",
             Quote => "'",

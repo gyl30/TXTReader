@@ -152,7 +152,8 @@ extern "C" fn key(h: *mut uiAreaHandler, _: *mut uiArea, e: *mut uiAreaKeyEvent)
         0 if e.Key != 0 => &char::from(e.Key as u8).to_ascii_lowercase().to_string(),
         _ => return 0,
     };
-    let ctrl = e.Modifiers & uiModifierCtrl != 0;
+    let ctrl = e.Modifiers & uiModifierCtrl != 0
+        || cfg!(target_os = "macos") && e.Modifiers & uiModifierSuper != 0;
     let shift = e.Modifiers & uiModifierShift != 0;
     if txtreader_core::commands::toggle_shortcut(name, ctrl)
         && page.held_toggle.replace(Some(key)) == Some(key)

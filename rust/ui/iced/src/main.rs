@@ -474,6 +474,17 @@ impl Reader {
                 {
                     return self.update(Message::Send(Action::DeleteMark));
                 }
+                (true, "z")
+                    if !shift && !self.font_menu && (!self.screen.fullscreen || self.editing) =>
+                {
+                    return operation::is_focused("input").then(|focused| {
+                        if focused {
+                            Task::none()
+                        } else {
+                            Task::done(Message::Send(Action::UndoBookmark))
+                        }
+                    });
+                }
                 (true, "c") if !self.editing && !self.page.selection.is_empty() => {
                     return iced::clipboard::write(
                         self.screen.body[self.page.selection.clone()].to_owned(),

@@ -153,6 +153,13 @@ impl App {
         if ctx.text_edit_focused() {
             return;
         }
+        if command(Key::Z) {
+            if self.history.undo_bookmark() {
+                self.feedback = Some(Notice::restored_bookmark());
+                self.changed();
+            }
+            return;
+        }
         for (key, dir) in [(Key::D, 0.5), (Key::U, -0.5), (Key::F, 1.), (Key::B, -1.)] {
             if command(key) {
                 reader.view.scroll_pages(dir);

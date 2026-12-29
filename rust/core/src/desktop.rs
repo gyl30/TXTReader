@@ -675,7 +675,7 @@ impl Desktop {
             || (self.tab == crate::Tab::Marks
                 && matches!(
                     action,
-                    ToggleMark | ToggleMarkAt { .. } | DeleteMark | DeleteMarkAt(_)
+                    ToggleMark | ToggleMarkAt { .. } | DeleteMark | DeleteMarkAt(_) | UndoBookmark
                 ));
         if !matches!(action, ClearRecent | Tick | Resize { .. } | SidebarWidth(_)) {
             self.clear_pending = false;
@@ -691,9 +691,17 @@ impl Desktop {
                     | ToggleMarkAt { .. }
                     | DeleteMark
                     | DeleteMarkAt(_)
+                    | UndoBookmark
                     | ClearRecent
             );
         match action {
+            UndoBookmark => {
+                if self.reading.is_none() || !self.history.undo_bookmark() {
+                    return;
+                }
+                self.feedback = Some(Notice::restored_bookmark());
+                self.dirty = true;
+            }
             Open(path) => self.start_open(OpenRequest::new(&self.history, path)),
             OpenRecent(index) => self.open_recent(index),
             Rule(rule) => return self.apply_rule(rule),
@@ -915,9 +923,7 @@ impl Desktop {
                 }
             }
             ToggleMark => {
-                self.history
-                    .current_mut()
-                    .toggle_bookmark(r.top_line(&layout));
+                self.history.toggle_bookmark(r.top_line(&layout));
                 self.dirty = true;
             }
             ToggleMarkAt { line, revision } => {
@@ -934,7 +940,6 @@ impl Desktop {
                     return;
                 }
                 self.history
-                    .current_mut()
                     .toggle_bookmark(page.source(line.start)..page.source(line.end));
                 self.dirty = true;
             }
@@ -942,17 +947,14 @@ impl Desktop {
                 if row >= LIST_SIZE || self.list_base + row >= marks {
                     return;
                 }
-                self.history
-                    .current_mut()
-                    .bookmarks
-                    .remove(self.list_base + row);
+                self.history.remove_bookmark(self.list_base + row);
                 if marks == self.list_base + 1 {
                     self.list_base = self.list_base.saturating_sub(LIST_SIZE);
                 }
                 self.dirty = true;
             }
             DeleteMark if self.tab == crate::Tab::Marks && sidebar => {
-                let record = self.history.current_mut();
+                let record = self.history.current();
                 let Some(i) = record
                     .bookmark_in_view(r.top_line(&layout), r.anchor.saved_position(r.position))
                 else {
@@ -961,7 +963,7 @@ impl Desktop {
                 if !(self.list_base..self.list_base + LIST_SIZE).contains(&i) {
                     return;
                 }
-                record.bookmarks.remove(i);
+                self.history.remove_bookmark(i);
                 self.dirty = true;
             }
             Auto => {
@@ -1344,6 +1346,9 @@ impl Desktop {
         let action = match (key, ctrl) {
             ("p", true) | ("f11", false) => Fullscreen,
             ("t", true) => Theme,
+            ("z", true) if self.reading.is_some() && self.history.can_undo_bookmark() => {
+                UndoBookmark
+            }
             ("d" | "u", true) => Scroll {
                 unit: ScrollUnit::HalfPage,
                 backwards: key == "u",

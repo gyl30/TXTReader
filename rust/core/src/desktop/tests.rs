@@ -1658,7 +1658,7 @@ fn reader_notices_reflect_successful_actions() {
     d.dispatch(ToggleMark);
     assert_eq!(d.screen().chapter_label, "已添加书签");
     d.dispatch(ToggleMark);
-    assert_eq!(d.screen().chapter_label, "已删除书签");
+    assert!(d.screen().chapter_label.contains("已删除书签"));
     d.dispatch(Search("溪流".into()));
     assert_eq!(d.screen().chapter_label, "找到 6 个结果");
     d.dispatch(Theme);
@@ -2098,4 +2098,61 @@ fn manual_navigation_pauses_automatic_scrolling() {
         d.dispatch(action);
         assert!(!d.screen().scrolling);
     }
+}
+
+#[test]
+fn undo_restores_the_deleted_offset_after_reflow_without_moving_the_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = novel(dir.path());
+    let mut d = session(dir.path());
+    d.dispatch(Open(path.clone()));
+    d.dispatch(ToggleMark);
+    d.dispatch(Lines(5));
+    let offset = d.history.current().position;
+    assert!(offset > 0);
+    d.dispatch(ToggleMark);
+    d.dispatch(Home);
+    d.dispatch(Tab(crate::Tab::Marks));
+    let list = d.screen();
+    d.delete_bookmark(1, list.items_revision);
+    let removed = d.screen();
+    assert_eq!(removed.items.len(), 1);
+    assert!(removed.chapter_label.contains("撤销"));
+    d.dispatch(Font(1));
+    assert!(!d.key("z", true, true));
+    assert!(d.key("z", true, false));
+    d.settle();
+    let restored = d.screen();
+    assert_eq!(d.history.current().bookmarks, [0, offset]);
+    assert_eq!(restored.items.len(), 2);
+    assert_eq!(d.history.current().position, 0);
+    assert_eq!(restored.chapter_label, "已恢复书签");
+    d.delete_bookmark(0, removed.items_revision);
+    assert!(!d.key("z", true, false));
+    drop(d);
+    let mut reopened = session(dir.path());
+    reopened.dispatch(Open(path));
+    assert_eq!(reopened.history.current().bookmarks, [0, offset]);
+}
+
+#[test]
+fn undo_applies_only_once_to_the_last_removal_in_the_open_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    d.dispatch(ToggleMark);
+    d.dispatch(ToggleMark);
+    assert!(d.key("z", true, false));
+    assert!(d.screen().marked);
+    d.dispatch(Tab(crate::Tab::Marks));
+    d.dispatch(DeleteMark);
+    assert!(!d.screen().marked);
+    let other = dir.path().join("海.txt");
+    std::fs::write(&other, "海上明月").unwrap();
+    d.dispatch(Open(other));
+    assert!(!d.key("z", true, false));
+    assert!(d.history.current().bookmarks.is_empty());
+    d.dispatch(OpenRecent(1));
+    assert!(!d.key("z", true, false));
+    assert!(d.history.current().bookmarks.is_empty());
 }

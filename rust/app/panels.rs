@@ -350,7 +350,7 @@ impl App {
             });
         self.history.preferences.sidebar_width = panel.response.rect.width();
         if let Some(i) = remove {
-            self.history.current_mut().bookmarks.remove(i);
+            self.history.remove_bookmark(i);
             self.feedback = Some(Notice::bookmark(false));
             self.changed();
         }
