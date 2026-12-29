@@ -1,5 +1,5 @@
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, Visuals};
-use fontdb::{Database, Family, Query};
+use fontdb::{Database, Family, ID, Query, Weight};
 
 use std::sync::LazyLock;
 
@@ -22,12 +22,15 @@ pub fn font_names() -> &'static [String] {
     &FAMILIES
 }
 
-fn load(families: &[Family<'_>], weight: fontdb::Weight) -> Option<FontData> {
-    let id = DATABASE.query(&Query {
+fn face(families: &[Family<'_>], weight: Weight) -> Option<ID> {
+    DATABASE.query(&Query {
         families,
         weight,
         ..Default::default()
-    })?;
+    })
+}
+
+fn load(id: ID) -> Option<FontData> {
     DATABASE.with_face_data(id, |data, index| {
         let mut font = FontData::from_owned(data.to_vec());
         font.index = index;
@@ -35,7 +38,7 @@ fn load(families: &[Family<'_>], weight: fontdb::Weight) -> Option<FontData> {
     })
 }
 
-pub fn install_fonts(ctx: &egui::Context, selected: &str) {
+fn default_face(weight: Weight) -> Option<ID> {
     let names = [
         "Microsoft YaHei",
         "Microsoft YaHei UI",
@@ -50,9 +53,32 @@ pub fn install_fonts(ctx: &egui::Context, selected: &str) {
         "Noto Serif CJK SC",
         "Noto Sans CJK JP",
     ];
-    let families = names.map(Family::Name);
+
+    face(&names.map(Family::Name), weight)
+}
+
+static CJK: LazyLock<Option<ID>> = LazyLock::new(|| default_face(Weight::NORMAL));
+static LIGHT: LazyLock<Option<ID>> = LazyLock::new(|| default_face(Weight::LIGHT));
+
+fn font_data(id: ID) -> Option<FontData> {
+    static REGULAR_DATA: LazyLock<Option<FontData>> = LazyLock::new(|| CJK.and_then(load));
+    static LIGHT_DATA: LazyLock<Option<FontData>> = LazyLock::new(|| LIGHT.and_then(load));
+    let cached = if Some(id) == *CJK {
+        REGULAR_DATA.as_ref()?
+    } else if Some(id) == *LIGHT {
+        LIGHT_DATA.as_ref()?
+    } else {
+        return load(id);
+    };
+    // epaint clones owned font bytes when constructing each FontFace.
+    let mut font = FontData::from_static(&cached.font);
+    font.index = cached.index;
+    Some(font)
+}
+
+pub fn install_fonts(ctx: &egui::Context, selected: &str) {
     let mut fonts = FontDefinitions::default();
-    if let Some(font) = load(&families, fontdb::Weight::NORMAL) {
+    if let Some(font) = CJK.and_then(font_data) {
         fonts.font_data.insert("CJK".into(), font.into());
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             fonts.families.entry(family).or_default().push("CJK".into());
@@ -63,21 +89,29 @@ pub fn install_fonts(ctx: &egui::Context, selected: &str) {
     if let Some(index) = heading.iter().position(|face| face == "CJK") {
         heading.rotate_left(index);
     }
-    if !selected.is_empty()
-        && let Some(font) = load(&[Family::Name(selected)], fontdb::Weight::NORMAL)
+
+    let requested = [Family::Name(selected)];
+    let normal = if selected.is_empty() {
+        *CJK
+    } else {
+        face(&requested, Weight::NORMAL)
+    };
+    if normal != *CJK
+        && let Some(font) = normal.and_then(font_data)
     {
         fonts.font_data.insert("Selected".into(), font.into());
         heading.insert(0, "Selected".into());
     }
     let mut reading = heading.clone();
-    let requested = [Family::Name(selected)];
-    let choices = if selected.is_empty() {
-        families.as_slice()
+    let light = if selected.is_empty() {
+        *LIGHT
     } else {
-        &requested
+        face(&requested, Weight::LIGHT)
     };
-    if let Some(light) = load(choices, fontdb::Weight::LIGHT) {
-        fonts.font_data.insert("Light".into(), light.into());
+    if light != normal
+        && let Some(font) = light.and_then(font_data)
+    {
+        fonts.font_data.insert("Light".into(), font.into());
         reading.insert(0, "Light".into());
     }
     fonts
