@@ -283,7 +283,7 @@ def fullscreen_search():
     close_window(wid)
 
 
-def drop_check(wid, root, history):
+def file_source():
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
@@ -295,29 +295,42 @@ def drop_check(wid, root, history):
     source.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [], Gdk.DragAction.COPY)
     source.drag_source_add_uri_targets()
     source.show_all()
+    return source
 
-    def pump(seconds):
-        until = time.monotonic() + seconds
-        while time.monotonic() < until:
-            while Gtk.events_pending():
-                Gtk.main_iteration_do(False)
-            time.sleep(0.01)
+
+def pump(seconds):
+    from gi.repository import Gtk
+
+    until = time.monotonic() + seconds
+    while Gtk.events_pending() or time.monotonic() < until:
+        if Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        else:
+            time.sleep(0.002)
+
+
+def start_drag(source, path, delay):
+    def provide(_, context, data, info, when):
+        data.set_uris([path.as_uri()])
+
+    handle = source.connect("drag-data-get", provide)
+    source.present()
+    pump(delay)
+    for args in (["mousemove", "1195", "850", "mousedown", "1"],
+                 ["mousemove", "1170", "826"], ["mousemove", "620", "420"],
+                 ["mousemove", "610", "400"]):
+        subprocess.run(["xdotool", *args], check=True)
+        pump(delay)
+    return handle
+
+
+def drop_check(wid, root, history):
+    source = file_source()
 
     def drag(path):
         path.write_text(f"第1章 测试\n{path.stem}\n" * 4, encoding="utf-8")
-
-        def provide(_, context, data, info, when):
-            data.set_uris([path.as_uri()])
-
         before = current()
-        handle = source.connect("drag-data-get", provide)
-        source.present()
-        pump(0.2)
-        for args in (["mousemove", "1195", "850", "mousedown", "1"],
-                     ["mousemove", "1170", "826"], ["mousemove", "620", "420"],
-                     ["mousemove", "610", "400"]):
-            subprocess.run(["xdotool", *args], check=True)
-            pump(0.2)
+        handle = start_drag(source, path, 0.2)
         assert current() == before, "尚未释放鼠标就打开了书籍"
         subprocess.run(["xdotool", "mouseup", "1"], check=True)
         pump(0.2)

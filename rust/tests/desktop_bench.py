@@ -1,0 +1,206 @@
+"""Measure actual X11 reader windows. Emit one JSON record per attempted sample."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from time import monotonic, sleep
+
+import psutil
+from PIL import Image, ImageChops
+from Xlib import X, XK, display, error
+from Xlib.ext import xtest
+
+import desktop
+
+
+def novel(root, mb):
+    path = root / f"江上夜航-{mb}MB.txt"
+    with path.open("wb") as out:
+        for chapter in range(1, 100 * mb + 1):
+            title = f"第{chapter}章 江上夜航\n".encode()
+            out.write(title)
+            out.write(BODY.ljust(9999 - len(title)) + b"\n")
+    return path
+
+
+BODY = "".join(
+    f"渡口{i:03}，{line}远山倒映在江面，船头的灯火随风摇曳。\n"
+    for i in range(1, 56)
+    for line in ("青山沿岸，", "一只小船正缓缓驶来。")
+).encode()
+
+
+def wait_frame(proc, probe, timeout, message):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"进程提前退出 {proc.returncode}")
+        result = probe()
+        if result:
+            return result
+        sleep(0.004)
+    raise TimeoutError(message)
+
+
+def reader_window(server):
+    for window in server.screen().root.query_tree().children:
+        try:
+            box = window.get_geometry()
+            if box.width >= 700 and box.height >= 420 and window.get_attributes().map_state == X.IsViewable:
+                return window
+        except (error.BadWindow, error.BadDrawable):
+            continue
+
+
+def body(window):
+    image = window.get_image(390, 215, 480, 340, X.ZPixmap, 0xffffffff)
+    return Image.frombytes("RGB", (480, 340), image.data, "raw", "BGRX").convert("L")
+
+
+def readable(image):
+    histogram = image.histogram()
+    return sum(histogram[:128]) > 500 and sum(histogram[200:]) > 80000
+
+
+def resources(proc):
+    tree = [proc, *proc.children(recursive=True)]
+    rss = cpu = 0
+    for child in tree:
+        with child.oneshot():
+            times = child.cpu_times()
+            cpu += times.user + times.system
+            rss += child.memory_info().rss
+    return {child.pid for child in tree}, cpu, rss
+
+
+def measure(server, proc, book, start):
+    window = wait_frame(proc, lambda: reader_window(server), 20, "窗口未映射")
+    mapped = monotonic()
+    title = server.intern_atom("_NET_WM_NAME")
+
+    def loaded():
+        prop = window.get_full_property(title, X.AnyPropertyType)
+        return prop and prop.value.decode() == book.stem and readable(body(window))
+
+    source = desktop.file_source()
+    try:
+        desktop.pump(0.8)
+        desktop.start_drag(source, book, 0.2)
+        drop = monotonic()
+        xtest.fake_input(server, X.ButtonRelease, 1)
+        server.flush()
+        # Some backends deliver the drop only on the next pointer motion.
+        def painted():
+            desktop.pump(0)
+            if loaded():
+                return True
+            if monotonic() - drop < 0.3:
+                xtest.fake_input(server, X.MotionNotify, x=590, y=360)
+                server.flush()
+
+        wait_frame(proc, painted, 45, "未检测到书名和正文")
+        opened = monotonic()
+    finally:
+        source.destroy()
+    window.set_input_focus(X.RevertToParent, X.CurrentTime)
+    xtest.fake_input(server, X.MotionNotify, x=1220, y=870)
+    server.sync()
+    # Let the three-second chapter notice and startup work finish.
+    sleep(3.3)
+    pids, before, _ = resources(proc)
+    idle = monotonic()
+    sleep(1)
+    after_pids, after, rss = resources(proc)
+    duration = monotonic() - idle
+    if pids != after_pids:
+        raise RuntimeError("空闲采样期间子进程发生变化")
+    original = body(window)
+    if not readable(original):
+        raise RuntimeError("空闲后正文不可见")
+
+    def changed():
+        current = body(window)
+        return readable(current) and sum(ImageChops.difference(original, current).histogram()[64:]) > 500
+
+    key = server.keysym_to_keycode(XK.string_to_keysym("j"))
+    sent = monotonic()
+    xtest.fake_input(server, X.KeyPress, key)
+    xtest.fake_input(server, X.KeyRelease, key)
+    server.flush()
+    wait_frame(proc, changed, 3, "按 j 后正文未滚动")
+    moved = monotonic()
+    desktop.close_window(window.id)
+    if proc.wait(timeout=10):
+        raise RuntimeError(f"退出失败 {proc.returncode}")
+    return dict(map_ms=round((mapped - start) * 1000, 1),
+                open_ms=round((opened - drop) * 1000, 1),
+                rss_mib=round(rss / 2**20, 1), processes=len(pids),
+                idle_pct=round(100 * (after - before) / duration, 2),
+                scroll_ms=round((moved - sent) * 1000, 1))
+
+
+def sample(server, binary, book):
+    with tempfile.TemporaryDirectory() as home:
+        env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home + "/config",
+                   XDG_DATA_HOME=home + "/data", XDG_CACHE_HOME=home + "/cache",
+                   XDG_RUNTIME_DIR=home, GTK_A11Y="none", NO_AT_BRIDGE="1",
+                   GDK_BACKEND="x11", WINIT_UNIX_BACKEND="x11", QT_QPA_PLATFORM="xcb",
+                   WEBKIT_DISABLE_DMABUF_RENDERER="1", XMODIFIERS="@im=none")
+        start = monotonic()
+        proc = psutil.Popen([binary], env=env, cwd=home, stdout=sys.stderr)
+        try:
+            return measure(server, proc, book, start)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binaries", type=Path, nargs="+")
+    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--sizes", type=int, nargs="+", choices=(1, 10, 100), default=(1, 10, 100))
+    args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("--rounds 必须为正数")
+    if not os.getenv("TXTREADER_BENCH_DESKTOP"):
+        env = dict(os.environ, TXTREADER_BENCH_DESKTOP="1", GDK_BACKEND="x11")
+        env.pop("WAYLAND_DISPLAY", None)
+        command = [
+            "xvfb-run", "-a", "-s", "-screen 0 1280x900x24 -noreset",
+            "dbus-run-session", "--config-file=" + str(Path(__file__).with_name("session.conf").resolve()),
+            "--", sys.executable, *sys.argv,
+        ]
+        # xvfb-run merges stdout and stderr. Keep the JSON stream machine readable.
+        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, text=True, errors="replace") as child:
+            for line in child.stdout:
+                if line.startswith("SAMPLE "):
+                    print(line[7:], end="", flush=True)
+                else:
+                    sys.stderr.write(line)
+            return child.wait()
+
+    failed = 0
+    server = display.Display()
+    with tempfile.TemporaryDirectory() as root:
+        books = {size: novel(Path(root), size) for size in args.sizes}
+        for run in range(args.rounds):
+            for size, book in books.items():
+                for binary in args.binaries:
+                    row = dict(binary=binary.name, mb=size, run=run + 1)
+                    try:
+                        row.update(sample(server, binary.resolve(), book))
+                    except Exception as exc:
+                        row["error"] = str(exc)
+                        failed += 1
+                    print("SAMPLE", json.dumps(row, ensure_ascii=False), flush=True)
+            args.binaries.reverse()
+    return int(bool(failed))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

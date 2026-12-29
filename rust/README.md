@@ -156,6 +156,27 @@ cargo test --release --locked -p txtreader --bin txtreader viewport::bench::scro
 
 比较两个版本时，在同一机器上使用相同的测试代码、工具链和输入，交替运行至少五组。先核对行数、位置校验和与终点，再比较中位数和取值范围。
 
+### Linux 桌面性能对比
+
+`tests/desktop_bench.py` 使用下节的桌面回归环境，另需 GTK 3、Pillow、psutil 和 XTEST。传入本地构建的可执行文件。可同时测量 Qt 和 Rust 版本。
+
+```sh
+python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader \
+    target/release/txtreader-fltk --rounds 5 --sizes 1 10 100 > samples.jsonl
+```
+
+默认生成 1、10、100 MB 的 UTF-8 中文样书，每章 10,000 字节。每个样本独立启动进程，使用空白配置和独立的缓存目录。每轮反转程序顺序。脚本将同一文件从欢迎页拖入每个程序，核对窗口标题和正文像素，再按 `j` 检查正文变化。每次尝试输出一行 JSON，失败行带有 `error`，任何失败都会让命令以非零状态退出。
+
+| 字段 | 含义 |
+| --- | --- |
+| `map_ms` | 从创建进程到主窗口映射的毫秒数。此时界面可能仍在绘制 |
+| `open_ms` | 从释放鼠标到标题为书名且正文可见的毫秒数 |
+| `rss_mib` | 空闲时应用及其子进程的 RSS 之和，单位 MiB。共享页可能重复计数 |
+| `idle_pct` | 正文出现 3.3 秒后，进程树在随后约 1 秒内的 CPU 占用率。100% 表示一颗逻辑核心 |
+| `scroll_ms` | 从发送 `j` 到首次观察到正文像素变化的毫秒数，包含截图和约 4 毫秒轮询间隔 |
+
+按程序和文件大小分别统计成功次数、中位数与范围。样书刚写入磁盘，通常已在系统页缓存中。Xvfb 常使用软件渲染。测试数据适合定位异常，无法代表真实显卡的帧率。CPU 计数有时间粒度，读数为零只表示采样期间未检测到消耗。
+
 ### Linux 桌面回归
 
 `tests/desktop.py` 需要 Xvfb、xdotool、dbus-run-session，以及安装了 Xlib、dbus 和 PyGObject 的 Python 3。每次使用独立的显示环境、会话总线和临时阅读记录。普通模式检查双键跳转被打断、组合键、跨空白段的书签位置、章节边界、切换全屏后防误删、主动聚焦后在全屏内外删除书签和无托盘时退出。`--title` 从窗口系统读取标题，检查多段文件名只去掉最后一个扩展名。`--welcome` 检查欢迎页标题和未打开书籍时设置并保存章节规则。`--rule` 在阅读中追加章节，验证改规则后能读入新内容，并检查留空提交时原规则保持不变。`--drop` 需要 GTK 3 的 PyGObject 绑定，用真实的文件拖放检查欢迎页打开、拒绝错误后缀、正文换书后的标题和再次拖入原书时使用的分章规则。`--revision` 会修改第一章的两个字，重开后检查第二章的进度和书签。对 Xilem 和 winit 还会检查按住 `M` 切回窗口时是否误触书签。托盘模式检查图标显隐、关闭后恢复、继续查找、原书书签操作、菜单退出以及托盘服务消失后的恢复。Linux 前端默认启用 `tray`，测试会模拟 StatusNotifierWatcher。
