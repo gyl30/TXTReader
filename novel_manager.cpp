@@ -1,6 +1,7 @@
 #include "novel_manager.h"
 
 #include <algorithm>
+#include <functional>
 #include <future>
 
 #include <QCryptographicHash>
@@ -13,10 +14,20 @@ novel_manager::novel_manager(QObject* parent) : QObject(parent) {}
 
 novel_manager::~novel_manager() { LOG_INFO("novel_manager destroyed"); }
 
-static QString compute_content_id(const QString& text)
+static QString compute_content_id(const QString& text, const std::atomic_bool& cancelled)
 {
-    const auto bytes = QByteArray::fromRawData(reinterpret_cast<const char*>(text.constData()), text.size() * qsizetype{sizeof(QChar)});
-    return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha1).toHex());
+    QCryptographicHash hash(QCryptographicHash::Sha1);
+    constexpr qsizetype block_size = 1024 * 1024;
+    for (qsizetype offset = 0; offset < text.size(); offset += block_size)
+    {
+        if (cancelled)
+        {
+            return {};
+        }
+        const qsizetype count = std::min(block_size, text.size() - offset);
+        hash.addData(QByteArray::fromRawData(reinterpret_cast<const char*>(text.constData() + offset), count * qsizetype{sizeof(QChar)}));
+    }
+    return QString::fromLatin1(hash.result().toHex());
 }
 
 void novel_manager::load_file(quint64 request_id, const QString& file_path, const QString& chapter_regex, const saved_progress& progress,
@@ -56,11 +67,11 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
     std::future<QString> content_id;
     if (!loaded.unchanged)
     {
-        content_id = std::async(compute_content_id, text_);
+        content_id = std::async(compute_content_id, text_, std::cref(cancelled));
     }
     if (chapters_.isEmpty())
     {
-        chapters_ = txtreader::parser::parse_chapters(text_, chapter_regex);
+        chapters_ = txtreader::parser::parse_chapters(text_, chapter_regex, cancelled);
     }
     if (cancelled)
     {
@@ -77,18 +88,19 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
     {
         content_id_ = content_id.get();
     }
+    if (cancelled)
+    {
+        return;
+    }
     file_path_ = file_path;
     chapter_regex_ = chapter_regex;
     result.content_id = content_id_;
-    if (!cancelled)
-    {
-        emit file_loaded(request_id, result);
-    }
+    emit file_loaded(request_id, result);
 }
 
 void novel_manager::fetch_chapter(quint64 request_id, int chapter_index)
 {
-    if (chapter_index < 0 || chapter_index >= chapters_.size())
+    if (file_path_.isEmpty() || chapter_index < 0 || chapter_index >= chapters_.size())
     {
         return;
     }

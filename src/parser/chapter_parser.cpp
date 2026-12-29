@@ -326,10 +326,10 @@ static bool prefer_line_filter(QStringView text)
     return !dense && text.isValidUtf16();
 }
 
-QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex)
+QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex, const std::atomic_bool& cancelled)
 {
     QList<ChapterInfo> chapters;
-    if (text.isEmpty())
+    if (text.isEmpty() || cancelled)
     {
         return chapters;
     }
@@ -348,7 +348,7 @@ QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex)
 
     if (use_default && prefer_line_filter(text))
     {
-        for (qsizetype pos = 0; pos < text.size();)
+        for (qsizetype pos = 0; pos < text.size() && !cancelled;)
         {
             const auto newline = text.indexOf(u'\n', pos);
             const auto end = newline < 0 ? text.size() : newline;
@@ -368,7 +368,7 @@ QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex)
     else if (const auto pattern = use_default ? default_pattern : compile(regex); pattern.isValid())
     {
         auto it = pattern.globalMatch(text);
-        while (it.hasNext())
+        while (!cancelled && it.hasNext())
         {
             append(it.next(), 0);
         }
@@ -378,6 +378,10 @@ QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex)
         LOG_ERROR("invalid chapter regex {}: {}", regex.toStdString(), pattern.errorString().toStdString());
     }
 
+    if (cancelled)
+    {
+        return {};
+    }
     if (use_default)    // 自定义规则完全按用户写的来
     {
         chapters = fill_with_glued_headings(text, merge_short_chapters(text, chapters));

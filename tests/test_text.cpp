@@ -339,9 +339,16 @@ class test_text : public QObject
         QCOMPARE(titles(text).contains(line.trimmed()), is_title);
     }
 
+    void cancelled_parsing_does_not_return_a_fallback_chapter()
+    {
+        const QString text = QStringLiteral("第一章 开始\n正文");
+        QVERIFY(parser::parse_chapters(text, parser::default_chapter_regex(), true).isEmpty());
+        QVERIFY(parser::parse_chapters(text, "^第一章", true).isEmpty());
+    }
+
     void keeps_special_headings_after_indented_body_text()
     {
-        const QString body = QStringLiteral("　　正文里提到第十章的故事。\n").repeated(20);
+        const QString body = QStringLiteral("　　正文里提到山间的故事。\n").repeated(20);
         const QStringList labels = {"序章", "楔子", "引子", "尾声", "终章", "后记", "番外篇三"};
         QString text;
         for (const auto& label : labels)

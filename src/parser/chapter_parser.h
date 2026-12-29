@@ -1,6 +1,8 @@
 #ifndef TXTREADER_CHAPTER_PARSER_H
 #define TXTREADER_CHAPTER_PARSER_H
 
+#include <atomic>
+
 #include <QList>
 #include <QString>
 
@@ -19,8 +21,8 @@ bool is_former_default_chapter_regex(const QString& regex);
 // 正则有效时返回空字符串。
 QString chapter_regex_error(const QString& regex);
 
-// 章节首尾相接并覆盖全文；没有匹配时全文是一章，空文本没有章节。
-QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex);
+// 章节首尾相接并覆盖全文；没有匹配时全文是一章，空文本或取消时没有章节。
+QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex, const std::atomic_bool& cancelled = false);
 
 }    // namespace parser
 }    // namespace txtreader
