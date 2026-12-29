@@ -1,12 +1,14 @@
 #include "reading_sidebar.h"
 
-#include <utility>
+#include <algorithm>
 
+#include <QAbstractItemDelegate>
 #include <QAbstractListModel>
 #include <QAction>
 #include <QListView>
 #include <QPainter>
-#include <QSignalBlocker>
+#include <QPaintEvent>
+#include <QScrollBar>
 #include <QStackedWidget>
 #include <QTabBar>
 #include <QVBoxLayout>
@@ -52,11 +54,171 @@ class lazy_list_model : public QAbstractListModel
     reading_sidebar::entry_source source_;
 };
 
-// 没有条目时显示一句提示。
-class hinted_list_view : public QListView
+static void draw_hint(QWidget* viewport, const QString& hint)
+{
+    QPainter painter(viewport);
+    painter.setPen(viewport->palette().color(QPalette::PlaceholderText));
+    painter.drawText(viewport->rect().adjusted(12, 16, -12, 0), Qt::AlignTop | Qt::AlignHCenter | Qt::TextWordWrap, hint);
+}
+
+class search_result_view : public QAbstractItemView
 {
    public:
-    explicit hinted_list_view(const QString& hint) : hint_(hint)
+    search_result_view()
+    {
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setEditTriggers(NoEditTriggers);
+        setSelectionMode(SingleSelection);
+        setVerticalScrollMode(ScrollPerItem);
+        verticalScrollBar()->setSingleStep(1);
+    }
+
+    QModelIndex indexAt(const QPoint& point) const override
+    {
+        return viewport()->rect().contains(point) ? model()->index(first_row() + point.y() / row_height_, 0) : QModelIndex{};
+    }
+
+    QRect visualRect(const QModelIndex& index) const override
+    {
+        if (!index.isValid())
+        {
+            return {};
+        }
+        return {0, row_y(index.row() - first_row()), viewport()->width(), row_height_};
+    }
+
+    void scrollTo(const QModelIndex& index, ScrollHint hint) override
+    {
+        if (!index.isValid())
+        {
+            return;
+        }
+        executeDelayedItemsLayout();
+        const int row = index.row();
+        const int page = verticalScrollBar()->pageStep();
+        int top = row;
+        if (hint == PositionAtCenter)
+        {
+            top -= page / 2;
+        }
+        else if (hint == PositionAtBottom || (hint == EnsureVisible && row >= first_row() + page))
+        {
+            top -= page - 1;
+        }
+        else if (hint == EnsureVisible && row >= first_row())
+        {
+            return;
+        }
+        verticalScrollBar()->setValue(top);
+    }
+
+   protected:
+    void rowsInserted(const QModelIndex& parent, int start, int end) override
+    {
+        QAbstractItemView::rowsInserted(parent, start, end);
+        updateGeometries();
+        viewport()->update();
+    }
+
+    void updateGeometries() override
+    {
+        QAbstractItemView::updateGeometries();
+        const int count = model()->rowCount();
+        row_height_ = count ? qMax(1, sizeHintForIndex(model()->index(0, 0)).height()) : 1;
+        const int page = qMax(1, viewport()->height() / row_height_);
+        verticalScrollBar()->setPageStep(page);
+        verticalScrollBar()->setRange(0, qMax(0, count - page));
+    }
+
+    void paintEvent(QPaintEvent* event) override
+    {
+        if (model()->rowCount() == 0)
+        {
+            draw_hint(viewport(), "没有搜索结果\n按 / 搜索全文");
+            return;
+        }
+        const auto hover = viewport()->underMouse() ? indexAt(viewport()->mapFromGlobal(QCursor::pos())) : QModelIndex{};
+        QPainter painter(viewport());
+        QStyleOptionViewItem option;
+        initViewItemOption(&option);
+        const int end = qMin(model()->rowCount(), first_row() + event->rect().bottom() / row_height_ + 1);
+        for (int row = first_row() + event->rect().top() / row_height_; row < end; ++row)
+        {
+            const auto index = model()->index(row, 0);
+            option.rect = visualRect(index);
+            option.state.setFlag(QStyle::State_Selected, selectionModel()->isSelected(index));
+            option.state.setFlag(QStyle::State_HasFocus, hasFocus() && currentIndex() == index);
+            option.state.setFlag(QStyle::State_MouseOver, hover == index);
+            itemDelegateForIndex(index)->paint(&painter, option, index);
+        }
+    }
+
+    QModelIndex moveCursor(CursorAction action, Qt::KeyboardModifiers) override
+    {
+        int row = currentIndex().row();
+        switch (action)
+        {
+            case MoveHome:
+                row = 0;
+                break;
+            case MoveEnd:
+                row = model()->rowCount() - 1;
+                break;
+            case MoveUp:
+            case MovePrevious:
+                --row;
+                break;
+            case MoveDown:
+            case MoveNext:
+                ++row;
+                break;
+            case MovePageUp:
+                row -= verticalScrollBar()->pageStep();
+                break;
+            case MovePageDown:
+                row += verticalScrollBar()->pageStep();
+                break;
+            default:
+                return currentIndex();
+        }
+        return model()->index(std::clamp(row, 0, qMax(0, model()->rowCount() - 1)), 0);
+    }
+
+    int horizontalOffset() const override { return 0; }
+    int verticalOffset() const override { return row_y(first_row()); }
+    bool isIndexHidden(const QModelIndex&) const override { return false; }
+
+    void setSelection(const QRect& rect, QItemSelectionModel::SelectionFlags command) override
+    {
+        selectionModel()->select(indexAt(rect.center()), command);
+    }
+
+    QRegion visualRegionForSelection(const QItemSelection& selection) const override
+    {
+        QRegion region;
+        for (const auto& range : selection)
+        {
+            region += visualRect(range.topLeft());
+        }
+        return region;
+    }
+
+   private:
+    int first_row() const { return verticalScrollBar()->value(); }
+
+    int row_y(int row) const
+    {
+        constexpr qint64 limit = 1 << 30;
+        return static_cast<int>(std::clamp(qint64(row) * row_height_, -limit, limit));
+    }
+
+    int row_height_ = 1;
+};
+
+class bookmark_list_view : public QListView
+{
+   public:
+    bookmark_list_view()
     {
         setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setUniformItemSizes(true);
@@ -69,14 +231,9 @@ class hinted_list_view : public QListView
         QListView::paintEvent(event);
         if (model()->rowCount() == 0)
         {
-            QPainter painter(viewport());
-            painter.setPen(palette().color(QPalette::PlaceholderText));
-            painter.drawText(viewport()->rect().adjusted(12, 16, -12, 0), Qt::AlignTop | Qt::AlignHCenter | Qt::TextWordWrap, hint_);
+            draw_hint(viewport(), "还没有书签\n在正文上点右键添加，或按 M");
         }
     }
-
-   private:
-    QString hint_;
 };
 
 reading_sidebar::reading_sidebar(QWidget* parent)
@@ -86,9 +243,9 @@ reading_sidebar::reading_sidebar(QWidget* parent)
       chapter_model_(new lazy_list_model(this)),
       chapter_list_(new QListView()),
       bookmark_model_(new lazy_list_model(this)),
-      bookmark_list_(new hinted_list_view("还没有书签\n在正文上点右键添加，或按 M")),
+      bookmark_list_(new bookmark_list_view()),
       search_model_(new lazy_list_model(this)),
-      search_list_(new hinted_list_view("没有搜索结果\n按 / 搜索全文"))
+      search_list_(new search_result_view())
 {
     setObjectName("readingSidebar");
     setAttribute(Qt::WA_StyledBackground);
@@ -135,7 +292,7 @@ reading_sidebar::reading_sidebar(QWidget* parent)
     });
     connect(chapter_list_, &QListView::clicked, this, [this](const QModelIndex& index) { emit chapter_selected(index.row()); });
     connect(bookmark_list_, &QListView::clicked, this, [this](const QModelIndex& index) { emit bookmark_selected(index.row()); });
-    connect(search_list_, &QListView::clicked, this, [this](const QModelIndex& index) { emit search_result_selected(index.row()); });
+    connect(search_list_, &QAbstractItemView::clicked, this, [this](const QModelIndex& index) { emit search_result_selected(index.row()); });
     connect(remove_bookmark, &QAction::triggered, this, &reading_sidebar::remove_current_bookmark);
 }
 

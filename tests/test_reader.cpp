@@ -1551,9 +1551,9 @@ class test_reader : public QObject
         QVERIFY(menu_texts.contains("A&&B <b>x<i>.txt"));
     }
 
-    static QListView* sidebar_list(const reader& r, const char* name) { return r.window->findChild<QListView*>(name); }
+    static QAbstractItemView* sidebar_list(const reader& r, const char* name) { return r.window->findChild<QAbstractItemView*>(name); }
 
-    static void click_row(QListView* list, int row)
+    static void click_row(QAbstractItemView* list, int row)
     {
         const QModelIndex index = list->model()->index(row, 0);
         list->scrollTo(index);
@@ -1814,6 +1814,37 @@ class test_reader : public QObject
         QTRY_VERIFY(replacement_ready);
         QVERIFY(first_batch);
         QVERIFY(chapter_ready);
+    }
+
+    void extended_search_results_support_keyboard_clicks_and_replacement()
+    {
+        reader r;
+        const auto lines = QByteArray("暗号 甲乙丙丁\n").repeated(30000);
+        r.open_and_wait(write_file("search-list.txt", QByteArray("第1章 甲\n") + lines + "第2章 乙\n暗号 终点\n"));
+        auto* results = sidebar_list(r, "searchResultList");
+        emit r.window->search_triggered("暗号");
+        QTRY_COMPARE(results->model()->rowCount(), 30001);
+        QTest::keyClick(results, Qt::Key_End);
+        const auto last = results->model()->index(30000, 0);
+        QCOMPARE(results->currentIndex(), last);
+        QCOMPARE(results->indexAt(results->visualRect(last).center()), last);
+        QVERIFY(last.data(Qt::ToolTipRole).toString().contains("第2章"));
+        QTest::keyClick(results, Qt::Key_Up);
+        QCOMPARE(results->currentIndex().row(), 29999);
+        QTest::keyClick(results, Qt::Key_PageUp);
+        QVERIFY(results->currentIndex().row() < 29999);
+        QTest::keyClick(results, Qt::Key_Home);
+        QCOMPARE(results->currentIndex().row(), 0);
+        const auto middle = results->model()->index(15000, 0);
+        results->scrollTo(middle, QAbstractItemView::PositionAtCenter);
+        QCOMPARE(results->indexAt(results->viewport()->rect().center()), middle);
+        click_row(results, 30000);
+        QTRY_VERIFY(r.view->is_chapter_displayed(1));
+        QCOMPARE(r.window->findChild<QLabel*>("statusSearch")->text(), QString("30001 / 30001"));
+        emit r.window->search_triggered("终点");
+        QTRY_COMPARE(results->model()->rowCount(), 1);
+        QTRY_COMPARE(results->verticalScrollBar()->maximum(), 0);
+        QCOMPARE(results->indexAt({4, 4}).row(), 0);
     }
 
     void search_results_are_listed_and_clickable()

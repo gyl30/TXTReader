@@ -6,6 +6,7 @@
 #include <QString>
 #include <QWidget>
 
+class QAbstractItemView;
 class QListView;
 class QStackedWidget;
 class QTabBar;
@@ -61,7 +62,7 @@ class reading_sidebar : public QWidget
     lazy_list_model* bookmark_model_;
     QListView* bookmark_list_;
     lazy_list_model* search_model_;
-    QListView* search_list_;
+    QAbstractItemView* search_list_;
 };
 
 #endif    // TXTREADER_READING_SIDEBAR_H
