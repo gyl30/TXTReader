@@ -1,17 +1,73 @@
 //! Register a system face once, keeping the theme's Latin, Chinese and emoji fallbacks.
 use fontdb::{Database, Family, Query, Weight};
 use makepad_widgets::{
-    Align, Cx, DrawText,
+    Align, Cx, DrawText, LiveValue,
     makepad_draw::text::{
         font::FontId,
         font_face::FontFace,
         font_family::FontFamilyId,
         fonts::Fonts,
-        layouter::{BorrowedLayoutParams, LaidoutText, LayoutOptions, Span, Style},
+        layouter::{BorrowedLayoutParams, LaidoutText, LayoutOptions, Settings, Span, Style},
         loader::{FontDefinition, FontFamilyDefinition},
     },
 };
 use std::{cell::RefCell, rc::Rc, sync::LazyLock};
+
+// Makepad joins multipart fonts into a separate buffer and keeps the source chunks in Cx.
+pub fn release_font_chunks(cx: &mut Cx) {
+    if cx.in_makepad_studio() || !cx.has_global::<Rc<RefCell<Fonts>>>() {
+        return;
+    }
+    let registry = cx.live_registry.clone();
+    let registry = registry.borrow();
+    let Some(nodes) = registry
+        .main_module
+        .as_ref()
+        .and_then(|main| registry.module_id_to_expanded_nodes(main.module_id))
+    else {
+        return;
+    };
+    let mut chunks = std::collections::HashMap::new();
+    let fonts = cx.get_global::<Rc<RefCell<Fonts>>>().borrow();
+    for node in nodes {
+        match &node.value {
+            LiveValue::Font(font) => {
+                let joined =
+                    font.paths.len() > 1 && fonts.is_font_known(font.to_live_id().0.into());
+                for path in font.paths.iter() {
+                    *chunks.entry(path.as_str()).or_insert(true) &= joined;
+                }
+            }
+            LiveValue::Dependency(path) => {
+                chunks.insert(path.as_str(), false);
+            }
+            _ => {}
+        }
+    }
+    drop(fonts);
+    for (path, disposable) in chunks {
+        if disposable {
+            let _ = cx.take_dependency(path);
+        }
+    }
+}
+
+pub fn init_layout_cache(cx: &mut Cx) {
+    const LAYOUT_CACHE_SIZE: usize = 512;
+
+    if cx.has_global::<Rc<RefCell<Fonts>>>() {
+        return;
+    }
+    let mut fonts = Fonts::new(
+        cx,
+        Settings {
+            cache_size: LAYOUT_CACHE_SIZE,
+            ..Default::default()
+        },
+    );
+    fonts.define_font_family(0.into(), FontFamilyDefinition { font_ids: vec![] });
+    cx.set_global(Rc::new(RefCell::new(fonts)));
+}
 
 static DATABASE: LazyLock<Database> = LazyLock::new(|| {
     let mut db = Database::new();

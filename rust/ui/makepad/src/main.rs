@@ -240,6 +240,7 @@ pub struct App {
 
 impl LiveRegister for App {
     fn live_register(cx: &mut Cx) {
+        fonts::init_layout_cache(cx);
         makepad_widgets::live_design(cx);
     }
 }
@@ -871,6 +872,7 @@ impl AppMain for App {
             Event::Startup => {
                 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
                 wait_after_paint();
+                fonts::release_font_chunks(cx);
                 let reader = Desktop::new();
                 reader.on_theme_change(makepad_platform::thread::SignalToUI::set_ui_signal);
                 self.reader = Some(reader);
