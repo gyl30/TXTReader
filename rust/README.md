@@ -184,7 +184,8 @@ python3 rust/tests/desktop_bench.py target/release/txtreader \
 | `welcome_mib` | 检测到工具栏 0.8 秒后，应用及其子进程的 RSS 之和，单位 MiB |
 | `open_ms` | 从释放鼠标到标题为书名且正文可见的毫秒数 |
 | `rss_mib` | 空闲时应用及其子进程的 RSS 之和，单位 MiB。共享页可能重复计数 |
-| `idle_pct` | 正文出现 3.3 秒后，进程树在随后约 1 秒内的 CPU 占用率。100% 表示一颗逻辑核心 |
+| `post_open_pct` | 正文出现 3.3 秒后采样约 1 秒的进程树 CPU 占用率，包含滚动条淡出等短时开销。与旧版脚本的 `idle_pct` 对应 |
+| `idle_pct` | 正文出现 6 秒后采样约 2 秒的进程树 CPU 占用率。两项 CPU 指标均以 100% 表示一颗逻辑核心 |
 | `scroll_ms` | 从发送 `j` 到首次观察到正文像素变化的毫秒数，包含截图和约 4 毫秒轮询间隔 |
 
 `--stdin` 默认继承当前标准输入。传入 `--stdin null` 可模拟标准输入指向 `/dev/null` 的后台启动，`--stdin pipe` 模拟没有数据的打开管道。用 `--scroll-steps 12` 交替按 `j` 和 `k` 共 12 次。每次正文变化后等 130 毫秒再发下一键。`scroll_ms` 仍记录第一次响应，多次滚动时 `scroll_samples_ms` 包含所有响应耗时。

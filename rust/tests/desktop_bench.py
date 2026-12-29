@@ -76,6 +76,17 @@ def resources(proc):
     return {child.pid for child in tree}, cpu, rss
 
 
+def cpu_sample(proc, seconds):
+    pids, before, _ = resources(proc)
+    start = monotonic()
+    sleep(seconds)
+    after_pids, after, rss = resources(proc)
+    elapsed = monotonic() - start
+    if pids != after_pids:
+        raise RuntimeError("CPU 采样期间子进程发生变化")
+    return pids, round(100 * (after - before) / elapsed, 2), rss
+
+
 def scroll_once(server, proc, window, letter):
     original = body(window)
     if not readable(original):
@@ -139,15 +150,13 @@ def read_book(server, window, proc, book, scroll_steps):
     window.set_input_focus(X.RevertToParent, X.CurrentTime)
     xtest.fake_input(server, X.MotionNotify, x=1220, y=870)
     server.sync()
-    # Let the three-second chapter notice and startup work finish.
-    sleep(3.3)
-    pids, before, _ = resources(proc)
-    idle = monotonic()
-    sleep(1)
-    after_pids, after, rss = resources(proc)
-    duration = monotonic() - idle
-    if pids != after_pids:
-        raise RuntimeError("空闲采样期间子进程发生变化")
+    # WebKitGTK's sidebar scrollbar can still be fading after the chapter notice closes.
+    sleep(max(0, opened + 3.3 - monotonic()))
+    pids, post_open, _ = cpu_sample(proc, 1)
+    sleep(max(0, opened + 6 - monotonic()))
+    idle_pids, idle, rss = cpu_sample(proc, 2)
+    if pids != idle_pids:
+        raise RuntimeError("两次 CPU 采样之间子进程发生变化")
     delays = []
     for i in range(scroll_steps):
         if i:
@@ -156,7 +165,7 @@ def read_book(server, window, proc, book, scroll_steps):
     result = dict(
         open_ms=round((opened - drop) * 1000, 1),
         rss_mib=round(rss / 2**20, 1), processes=len(pids),
-        idle_pct=round(100 * (after - before) / duration, 2),
+        post_open_pct=post_open, idle_pct=idle,
         scroll_ms=delays[0],
     )
     if len(delays) > 1:
