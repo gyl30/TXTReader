@@ -211,6 +211,14 @@ class test_text : public QObject
         QCOMPARE(encoding::decode_text(encode(text, encoding.constData())).text, text);
     }
 
+    void preserves_utf8_across_mixed_newlines()
+    {
+        const QString line = QStringLiteral("第一章 江上夜航 🛶");
+        const auto loaded = encoding::decode_text((line + "\r\n" + line + "\r" + line + "\n").toUtf8());
+        QCOMPARE(loaded.text, (line + "\n").repeated(3));
+        QCOMPARE(QByteArray::fromStdString(loaded.encoding), QByteArray("UTF-8"));
+    }
+
     void normalizes_newlines() { QCOMPARE(encoding::decode_text("a\r\nb\rc\n").text, QString("a\nb\nc\n")); }
 
     void reports_unreadable_file() { QVERIFY(!encoding::load_text_file("/nonexistent/novel.txt").error.isEmpty()); }
@@ -331,6 +339,19 @@ class test_text : public QObject
         const QString text = "目录\n" + contents + "第1章 甲\n" + body() + "第2章 乙\n" + body() + "第3章 丙\n" + body();
         QCOMPARE(titles(text), QStringList({"[前言]", "第1章 甲", "第2章 乙", "第3章 丙"}));
         QCOMPARE(parser::parse_chapters(text, parser::default_chapter_regex())[1].offset, text.lastIndexOf("第1章"));
+    }
+
+    void counts_visible_characters_at_short_chapter_boundary()
+    {
+        const auto chapters = [](int first_length)
+        {
+            const QString text = "第1章 甲\n" + QString(first_length, u'字') + "\n第2章 乙\n" + QStringLiteral("字　").repeated(199) +
+                                 "\n第3章 丙\n" + QStringLiteral("字　").repeated(200) + "\n第4章 丁\n" + QString(800, u'字');
+            return titles(text);
+        };
+        QCOMPARE(chapters(2000), QStringList({"第1章 甲", "第2章 乙", "第3章 丙", "第4章 丁"}));
+        QCOMPARE(chapters(2001), QStringList({"第1章 甲", "第3章 丙", "第4章 丁"}));
+        QCOMPARE(chapters(4000), QStringList({"第1章 甲", "第3章 丙", "第4章 丁"}));
     }
 
     void book_of_short_chapters_is_not_merged()

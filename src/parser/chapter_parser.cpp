@@ -165,16 +165,23 @@ static QList<numbered_heading> longest_increasing(const QList<numbered_heading>&
     return result;
 }
 
-static qsizetype count_visible(QStringView text)
-{
-    return std::count_if(text.begin(), text.end(), [](QChar ch) { return !ch.isSpace(); });
-}
-
 // 标题所在行之后、下一个标题之前的正文字数。
-static qsizetype body_length(const QString& text, qsizetype heading_offset, qsizetype end)
+static qsizetype body_length(const QString& text, qsizetype heading_offset, qsizetype end, qsizetype limit)
 {
     const qsizetype newline = text.indexOf('\n', heading_offset);
-    return newline == -1 || newline >= end ? 0 : count_visible(QStringView(text).mid(newline, end - newline));
+    if (newline == -1 || newline >= end)
+    {
+        return 0;
+    }
+    qsizetype count = 0;
+    for (const QChar ch : QStringView(text).mid(newline, end - newline))
+    {
+        if (!ch.isSpace() && ++count == limit)
+        {
+            break;
+        }
+    }
+    return count;
 }
 
 // 作者常在章节前后留言"第二章到，求月票"，还有重复的标题和书前的目录，它们之间几乎没有正文。
@@ -184,16 +191,19 @@ static QList<ChapterInfo> merge_short_chapters(const QString& text, const QList<
     QList<qsizetype> lengths;
     QList<numbered_heading> numbered;
     qsizetype total = 0;
+    qsizetype threshold = 0;
     for (qsizetype i = 0; i < chapters.size(); ++i)
     {
-        lengths.append(body_length(text, chapters[i].offset, i + 1 < chapters.size() ? chapters[i + 1].offset : text.size()));
+        const qsizetype limit = threshold == kMinChapterLength ? threshold : text.size();
+        const qsizetype end = i + 1 < chapters.size() ? chapters[i + 1].offset : text.size();
+        lengths.append(body_length(text, chapters[i].offset, end, limit));
         total += lengths.last();
+        threshold = std::min(kMinChapterLength, total / chapters.size() / kMinChapterFraction);
         if (const auto number = chapter_number(chapters[i].title))
         {
             numbered.append({chapters[i], *number});
         }
     }
-    const qsizetype threshold = chapters.isEmpty() ? 0 : std::min(kMinChapterLength, total / chapters.size() / kMinChapterFraction);
 
     QSet<qsizetype> in_sequence;
     for (const numbered_heading& heading : longest_increasing(numbered))

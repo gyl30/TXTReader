@@ -4,14 +4,20 @@
 #include <string>
 
 #include <QByteArray>
+#include <QString>
 
 namespace txtreader
 {
 namespace encoding
 {
 
-// 返回可直接交给解码器的编码名，无法判断时返回 UTF-8。
-std::string detect_encoding(const QByteArray& data);
+struct DetectedEncoding
+{
+    std::string name;
+    QString decoded;    // 校验 UTF-8 时已解码的正文，其他路径为 null。
+};
+
+DetectedEncoding detect_encoding(const QByteArray& data);
 
 }    // namespace encoding
 }    // namespace txtreader

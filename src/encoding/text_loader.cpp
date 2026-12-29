@@ -5,6 +5,7 @@
 #include <exception>
 #include <memory>
 #include <type_traits>
+#include <utility>
 
 #include <QFile>
 #include <QFileInfo>
@@ -102,14 +103,18 @@ static QString convert_to_unicode(const QByteArray& data, const std::string& enc
 LoadedText decode_text(const QByteArray& data)
 {
     LoadedText result;
-    result.encoding = detect_encoding(data);
-    result.text = convert_to_unicode(data, result.encoding);
+    auto detected = detect_encoding(data);
+    result.encoding = std::move(detected.name);
+    result.text = detected.decoded.isNull() ? convert_to_unicode(data, result.encoding) : std::move(detected.decoded);
     if (result.text.startsWith(QChar(0xFEFF)))
     {
         result.text.remove(0, 1);
     }
-    result.text.replace("\r\n", "\n");
-    result.text.replace('\r', '\n');
+    if (result.text.contains('\r'))
+    {
+        result.text.replace("\r\n", "\n");
+        result.text.replace('\r', '\n');
+    }
     return result;
 }
 

@@ -42,11 +42,11 @@ static std::string encoding_from_bom(const QByteArray& data)
     return {};
 }
 
-static bool is_valid_utf8(const QByteArray& data)
+static QString decode_valid_utf8(const QByteArray& data)
 {
     QStringDecoder decoder(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless);
     const QString decoded = decoder(data);
-    return !decoder.hasError();
+    return decoder.hasError() ? QString() : decoded;
 }
 
 // “一”等汉字也会在另一侧带零，因此不能要求所有零字节都在同一侧。
@@ -93,7 +93,7 @@ static std::string detect_utf16(const QByteArray& data)
     // 短中文标题可能只有一个空格或换行，弱特征不能覆盖原本有效的 UTF-8。
     for (int side = 0; side < 2; ++side)
     {
-        if (space[side] && !space[1 - side] && han[side] >= 2 && !is_valid_utf8(data))
+        if (space[side] && !space[1 - side] && han[side] >= 2 && decode_valid_utf8(data).isNull())
         {
             return side == 0 ? "UTF-16LE" : "UTF-16BE";
         }
@@ -161,29 +161,9 @@ static std::string detect_with_uchardet(const char* data, qsizetype size)
     return uchardet_get_charset(detector.get());
 }
 
-std::string detect_encoding(const QByteArray& data)
+static std::string detect_legacy_encoding(const char* sample, qsizetype sample_size)
 {
-    const std::string bom_encoding = encoding_from_bom(data);
-    if (!bom_encoding.empty())
-    {
-        return bom_encoding;
-    }
-    if (const auto utf16 = detect_utf16(data); !utf16.empty())
-    {
-        return utf16;
-    }
-
-    // 文件开头可能是很长的英文或分隔线，从第一个非 ASCII 字节开始取样才有判断依据。
-    const auto first_non_ascii = std::find_if(data.begin(), data.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80; });
-    const bool ascii_only = first_non_ascii == data.end();
-    if (!ascii_only && is_valid_utf8(data))
-    {
-        return kDefaultEncoding;
-    }
-
-    const qsizetype sample_start = ascii_only ? 0 : std::distance(data.begin(), first_non_ascii);
-    const qsizetype sample_size = std::min(kSampleSize, data.size() - sample_start);
-    const std::string encoding = detect_with_uchardet(data.constData() + sample_start, sample_size);
+    const std::string encoding = detect_with_uchardet(sample, sample_size);
     if (encoding == "BIG5")
     {
         return "Big5";
@@ -192,7 +172,7 @@ std::string detect_encoding(const QByteArray& data)
     {
         return encoding;
     }
-    if (const auto chinese = detect_short_chinese(data.constData() + sample_start, sample_size); !chinese.empty())
+    if (const auto chinese = detect_short_chinese(sample, sample_size); !chinese.empty())
     {
         return chinese;
     }
@@ -201,6 +181,34 @@ std::string detect_encoding(const QByteArray& data)
         return kDefaultEncoding;
     }
     return encoding;
+}
+
+DetectedEncoding detect_encoding(const QByteArray& data)
+{
+    const std::string bom_encoding = encoding_from_bom(data);
+    if (!bom_encoding.empty())
+    {
+        return {bom_encoding, {}};
+    }
+    if (const auto utf16 = detect_utf16(data); !utf16.empty())
+    {
+        return {utf16, {}};
+    }
+
+    // 文件开头可能是很长的英文或分隔线，从第一个非 ASCII 字节开始取样才有判断依据。
+    const auto first_non_ascii = std::find_if(data.begin(), data.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80; });
+    const bool ascii_only = first_non_ascii == data.end();
+    if (!ascii_only)
+    {
+        if (const auto text = decode_valid_utf8(data); !text.isNull())
+        {
+            return {kDefaultEncoding, text};
+        }
+    }
+
+    const qsizetype sample_start = ascii_only ? 0 : std::distance(data.begin(), first_non_ascii);
+    const qsizetype sample_size = std::min(kSampleSize, data.size() - sample_start);
+    return {detect_legacy_encoding(data.constData() + sample_start, sample_size), {}};
 }
 
 }    // namespace encoding
