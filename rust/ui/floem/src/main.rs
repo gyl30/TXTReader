@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod chrome;
+mod field;
 mod skin;
 mod toolbar;
 use floem::{
@@ -798,26 +799,31 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
         )
         .style(|st| st.width_full());
     let search = stack((
-        search,
+        field::InputField(search),
         // Floem 0.2 caches the placeholder's initial color, even on theme changes.
         label(move || {
-            if model.font.get() {
-                "系统字体名称，留空恢复默认"
+            if input.with(|v| !v.is_empty()) {
+                input.get()
+            } else if model.font.get() {
+                "系统字体名称，留空恢复默认".into()
             } else if model.rule.get() {
-                "章节正则，留空保持不变"
+                "章节正则，留空保持不变".into()
             } else {
-                "搜索..."
+                "搜索...".into()
             }
         })
         .pointer_events(|| false)
         .style(move |st| {
             let p = s.with(|a| a.theme.reader_palette(a.paper, a.ink));
+            let placeholder = input.with(String::is_empty);
             st.absolute()
                 .inset_left(6)
-                .inset_top(5)
-                .color(color(p.muted))
+                .inset_top(if placeholder { 5 } else { 6 })
+                .inset_right(6)
+                .text_ellipsis()
+                .color(color(if placeholder { p.muted } else { p.text }))
                 .apply_if(
-                    input.with(|v| !v.is_empty()) || selected.with(Option::is_some),
+                    (!placeholder && model.typing.get()) || selected.with(Option::is_some),
                     |st| st.hide(),
                 )
         }),
