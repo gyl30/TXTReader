@@ -67,27 +67,34 @@ static bool prefer_icu_utf8(QByteArrayView data)
 }
 #endif
 
-QString decode_valid_utf8(QByteArrayView data)
+QString decode_valid_utf8(QByteArrayView data, QString decoded)
 {
+    const auto start = decoded.size();
 #ifdef TXTREADER_HAS_ICU
     if (prefer_icu_utf8(data))
     {
         const auto size = static_cast<int32_t>(data.size());
-        QString decoded(size, Qt::Uninitialized);
+        decoded.resize(start + size);
         int32_t written = 0;
         UErrorCode error = U_ZERO_ERROR;
-        u_strFromUTF8(reinterpret_cast<UChar*>(decoded.data()), size, &written, data.constData(), size, &error);
+        u_strFromUTF8(reinterpret_cast<UChar*>(decoded.data() + start), size, &written, data.constData(), size, &error);
         if (U_FAILURE(error))
         {
             return {};
         }
-        decoded.truncate(written);
+        decoded.truncate(start + written);
         return decoded;
     }
 #endif
     QStringDecoder decoder(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless | QStringDecoder::Flag::ConvertInitialBom);
-    const QString decoded = decoder(data);
-    return decoder.hasError() ? QString() : decoded;
+    decoded.resize(start + decoder.requiredSpace(data.size()));
+    const auto end = decoder.appendToBuffer(decoded.data() + start, data);
+    if (decoder.hasError())
+    {
+        return {};
+    }
+    decoded.truncate(end - decoded.constData());
+    return decoded;
 }
 
 // “一”等汉字也会在另一侧带零，因此不能要求所有零字节都在同一侧。

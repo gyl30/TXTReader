@@ -18,8 +18,8 @@ struct DetectedEncoding
 };
 
 DetectedEncoding detect_encoding(const QByteArray& data);
-// 输入必须以完整字符结束。保留块内的 BOM，非法 UTF-8 返回 null。
-QString decode_valid_utf8(QByteArrayView data);
+// 追加完整的 UTF-8 字符，保留块内的 BOM。非法输入返回 null，丢弃已有前缀。
+QString decode_valid_utf8(QByteArrayView data, QString decoded = {});
 
 }    // namespace encoding
 }    // namespace txtreader

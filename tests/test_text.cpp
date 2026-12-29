@@ -255,6 +255,22 @@ class test_text : public QObject
         QCOMPARE(loaded.text, start + (middle == "\r\n" ? QStringLiteral("\n") : middle) + end);
     }
 
+    void preserves_mixed_text_across_multiple_utf8_blocks()
+    {
+        const QString latin(3 * 1024 * 1024, 'a');
+        const QString han = QStringLiteral("江面🛶").repeated(500000);
+        const QString text = han + "\r\n" + latin + "\r" + han + "\n" + latin;
+        QTemporaryFile file;
+        QVERIFY(file.open());
+        const auto bytes = text.toUtf8();
+        QCOMPARE(file.write(bytes), bytes.size());
+        QVERIFY(file.flush());
+
+        const auto loaded = encoding::load_text_file(file.fileName());
+        QVERIFY(loaded.error.isEmpty());
+        QCOMPARE(loaded.text, han + "\n" + latin + "\n" + han + "\n" + latin);
+    }
+
     void falls_back_after_damaged_utf8_tail()
     {
         const QByteArray body = kSentence.toUtf8().repeated(30000);

@@ -189,12 +189,11 @@ static QString try_read_utf8(QFile& file, qsizetype size)
                 ++carry;
             }
         }
-        const QString decoded = decode_valid_utf8(bytes.chopped(carry));
-        if (decoded.isNull())
+        text = decode_valid_utf8(bytes.chopped(carry), std::move(text));
+        if (text.isNull())
         {
             return {};
         }
-        text += decoded;
         std::memmove(block.data(), bytes.end() - carry, carry);
     }
     if (!file.atEnd())
