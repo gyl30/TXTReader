@@ -17,11 +17,12 @@ struct LoadedText
     QString text;
     std::string encoding;
     QString error;    // 非空表示读取失败
+    bool unchanged = false;
 };
 
 // 解码后的文本不含 BOM，换行统一为 \n。
 LoadedText decode_text(const QByteArray& data);
-LoadedText load_text_file(const QString& file_path, const std::atomic_bool& cancelled = false);
+LoadedText load_text_file(const QString& file_path, const std::atomic_bool& cancelled = false, QString previous = {});
 
 }    // namespace encoding
 }    // namespace txtreader

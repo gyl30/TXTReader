@@ -150,10 +150,11 @@ LoadedText decode_text(const QByteArray& data)
 
 static constexpr qsizetype kBlockSize = 2 * 1024 * 1024;
 
-static QString try_read_utf8(QFile& file, qsizetype size, const std::atomic_bool& cancelled)
+static LoadedText try_read_utf8(QFile& file, qsizetype size, const std::atomic_bool& cancelled, QString previous)
 {
     QByteArray block(kBlockSize, Qt::Uninitialized);
     QString text;
+    qsizetype matched = 0;
     qsizetype carry = 0;
     qsizetype remaining = size;
     while (remaining > 0 && !cancelled)
@@ -175,7 +176,10 @@ static QString try_read_utf8(QFile& file, qsizetype size, const std::atomic_bool
             {
                 bytes = bytes.sliced(3);
             }
-            text.reserve(size);
+            if (previous.isEmpty())
+            {
+                text.reserve(size);
+            }
         }
         remaining -= count;
 
@@ -194,16 +198,40 @@ static QString try_read_utf8(QFile& file, qsizetype size, const std::atomic_bool
         {
             return {};
         }
+        if (!previous.isEmpty())
+        {
+            if (QStringView(previous).mid(matched, text.size()) == text)
+            {
+                matched += text.size();
+                text.clear();
+            }
+            else
+            {
+                previous.truncate(matched);
+                previous += text;
+                text = std::move(previous);
+                previous.clear();
+            }
+        }
         std::memmove(block.data(), bytes.end() - carry, carry);
     }
     if (!file.atEnd())
     {
         return {};
     }
-    return text;
+    if (!previous.isEmpty())
+    {
+        if (matched == previous.size() && !previous.startsWith(QChar(0xFEFF)))
+        {
+            return {std::move(previous), "UTF-8", {}, true};
+        }
+        previous.truncate(matched);
+        text = std::move(previous);
+    }
+    return normalize_text({std::move(text), "UTF-8", {}});
 }
 
-static LoadedText read_text(QFile& file, const std::atomic_bool& cancelled)
+static LoadedText read_text(QFile& file, const std::atomic_bool& cancelled, QString previous)
 {
     constexpr qint64 max_bytes = 128 * 1024 * 1024;
     const qint64 size = file.size();
@@ -213,7 +241,7 @@ static LoadedText read_text(QFile& file, const std::atomic_bool& cancelled)
     }
     if (size > kBlockSize && !file.isSequential())
     {
-        QString text = try_read_utf8(file, size, cancelled);
+        auto loaded = try_read_utf8(file, size, cancelled, std::move(previous));
         if (cancelled)
         {
             return {};
@@ -222,15 +250,16 @@ static LoadedText read_text(QFile& file, const std::atomic_bool& cancelled)
         {
             return {{}, {}, file.errorString()};
         }
-        if (!text.isNull())
+        if (!loaded.text.isNull())
         {
-            return normalize_text({std::move(text), "UTF-8", {}});
+            return loaded;
         }
         if (!file.seek(0))
         {
             return {{}, {}, file.errorString()};
         }
     }
+    previous.clear();
     QByteArray data = file.read(size);
     if (!file.atEnd() && file.error() == QFileDevice::NoError)
     {
@@ -247,7 +276,7 @@ static LoadedText read_text(QFile& file, const std::atomic_bool& cancelled)
     return cancelled ? LoadedText{} : decode_text(data);
 }
 
-LoadedText load_text_file(const QString& file_path, const std::atomic_bool& cancelled)
+LoadedText load_text_file(const QString& file_path, const std::atomic_bool& cancelled, QString previous)
 {
     const QFileInfo info(file_path);
     if (info.exists() && !info.isFile())
@@ -259,7 +288,7 @@ LoadedText load_text_file(const QString& file_path, const std::atomic_bool& canc
     {
         return {{}, {}, file.errorString()};
     }
-    auto loaded = read_text(file, cancelled);
+    auto loaded = read_text(file, cancelled, std::move(previous));
     if (cancelled || !loaded.error.isEmpty())
     {
         return loaded;

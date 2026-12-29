@@ -900,6 +900,52 @@ class test_reader : public QObject
         QCOMPARE(snapshot->view().toString(), QString("第2章 标题2\n") + kSentence.repeated(60));
     }
 
+    void same_path_checks_body_and_chapter_rule_before_reuse()
+    {
+        const QString name = "same-path.txt";
+        const auto body = kSentence.toUtf8().repeated(27000);
+        QByteArray original = "第1章 原文\n";
+        original += body + "第2章 终点\n" + body;
+        const auto path = write_file(name, original);
+        novel_manager manager;
+        novel_load_result result;
+        connect(&manager, &novel_manager::file_loaded, this, [&](quint64, const novel_load_result& loaded) { result = loaded; });
+        const QString rule = txtreader::parser::default_chapter_regex();
+        manager.load_file(1, path, rule, {});
+        QCOMPARE(result.chapters.size(), 2);
+        const auto first = result.content_id;
+        manager.load_file(2, path, "^第1章.*", {});
+        QCOMPARE(result.content_id, first);
+        QCOMPARE(result.chapters.size(), 1);
+        manager.load_file(3, path, rule, {});
+        QCOMPARE(result.chapters.size(), 2);
+
+        auto changed = original;
+        changed.replace("终点", "改动");
+        QCOMPARE(changed.size(), original.size());
+        write_file(name, changed);
+        manager.load_file(4, path, rule, {});
+        QVERIFY(result.content_id != first);
+        QCOMPARE(result.text, QString::fromUtf8(changed));
+        QCOMPARE(result.chapters.last().title, QStringLiteral("第2章 改动"));
+        changed.chop(body.size());
+        write_file(name, changed);
+        manager.load_file(5, path, rule, {});
+        QCOMPARE(result.text, QString::fromUtf8(changed));
+        changed.replace("\n", "\r\n");
+        write_file(name, changed);
+        const auto shortened = result.content_id;
+        manager.load_file(6, path, rule, {});
+        QCOMPARE(result.content_id, shortened);
+        QVERIFY(QFile::remove(path));
+        manager.load_file(7, path, rule, {});
+        QVERIFY(!result.error.isEmpty());
+        QVERIFY(result.text.isEmpty());
+        QSignalSpy chapters(&manager, &novel_manager::chapter_ready);
+        manager.fetch_chapter(8, 0);
+        QCOMPARE(chapters.count(), 0);
+    }
+
     void latest_chapter_choice_wins()
     {
         reader r;

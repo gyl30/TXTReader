@@ -58,6 +58,9 @@ class novel_manager : public QObject
     void search_chunk(search_task task);
 
     quint64 search_request_id_ = 0;
+    QString file_path_;
+    QString content_id_;
+    QString chapter_regex_;
     QString text_;
     QList<txtreader::parser::ChapterInfo> chapters_;
 };

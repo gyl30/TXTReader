@@ -27,9 +27,17 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
         return;
     }
     search_request_id_ = request_id;
-    text_.clear();
-    chapters_.clear();
-    auto loaded = txtreader::encoding::load_text_file(file_path, cancelled);
+    if (file_path != file_path_)
+    {
+        text_.clear();
+        chapters_.clear();
+    }
+    file_path_.clear();
+    auto loaded = txtreader::encoding::load_text_file(file_path, cancelled, std::move(text_));
+    if (cancelled || !loaded.unchanged || chapter_regex != chapter_regex_)
+    {
+        chapters_.clear();
+    }
     if (cancelled)
     {
         return;
@@ -45,8 +53,15 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
         return;
     }
 
-    auto content_id = std::async(compute_content_id, text_);
-    chapters_ = txtreader::parser::parse_chapters(text_, chapter_regex);
+    std::future<QString> content_id;
+    if (!loaded.unchanged)
+    {
+        content_id = std::async(compute_content_id, text_);
+    }
+    if (chapters_.isEmpty())
+    {
+        chapters_ = txtreader::parser::parse_chapters(text_, chapter_regex);
+    }
     if (cancelled)
     {
         return;
@@ -58,7 +73,13 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
     result.start_offset =
         progress.legacy ? txtreader::parser::legacy_progress_offset(text_, loaded.encoding, *progress.legacy) : progress.text_offset;
     result.start_offset = std::clamp<qsizetype>(result.start_offset, 0, text_.size());
-    result.content_id = content_id.get();
+    if (content_id.valid())
+    {
+        content_id_ = content_id.get();
+    }
+    file_path_ = file_path;
+    chapter_regex_ = chapter_regex;
+    result.content_id = content_id_;
     if (!cancelled)
     {
         emit file_loaded(request_id, result);
