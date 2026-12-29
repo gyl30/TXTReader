@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 use slint::{Color, ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
     cell::{Cell, RefCell},
@@ -931,6 +932,10 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
         }
         revisions.layout.replace(layout);
         ui.set_paragraphs(Rc::new(VecModel::from(paragraphs)).into());
+        if s.loaded && !s.scrolling {
+            ui.window()
+                .with_winit_window(|window| window.request_redraw());
+        }
     }
     ui.set_status(s.chapter_label.into());
     ui.set_search_label(s.search_label.into());
@@ -1163,7 +1168,6 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.invoke_reset_query();
         }
     };
-    use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
     let send = dispatch.clone();
     ui.window().on_winit_window_event(move |_, event| {
         if let WindowEvent::DroppedFile(path) = event {
