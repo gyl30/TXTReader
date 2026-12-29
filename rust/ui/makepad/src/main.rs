@@ -812,7 +812,7 @@ impl App {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 fn wait_after_paint() {
     use makepad_platform::os::{
         cx_native::EventFlow,
@@ -823,14 +823,33 @@ fn wait_after_paint() {
     let Some(mut callback) = app.event_callback.take() else {
         return;
     };
-    // Makepad 1.0 always polls again after Paint, even when the window is idle.
+    let mut last_was_paint = false;
     app.event_callback = Some(Box::new(move |app, event| {
-        let painted = matches!(event, XlibEvent::Paint);
-        match callback(app, event) {
-            EventFlow::Poll if painted => EventFlow::Wait,
-            flow => flow,
+        let paint = matches!(event, XlibEvent::Paint);
+        // Give input and timers an immediate follow-up frame.
+        let idle = paint && last_was_paint;
+        last_was_paint = paint;
+        let flow = callback(app, event);
+        if idle && flow == EventFlow::Poll && !app.display.is_null() {
+            wait_for_x11(app.display_fd);
         }
+        flow
     }));
+}
+
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+fn wait_for_x11(fd: i32) {
+    // Makepad 1.0's Wait includes stdin, which is always ready for /dev/null.
+    // Check timers again by the next 8 ms Makepad signal tick.
+    let mut display = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: poll borrows exactly one initialized entry for the duration of the call.
+    unsafe {
+        libc::poll(&mut display, 1, 8);
+    }
 }
 
 impl AppMain for App {
@@ -850,7 +869,7 @@ impl AppMain for App {
         }
         match event {
             Event::Startup => {
-                #[cfg(target_os = "linux")]
+                #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
                 wait_after_paint();
                 let reader = Desktop::new();
                 reader.on_theme_change(makepad_platform::thread::SignalToUI::set_ui_signal);
@@ -875,7 +894,7 @@ impl AppMain for App {
                 }
             }
             Event::Draw(e) => {
-                #[cfg(target_os = "linux")]
+                #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
                 {
                     use makepad_platform::os::linux::x11::xlib_app::get_xlib_app_global;
                     if let Some(id) = get_xlib_app_global().window_map.keys().next()

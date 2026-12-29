@@ -16,4 +16,5 @@ default = ["tray"]
 tray = ["txtreader-core/tray"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 x11rb = "0.13"
