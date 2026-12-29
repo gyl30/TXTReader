@@ -4,6 +4,7 @@
 #include <functional>
 
 #include <QColor>
+#include <QElapsedTimer>
 #include <QList>
 #include <QMainWindow>
 #include <QVariantMap>
@@ -13,7 +14,6 @@
 #include "tray_icon.h"
 
 class QAction;
-class QElapsedTimer;
 class QLineEdit;
 class QMenu;
 class QSplitter;
@@ -29,7 +29,6 @@ class main_window : public QMainWindow
 
    public:
     explicit main_window(app_state* app_state, settings_manager* settings_manager, QWidget* parent = nullptr);
-    ~main_window() override;
 
     void set_status_message(const QString& chapter_text, const QString& progress_text);
     void clear_search_notice();
@@ -51,6 +50,8 @@ class main_window : public QMainWindow
    protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
     void changeEvent(QEvent* event) override;
 
@@ -82,7 +83,6 @@ class main_window : public QMainWindow
     void on_dynamic_background_toggled(bool enabled);
     void switch_to_next_theme();
     void switch_to_next_background();
-    void change_to_next_color_scheme();
     void on_select_font_dialog();
     void toggle_full_screen();
     void focus_search();
@@ -107,6 +107,7 @@ class main_window : public QMainWindow
     void setup_shortcuts();
     void setup_status_bar();
     void setup_timers();
+    void update_reading_timers();
     void setup_connections();
     QAction* add_window_action(const QString& text, const QKeySequence& shortcut);
 
@@ -121,13 +122,12 @@ class main_window : public QMainWindow
     void show_reading_menu(const QPoint& global_position, const txtreader::parser::TextLine& line);
     [[nodiscard]] QString progress_text(qsizetype text_offset) const;
     void update_progress_status();
+    txtreader::parser::ChapterPosition displayed_position_;
 
     app_state* app_state_;
     settings_manager* settings_manager_;
 
-    qsizetype scheme_index_ = 0;    // 动态背景正从这个颜色渐变到下一个
-    QElapsedTimer* transition_start_time_;
-    QTimer* color_change_timer_;
+    QElapsedTimer background_clock_;
     QTimer* background_animation_timer_;
 
     QTimer* auto_scroll_timer_;

@@ -5,7 +5,6 @@
 #include <QApplication>
 #include <QDragEnterEvent>
 #include <QDropEvent>
-#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QLineEdit>
 #include <QMenu>
@@ -62,8 +61,6 @@ main_window::main_window(app_state* app_state, settings_manager* settings_manage
     set_reading_actions_enabled(false);
     set_status_message("就绪", "进度: --%");
 }
-
-main_window::~main_window() { delete transition_start_time_; }
 
 void main_window::setup_ui()
 {
@@ -227,13 +224,12 @@ void main_window::setup_timers()
     auto_scroll_timer_ = new QTimer(this);
     auto_scroll_timer_->setInterval(settings_manager_->get_auto_scroll_speed());
     auto_save_timer_ = new QTimer(this);
-    auto_save_timer_->start(8000);
+    auto_save_timer_->setInterval(8000);
     sidebar_save_timer_ = new QTimer(this);
     sidebar_save_timer_->setSingleShot(true);
     sidebar_save_timer_->setInterval(500);
     background_animation_timer_ = new QTimer(this);
-    color_change_timer_ = new QTimer(this);
-    transition_start_time_ = new QElapsedTimer();
+    background_animation_timer_->setInterval(1200);
 }
 
 void main_window::setup_connections()
@@ -271,7 +267,6 @@ void main_window::setup_connections()
     connect(auto_scroll_timer_, &QTimer::timeout, this, &main_window::perform_auto_scroll);
     connect(auto_save_timer_, &QTimer::timeout, this, [this]() { emit save_progress_requested(); });
     connect(background_animation_timer_, &QTimer::timeout, this, &main_window::apply_background);
-    connect(color_change_timer_, &QTimer::timeout, this, &main_window::change_to_next_color_scheme);
 
     connect(recent_files_menu_, &QMenu::aboutToShow, this, &main_window::populate_recent_files_menu);
     connect(dynamic_background_action_, &QAction::toggled, this, &main_window::on_dynamic_background_toggled);
@@ -290,9 +285,23 @@ void main_window::setup_connections()
     connect(settings_manager_, &settings_manager::auto_scroll_speed_changed, auto_scroll_timer_, qOverload<int>(&QTimer::setInterval));
 }
 
+void main_window::showEvent(QShowEvent* event)
+{
+    QMainWindow::showEvent(event);
+    update_reading_timers();
+}
+
+void main_window::hideEvent(QHideEvent* event)
+{
+    auto_scroll_timer_->stop();
+    background_animation_timer_->stop();
+    auto_save_timer_->stop();
+    emit save_progress_requested();
+    QMainWindow::hideEvent(event);
+}
+
 void main_window::closeEvent(QCloseEvent* event)
 {
-    emit save_progress_requested();
     if (tray_icon_->isVisible())
     {
         hide();
@@ -309,6 +318,7 @@ void main_window::changeEvent(QEvent* event)
 {
     if (event->type() == QEvent::WindowStateChange)
     {
+        update_reading_timers();
         const bool full_screen = isFullScreen();
         tools_->setVisible(!full_screen);
         status_bar_->setVisible(!full_screen);
@@ -406,20 +416,26 @@ void main_window::on_auto_scroll_toggled(bool enabled)
 {
     scroll_action_->setText(enabled ? "停止滚动" : "自动滚动");
     scroll_action_->setToolTip(enabled ? "停止滚动（F5）" : "自动滚动（F5）");
-    if (enabled)
-    {
-        auto_scroll_timer_->start();
-    }
-    else
-    {
-        auto_scroll_timer_->stop();
-    }
+    update_reading_timers();
 }
 
-void main_window::change_to_next_color_scheme()
+void main_window::update_reading_timers()
 {
-    ++scheme_index_;
-    transition_start_time_->restart();
+    const bool reading = isVisible() && !isMinimized() && scroll_action_->isEnabled();
+    const auto run = [](QTimer* timer, bool enabled)
+    {
+        if (!enabled)
+        {
+            timer->stop();
+        }
+        else if (!timer->isActive())
+        {
+            timer->start();
+        }
+    };
+    run(auto_save_timer_, reading);
+    run(auto_scroll_timer_, reading && scroll_action_->isChecked());
+    run(background_animation_timer_, reading && dynamic_background_action_->isChecked());
 }
 
 void main_window::on_dynamic_background_toggled(bool enabled)
@@ -428,15 +444,9 @@ void main_window::on_dynamic_background_toggled(bool enabled)
     switch_background_action_->setEnabled(!enabled);
     if (enabled)
     {
-        transition_start_time_->restart();
-        background_animation_timer_->start(1200);
-        color_change_timer_->start(5000);
+        background_clock_.start();
     }
-    else
-    {
-        background_animation_timer_->stop();
-        color_change_timer_->stop();
-    }
+    update_reading_timers();
     apply_background();
 }
 
@@ -480,11 +490,13 @@ void main_window::apply_background()
     if (dynamic_background_action_->isChecked())
     {
         constexpr int transition_duration_ms = 5000;
-        const qreal progress = qMin(static_cast<qreal>(transition_start_time_->elapsed()) / transition_duration_ms, 1.0);
+        const qint64 elapsed = background_clock_.elapsed();
+        const auto scheme = elapsed / transition_duration_ms;
+        const qreal progress = qreal(elapsed % transition_duration_ms) / transition_duration_ms;
         const bool dark = paper.is_dark();
         const QList<QColor>& colors = dynamic_background_colors(dark);
         paper = find_reading_background(dark ? "charcoal" : "cream");
-        paper.color = interpolate_color(colors[scheme_index_ % colors.size()], colors[(scheme_index_ + 1) % colors.size()], progress);
+        paper.color = interpolate_color(colors[scheme % colors.size()], colors[(scheme + 1) % colors.size()], progress);
     }
     apply_reader_paper(this, paper);
     novel_view_->set_background(paper);
@@ -534,6 +546,7 @@ void main_window::set_reading_actions_enabled(bool enabled)
     search_action_->setEnabled(enabled);
     search_input_->setEnabled(enabled);
     scroll_action_->setEnabled(enabled);
+    update_reading_timers();
     dynamic_background_action_->setEnabled(enabled);
     switch_background_action_->setEnabled(enabled && !dynamic_background_action_->isChecked());
     for (QAction* action : std::as_const(motion_actions_))
@@ -544,6 +557,7 @@ void main_window::set_reading_actions_enabled(bool enabled)
 
 void main_window::set_status_message(const QString& chapter_text, const QString& progress_text)
 {
+    displayed_position_ = {};
     status_bar_->clear_notice();
     status_bar_->set_chapter(chapter_text);
     status_bar_->set_progress(progress_text);
@@ -613,12 +627,16 @@ void main_window::on_app_state_current_chapter_index_changed(int index) { sideba
 void main_window::update_progress_status()
 {
     const auto position = novel_view_->reading_position();
-    if (!position.is_valid() || position.chapter_index >= app_state_->total_chapters())
+    if (position == displayed_position_ || !position.is_valid() || position.chapter_index >= app_state_->total_chapters())
     {
         return;
     }
 
-    status_bar_->set_chapter(app_state_->chapters()[position.chapter_index].title);
+    if (displayed_position_.chapter_index != position.chapter_index)
+    {
+        status_bar_->set_chapter(app_state_->chapters()[position.chapter_index].title);
+    }
+    displayed_position_ = position;
     status_bar_->set_progress("进度: " + progress_text(app_state_->to_text_offset(position)));
     app_state_->set_current_chapter_index(position.chapter_index);
 }

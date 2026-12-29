@@ -2042,6 +2042,33 @@ class test_reader : public QObject
         QCOMPARE(pixel(r.view->viewport(), {4, 4}), find_reading_background("charcoal").color);
     }
 
+    void hiding_and_minimizing_pause_reading_until_restored()
+    {
+        reader r;
+        r.open_and_wait(write_book("hidden.txt", 3, 60));
+        r.click_action("动态背景");
+        r.click_action("自动滚动");
+        auto* bar = r.view->verticalScrollBar();
+        QTRY_VERIFY(bar->value() > 0);
+        for (bool minimize : {false, true})
+        {
+            if (minimize)
+            {
+                r.window->showMinimized();
+            }
+            else
+            {
+                r.window->hide();
+            }
+            const int paused = bar->value();
+            QTest::qWait(240);
+            QCOMPARE(bar->value(), paused);
+            r.window->showNormal();
+            QTRY_VERIFY(bar->value() > paused);
+            QVERIFY(r.find_action("动态背景")->isChecked());
+        }
+    }
+
     void automatic_scrolling_with_dynamic_background_keeps_the_reading_position()
     {
         reader r;
