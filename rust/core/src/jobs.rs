@@ -75,6 +75,15 @@ pub struct Document {
     units: Vec<(usize, usize)>,
 }
 
+fn utf16_units(block: &str) -> usize {
+    if block.is_ascii() {
+        return block.len();
+    }
+    // Only four-byte UTF-8 sequences need a second UTF-16 code unit.
+    let pairs: u32 = block.as_bytes().iter().map(|&b| u32::from(b >= 0xf0)).sum();
+    block.chars().count() + pairs as usize
+}
+
 impl From<Book> for Document {
     fn from(book: Book) -> Self {
         let mut units = vec![(0, 0)];
@@ -83,7 +92,7 @@ impl From<Book> for Document {
             let end = book
                 .text
                 .floor_char_boundary((start + 4096).min(book.text.len()));
-            total += book.text[start..end].encode_utf16().count();
+            total += utf16_units(&book.text[start..end]);
             units.push((end, total));
             start = end;
         }
@@ -131,7 +140,7 @@ impl Document {
     pub fn percent(&self, offset: usize) -> f64 {
         let offset = self.text.floor_char_boundary(offset.min(self.text.len()));
         let (start, before) = self.units[self.units.partition_point(|&(pos, _)| pos <= offset) - 1];
-        let units = before + self.text[start..offset].encode_utf16().count();
+        let units = before + utf16_units(&self.text[start..offset]);
         100. * units as f64 / self.units.last().unwrap().1.max(1) as f64
     }
 }
@@ -359,6 +368,19 @@ mod tests {
             chapters: Vec::new(),
             encoding: "UTF-8",
         })
+    }
+
+    #[test]
+    fn progress_counts_surrogate_pairs_across_index_boundaries() {
+        let book = document("a".repeat(4095) + &"🌉船é𐀀".repeat(700) + "终");
+        let total = book.text.encode_utf16().count();
+        for at in [0, 4094, 4095, 4099, 8192, 12288, book.text.len() - 3] {
+            let offset = book.text.floor_char_boundary(at);
+            let units = book.text[..offset].encode_utf16().count();
+            let expected = 100. * units as f64 / total as f64;
+            assert_eq!(book.percent(at), expected);
+            assert_eq!(book.offset_at((expected / 100.) as f32), offset);
+        }
     }
 
     #[test]

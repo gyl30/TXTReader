@@ -224,23 +224,28 @@ fn numbered_sequence(headings: &[Heading<'_>]) -> Vec<bool> {
 }
 
 fn merge_short(text: &str, headings: &mut Vec<Heading<'_>>) {
+    const MAX_THRESHOLD: usize = 200;
     if headings.len() < 2 {
         return;
     }
-    let lengths: Vec<_> = headings
-        .iter()
-        .enumerate()
-        .map(|(i, h)| {
-            let end = headings.get(i + 1).map_or(text.len(), |next| next.offset);
-            text[h.offset..end].split_once('\n').map_or(0, |(_, body)| {
-                body.chars()
-                    .filter(|c| !c.is_whitespace())
-                    .map(char::len_utf16)
-                    .sum::<usize>()
-            })
-        })
-        .collect();
-    let threshold = (lengths.iter().sum::<usize>() / lengths.len() / 4).min(200);
+    let divisor = headings.len() * 4;
+    let cap = MAX_THRESHOLD * divisor;
+    let mut lengths = Vec::with_capacity(headings.len());
+    let mut total = 0;
+    for (i, h) in headings.iter().enumerate() {
+        let end = headings.get(i + 1).map_or(text.len(), |next| next.offset);
+        let limit = cap.saturating_sub(total).max(MAX_THRESHOLD);
+        let length = text[h.offset..end].split_once('\n').map_or(0, |(_, body)| {
+            body.chars()
+                .filter(|c| !c.is_whitespace())
+                .take(limit)
+                .map(char::len_utf16)
+                .sum::<usize>()
+        });
+        total += length;
+        lengths.push(length);
+    }
+    let threshold = (total / divisor).min(MAX_THRESHOLD);
     if threshold == 0 {
         return;
     }

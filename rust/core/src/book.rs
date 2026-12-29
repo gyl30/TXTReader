@@ -909,6 +909,22 @@ mod tests {
     }
 
     #[test]
+    fn short_chapters_use_the_capped_average_in_utf16_units() {
+        let titles_for = |first: usize, second: &str| {
+            let text = format!("第1章\n{}\n第2章\n{second}\n第3章\n尾", "甲".repeat(first));
+            titles(&text, "")
+        };
+        let short = "🌊　".repeat(99) + "乙";
+        assert_eq!(titles_for(2199, &short), ["第1章", "第2章", "第3章"]);
+        assert_eq!(titles_for(2200, &short), ["第1章", "第3章"]);
+        assert_eq!(titles_for(8000, &short), ["第1章", "第3章"]);
+        assert_eq!(
+            titles_for(8000, &(short + "丙")),
+            ["第1章", "第2章", "第3章"]
+        );
+    }
+
+    #[test]
     fn skips_author_notes_between_numbered_chapters() {
         let body = "夜色渐深。".repeat(50);
         let text = format!(
