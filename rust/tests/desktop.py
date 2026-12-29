@@ -682,7 +682,7 @@ if __name__ == "__main__":
         env = dict(os.environ, TXTREADER_TEST_DESKTOP="1")
         env.pop("WAYLAND_DISPLAY", None)
         sys.exit(subprocess.call([
-            "xvfb-run", "-a", "-s", "-screen 0 1280x900x24", "dbus-run-session",
+            "xvfb-run", "-a", "-s", "-screen 0 1280x900x24 -noreset", "dbus-run-session",
             "--config-file=" + str(Path(__file__).with_name("session.conf").resolve()),
             "--", sys.executable, *sys.argv,
         ], env=env))
