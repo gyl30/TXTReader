@@ -280,7 +280,14 @@ void main_window::setup_connections()
     connect(app_state_, &app_state::search_results_changed, this, &main_window::on_app_state_search_results_changed);
     connect(app_state_, &app_state::current_search_result_changed, this, &main_window::on_app_state_current_search_result_changed);
 
-    connect(settings_manager_, &settings_manager::reading_style_changed, this, &main_window::apply_reading_style);
+    connect(settings_manager_,
+            &settings_manager::reading_style_changed,
+            this,
+            [this]()
+            {
+                apply_reading_style();
+                paint_before_settings_sync();
+            });
     connect(settings_manager_, &settings_manager::theme_changed, this, &main_window::apply_theme);
     connect(settings_manager_, &settings_manager::background_changed, this, &main_window::apply_background);
     connect(settings_manager_, &settings_manager::auto_scroll_speed_changed, auto_scroll_timer_, qOverload<int>(&QTimer::setInterval));
@@ -484,6 +491,7 @@ void main_window::switch_to_next_theme()
     const app_theme theme = next_in_cycle(app_themes(), settings_manager_->get_theme_id());
     settings_manager_->set_theme_id(theme.id);
     show_transient_status_message("主题：" + theme.name, kSwitchNoticeDuration);
+    paint_before_settings_sync();
 }
 
 void main_window::switch_to_next_background()
@@ -491,6 +499,34 @@ void main_window::switch_to_next_background()
     const reading_background background = next_in_cycle(reading_backgrounds(), settings_manager_->get_background_id());
     settings_manager_->set_background_id(background.id);
     show_transient_status_message("背景：" + background.name, kSwitchNoticeDuration);
+    paint_before_settings_sync();
+}
+
+// QSettings 排队的落盘会等待磁盘，且先于低优先级的绘制执行，所以先让这次操作的结果上屏。
+void main_window::paint_before_settings_sync()
+{
+    if (!isVisible())
+    {
+        return;
+    }
+    // 只处理本窗口的布局，由内到外，不触及对话框等其他窗口。
+    const auto finish_layout = [this]()
+    {
+        const QList<QWidget*> widgets = findChildren<QWidget*>();
+        for (auto it = widgets.crbegin(); it != widgets.crend(); ++it)
+        {
+            if ((*it)->window() == this)
+            {
+                QCoreApplication::sendPostedEvents(*it, QEvent::LayoutRequest);
+            }
+        }
+        QCoreApplication::sendPostedEvents(this, QEvent::LayoutRequest);
+    };
+    // 状态栏先按新样式算出内容高度，再由窗口据此重新布局，需要两轮。
+    finish_layout();
+    status_bar_->updateGeometry();
+    finish_layout();
+    QCoreApplication::sendPostedEvents(this, QEvent::UpdateRequest);
 }
 
 void main_window::apply_theme()

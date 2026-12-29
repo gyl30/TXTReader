@@ -52,7 +52,7 @@ static bool non_ascii(unsigned char byte) { return byte >= 0x80; }
 // Qt 处理 ASCII 更快。避开可能很长的文件头，在正文的三处取样。
 static bool prefer_icu_utf8(QByteArrayView data)
 {
-    if (data.size() < 1024 * 1024 || data.size() > INT32_MAX)
+    if (data.size() < 256 * 1024 || data.size() > INT32_MAX)
     {
         return false;
     }

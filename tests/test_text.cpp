@@ -13,6 +13,9 @@
 
 using namespace txtreader;
 
+// 与 text_loader.cpp 的块大小一致，测试据此让内容跨块。
+static constexpr qsizetype kBlockSize = 512 * 1024;
+
 static QByteArray encode(const QString& text, const char* encoding)
 {
     return QByteArray::fromStdString(boost::locale::conv::from_utf(text.toStdString(), encoding));
@@ -249,7 +252,7 @@ class test_text : public QObject
     {
         QFETCH(QByteArray, prefix);
         QFETCH(QString, middle);
-        const QString start = "序" + QString(2 * 1024 * 1024 - 3 - prefix.size() - 1, '=');
+        const QString start = "序" + QString(kBlockSize - 3 - prefix.size() - 1, '=');
         const QString end = kSentence.repeated(30000);
         const QByteArray bytes = prefix + (start + middle + end).toUtf8();
         QTemporaryFile file;
@@ -327,7 +330,7 @@ class test_text : public QObject
         QTest::newRow("utf-16le lone surrogate") << QByteArray("\xFF\xFE") << QByteArray("UTF-16LE") << QByteArray("\x00\xDC\r\0", 4);
     }
 
-    // 让 middle 的每个位置都落在 2 MiB 的块边界上。
+    // 让 middle 的每个位置都落在第一个块边界上。
     void block_loading_matches_whole_decoding()
     {
         QFETCH(QByteArray, prefix);
@@ -339,9 +342,10 @@ class test_text : public QObject
         const QByteArray ending = encode("\r\n" + kSentence.repeated(1000), encoding.constData());
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
+        QVERIFY(opening.size() + middle.size() < kBlockSize);
         for (qsizetype split = 0; split <= middle.size(); split += unit)
         {
-            const QByteArray padding = filler.repeated((2 * 1024 * 1024 - split - opening.size()) / unit);
+            const QByteArray padding = filler.repeated((kBlockSize - split - opening.size()) / unit);
             const QByteArray bytes = opening + padding + middle + ending;
             const QString path = directory.filePath("novel.txt");
             QVERIFY(write_file(path, bytes));
@@ -368,7 +372,7 @@ class test_text : public QObject
         QTest::newRow("utf-16be crlf") << "\xFE\xFF" + encode(crlf, "UTF-16BE");
         QTest::newRow("ascii crlf") << QByteArray("plain text line\r\n").repeated(200000);
         // 首块留下末尾一个字节，\r 与 \n 正好分在两块。
-        QTest::newRow("crlf across blocks") << "文" + QByteArray(2 * 1024 * 1024 - 5, 'a') + "\r\n\n\n";
+        QTest::newRow("crlf across blocks") << "文" + QByteArray(kBlockSize - 5, 'a') + "\r\n\n\n";
         QTest::newRow("utf-8 double bom") << "\xEF\xBB\xBF\xEF\xBB\xBF" + body.toUtf8();
     }
 
@@ -398,6 +402,52 @@ class test_text : public QObject
             QVERIFY(!loaded.unchanged);
             QCOMPARE(loaded.encoding, reopened.encoding);
             QVERIFY(loaded.text == text);
+        }
+    }
+
+    void hashes_text_while_loading_data()
+    {
+        QTest::addColumn<QByteArray>("bytes");
+        const QString body = kSentence.repeated(12 * 1024 * 1024 / kSentence.size());
+        const QByteArray utf8 = body.toUtf8();
+        QTest::newRow("small") << kSentence.toUtf8();
+        QTest::newRow("one block") << QByteArray(kBlockSize, 'a');
+        QTest::newRow("just over one block") << QByteArray(kBlockSize + 1, 'a');
+        QTest::newRow("whole hash blocks") << QByteArray(8 * 1024 * 1024, 'a');
+        QTest::newRow("utf-8") << utf8;
+        QTest::newRow("utf-8 crlf") << QByteArray(utf8).replace("\n", "\r\n");
+        // 读到末尾才发现不合法，已算的部分必须作废。
+        QTest::newRow("utf-8 with invalid tail") << utf8 + "\xFF\xFE\xFF" + kSentence.toUtf8();
+        QTest::newRow("bom utf-8 with invalid tail") << "\xEF\xBB\xBF" + utf8 + "\xFF";
+        QTest::newRow("ascii then gb18030") << QByteArray(12 * 1024 * 1024, 'a') + encode(kSentence.repeated(1000), "GB18030");
+        QTest::newRow("utf-16le") << "\xFF\xFE" + encode(body, "UTF-16LE");
+    }
+
+    void hashes_text_while_loading()
+    {
+        QFETCH(QByteArray, bytes);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath("novel.txt");
+        QVERIFY(write_file(path, bytes));
+        const QString text = encoding::decode_text(bytes).text;
+        const auto raw = QByteArray::fromRawData(reinterpret_cast<const char*>(text.constData()), text.size() * qsizetype{sizeof(QChar)});
+        const QByteArray expected = QCryptographicHash::hash(raw, QCryptographicHash::Sha1);
+        QVERIFY(!encoding::load_text_file(path).hasher);
+        QCOMPARE(encoding::text_hasher().finish(text, false), expected);
+        QVERIFY(encoding::text_hasher().finish(text, true).isEmpty());
+        // 旧正文从头、中途不一致，或完全一致。
+        for (const auto& previous : {QString(), "改" + text, text.chopped(1) + "改", text})
+        {
+            const auto loaded = encoding::load_text_file(path, false, previous, true);
+            QVERIFY(loaded.text == text);
+            QCOMPARE(loaded.unchanged, previous == text);
+            // 旧正文不一致后又换编码重读时，也会从头计算。
+            QVERIFY(loaded.hasher || !previous.isEmpty() || bytes.size() <= kBlockSize);
+            if (loaded.hasher)
+            {
+                QCOMPARE(loaded.hasher->finish(loaded.text, false), expected);
+            }
         }
     }
 

@@ -4,9 +4,11 @@
 #include <chrono>
 #include <functional>
 #include <future>
+#include <memory>
 
-#include <QCryptographicHash>
 #include <QFileInfo>
+#include <QtAlgorithms>
+#include <QtEndian>
 
 #include "log.h"
 #include "src/encoding/text_loader.h"
@@ -16,20 +18,13 @@ novel_manager::novel_manager(QObject* parent) : QObject(parent) {}
 
 novel_manager::~novel_manager() { LOG_INFO("novel_manager destroyed"); }
 
-static QString compute_content_id(const QString& text, const std::atomic_bool& cancelled)
+static QString compute_content_id(const QString& text, std::unique_ptr<txtreader::encoding::text_hasher> hasher, const std::atomic_bool& cancelled)
 {
-    QCryptographicHash hash(QCryptographicHash::Sha1);
-    constexpr qsizetype block_size = 1024 * 1024;
-    for (qsizetype offset = 0; offset < text.size(); offset += block_size)
+    if (!hasher)
     {
-        if (cancelled)
-        {
-            return {};
-        }
-        const qsizetype count = std::min(block_size, text.size() - offset);
-        hash.addData(QByteArray::fromRawData(reinterpret_cast<const char*>(text.constData() + offset), count * qsizetype{sizeof(QChar)}));
+        hasher = std::make_unique<txtreader::encoding::text_hasher>();
     }
-    return QString::fromLatin1(hash.result().toHex());
+    return QString::fromLatin1(hasher->finish(text, cancelled).toHex());
 }
 
 void novel_manager::load_file(quint64 request_id, const QString& file_path, const QString& chapter_regex, const saved_progress& progress,
@@ -60,7 +55,7 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
             reparsed = std::async(txtreader::parser::parse_chapters, text_, chapter_regex, std::cref(stale));
         }
     }
-    auto loaded = txtreader::encoding::load_text_file(file_path, cancelled, std::move(text_));
+    auto loaded = txtreader::encoding::load_text_file(file_path, cancelled, std::move(text_), true);
     stale = cancelled || !loaded.unchanged;
     if (reparsed.valid())
     {
@@ -96,7 +91,7 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
     std::future<QString> content_id;
     if (!loaded.unchanged)
     {
-        content_id = std::async(compute_content_id, text_, std::cref(cancelled));
+        content_id = std::async(compute_content_id, text_, std::move(loaded.hasher), std::cref(cancelled));
     }
     if (chapters_.isEmpty())
     {
@@ -137,12 +132,124 @@ void novel_manager::fetch_chapter(quint64 request_id, int chapter_index)
     emit chapter_ready(request_id, chapter_index, txtreader::parser::ChapterText::from_book(text_, chapters_, chapter_index));
 }
 
+// 列出关键字每个前缀的最长相同首尾长度，核对失败时据此续接，不必回头重读正文（KMP）。
+static QList<int> prefix_borders(QStringView keyword)
+{
+    QList<int> borders(keyword.size(), 0);
+    int matched = 0;
+    for (qsizetype i = 1; i < keyword.size(); ++i)
+    {
+        while (matched > 0 && keyword[i] != keyword[matched])
+        {
+            matched = borders[matched - 1];
+        }
+        matched += keyword[i] == keyword[matched] ? 1 : 0;
+        borders[i] = matched;
+    }
+    return borders;
+}
+
+// 从 next_offset + matched 继续核对长词，直到命中、没有可延续的部分，或读到 end。
+void novel_manager::search_task::follow_long_match(QStringView text, qsizetype end)
+{
+    const QStringView word(keyword);
+    const int* const border = borders.constData();
+    qsizetype length = matched;
+    qsizetype position = next_offset + length;
+    end = std::min(end, text.size());
+    while (position < end)
+    {
+        const QChar current = text[position++];
+        while (length > 0 && word[length] != current)
+        {
+            length = border[length - 1];
+        }
+        length += word[length] == current ? 1 : 0;
+        if (length == word.size())
+        {
+            offsets.append(static_cast<int>(position - length));
+            length = 0;
+        }
+        if (length == 0)
+        {
+            break;
+        }
+    }
+    matched = length;
+    next_offset = position - length;
+}
+
+// 从 next_offset 起查找不重叠命中，处理到 end 为止；短词核对到 end 之前的所有起点，长词核对到一半时留待下轮继续。
+// 逐个调用 indexOf 在高频词上开销很大，这里每 64 字一段比较首尾两字，得到候选位图后再核对中间部分。
+void novel_manager::search_task::find_matches(QStringView text, qsizetype end)
+{
+    if (matched > 0)
+    {
+        follow_long_match(text, end);
+        if (matched > 0)
+        {
+            return;
+        }
+    }
+
+    constexpr qsizetype block_size = 64;
+    const QStringView word(keyword);
+    const bool long_word = !borders.isEmpty();
+    const qsizetype last = word.size() - 1;
+    const char16_t head = word.front().unicode();
+    const char16_t tail = word.back().unicode();
+    const qsizetype scan_end = std::min(end, text.size() - last);
+    for (qsizetype begin = next_offset; begin < scan_end; begin = std::max(begin + block_size, next_offset))
+    {
+        const char16_t* const heads = text.utf16() + begin;
+        const char16_t* const tails = heads + last;
+        const int count = static_cast<int>(std::min(block_size, scan_end - begin));
+        quint8 equal[block_size] = {};
+        for (int i = 0; i < count; ++i)
+        {
+            equal[i] = (heads[i] == head) & (tails[i] == tail);
+        }
+        quint64 candidates = 0;
+        for (int i = 0; i < block_size; i += 8)
+        {
+            // 乘法把 8 个 0/1 字节并成 8 位，第 n 位对应第 n 个字。
+            candidates |= (qFromLittleEndian<quint64>(equal + i) * Q_UINT64_C(0x0102040810204080) >> 56) << i;
+        }
+        for (; candidates != 0; candidates &= candidates - 1)
+        {
+            const qsizetype match = begin + qCountTrailingZeroBits(candidates);
+            if (match < next_offset)
+            {
+                continue;
+            }
+            if (long_word)
+            {
+                next_offset = match;
+                follow_long_match(text, end);
+                if (matched > 0)
+                {
+                    return;
+                }
+            }
+            else if (last < 2 || text.mid(match + 1, last - 1) == word.mid(1, last - 1))
+            {
+                offsets.append(static_cast<int>(match));
+                next_offset = match + word.size();
+            }
+        }
+    }
+    next_offset = std::max(scan_end, next_offset);
+}
+
 void novel_manager::search(quint64 request_id, const QString& keyword)
 {
     search_request_id_ = request_id;
     if (!keyword.isEmpty())
     {
-        search_chunk({request_id, keyword, 0, {}});
+        // 短词逐个核对的开销有限；长词在重复文字中会反复核对，改为续接核对。比全文还长的词不可能命中，不必建表。
+        constexpr qsizetype max_short_size = 64;
+        const bool long_word = keyword.size() > max_short_size && keyword.size() <= text_.size();
+        search_chunk({request_id, keyword, 0, {}, long_word ? prefix_borders(keyword) : QList<int>{}});
     }
 }
 
@@ -153,22 +260,13 @@ void novel_manager::search_chunk(search_task task)
         return;
     }
 
-    // 每轮只处理一段可能的匹配起点，额外读到关键字末尾，避免漏掉跨段命中。
+    // 每轮只处理一段正文，跨段的短词额外读到末尾，长词留下已核对的长度，避免漏掉命中。
     constexpr qsizetype chunk_size = 128 * 1024;
-    const QStringView keyword(task.keyword);
-    const auto end = task.next_offset + chunk_size;
-    const auto text = QStringView(text_).left(end + keyword.size() - 1);
     const bool first_batch = task.offsets.isEmpty();
-    qsizetype match = 0;
-    while ((match = text.indexOf(keyword, task.next_offset, Qt::CaseSensitive)) >= 0)
-    {
-        task.offsets.append(static_cast<int>(match));
-        task.next_offset = match + keyword.size();
-    }
-    task.next_offset = std::max(end, task.next_offset);
+    task.find_matches(text_, task.next_offset + task.matched + chunk_size);
 
     // 只发布首批和完整结果；轮次之间让工作线程处理章节加载、换书和取消。
-    const bool complete = task.next_offset + keyword.size() > text_.size();
+    const bool complete = task.next_offset + task.keyword.size() > text_.size();
     if (complete || (first_batch && !task.offsets.isEmpty()))
     {
         emit search_results_ready(task.request_id, task.keyword, task.offsets, complete);

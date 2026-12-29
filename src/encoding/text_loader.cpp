@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <exception>
 #include <functional>
@@ -175,7 +176,49 @@ LoadedText decode_text(const QByteArray& data)
     return normalize_text({std::move(detected.decoded), std::move(detected.name), {}});
 }
 
-static constexpr qsizetype kBlockSize = 2 * 1024 * 1024;
+// 输入和解码结果都能留在二级缓存里。
+static constexpr qsizetype kBlockSize = 512 * 1024;
+
+// 每段启动一次后台任务，不能太小。
+static constexpr qsizetype kHashBlockSize = 4 * 1024 * 1024;
+
+// 正文从 offset 起的一段原始数据，不复制。
+static QByteArray hash_block(const QString& text, qsizetype offset)
+{
+    const auto bytes = QByteArrayView(reinterpret_cast<const char*>(text.constData()), text.size() * qsizetype{sizeof(QChar)}).sliced(offset);
+    return QByteArray::fromRawData(bytes.data(), std::min(kHashBlockSize, bytes.size()));
+}
+
+void text_hasher::advance(const QString& text)
+{
+    const QByteArray block = hash_block(text, hashed_bytes_);
+    if (block.size() < kHashBlockSize || (pending_.valid() && pending_.wait_for(std::chrono::seconds(0)) != std::future_status::ready))
+    {
+        return;
+    }
+    chunk_.resize(block.size());
+    std::memcpy(chunk_.data(), block.constData(), static_cast<size_t>(block.size()));
+    hashed_bytes_ += block.size();
+    pending_ = std::async([this]() { hash_.addData(chunk_); });    // 线程不足时留到 finish 里执行
+}
+
+QByteArray text_hasher::finish(const QString& text, const std::atomic_bool& cancelled)
+{
+    if (pending_.valid())
+    {
+        pending_.get();
+    }
+    for (QByteArray block = hash_block(text, hashed_bytes_); !block.isEmpty(); block = hash_block(text, hashed_bytes_))
+    {
+        if (cancelled)
+        {
+            return {};
+        }
+        hash_.addData(block);
+        hashed_bytes_ += block.size();
+    }
+    return hash_.result();
+}
 
 static LoadedText not_plain_text() { return {{}, {}, QStringLiteral("请选择普通文本文件")}; }
 
@@ -183,7 +226,11 @@ static LoadedText not_plain_text() { return {{}, {}, QStringLiteral("请选择�
 class text_builder
 {
    public:
-    text_builder(QString previous, qsizetype capacity) : previous_(std::move(previous)), capacity_(capacity) { restart(); }
+    text_builder(QString previous, qsizetype capacity, bool with_hash)
+        : previous_(std::move(previous)), capacity_(capacity), with_hash_(with_hash)
+    {
+        restart();
+    }
 
     // 改用其他编码从头解码。
     void restart()
@@ -194,8 +241,10 @@ class text_builder
         at_start_ = true;
         contains_null_ = false;
         text_.resize(0);
+        hasher_.reset();
         if (previous_.isEmpty())
         {
+            hasher_ = with_hash_ ? std::make_unique<text_hasher>() : nullptr;
             text_.reserve(capacity_);
         }
     }
@@ -226,6 +275,10 @@ class text_builder
         if (previous_.isEmpty())
         {
             committed_ = text_.size();
+            if (hasher_)
+            {
+                hasher_->advance(text_);
+            }
             return;
         }
         if (consume_matched())
@@ -249,7 +302,7 @@ class text_builder
         }
         if (previous_.isEmpty())
         {
-            return {std::move(text_), std::move(encoding), {}};
+            return {std::move(text_), std::move(encoding), {}, false, std::move(hasher_)};
         }
         const bool unchanged = matched_ == previous_.size();
         previous_.truncate(matched_);
@@ -271,7 +324,9 @@ class text_builder
 
     QString previous_;    // 非空表示目前完全一致
     QString text_;
+    std::unique_ptr<text_hasher> hasher_;    // 与旧正文比较时为空，通常不需要重算
     qsizetype capacity_;
+    bool with_hash_;
     qsizetype matched_ = 0;
     qsizetype committed_ = 0;    // text_ 中已整理的长度，正文一致时 text_ 只是暂存区
     bool after_cr_ = false;
@@ -378,11 +433,11 @@ static read_status decode_blocks(QFile& file, qsizetype size, const std::atomic_
 }
 
 // 分块读取大文件，判断编码的顺序与 detect_encoding 相同。没有结果时由调用方处理取消和错误，或整份读取。
-static std::optional<LoadedText> read_large_text(QFile& file, qsizetype size, const std::atomic_bool& cancelled, QString previous)
+static std::optional<LoadedText> read_large_text(QFile& file, qsizetype size, const std::atomic_bool& cancelled, QString previous, bool with_hash)
 {
     const QByteArray head = file.read(kDetectionHeadSize);
     std::string name = detect_unicode(head, size);
-    text_builder builder(std::move(previous), size + 1);    // 解码器要求多留一个字符
+    text_builder builder(std::move(previous), size + 1, with_hash);    // 解码器要求多留一个字符
 
     const auto decode_utf8 = [&](utf8_decoder& decoder)
     {
@@ -434,7 +489,7 @@ static std::optional<LoadedText> read_large_text(QFile& file, qsizetype size, co
     return builder.finish(std::move(name));
 }
 
-static LoadedText read_text(QFile& file, const std::atomic_bool& cancelled, QString previous)
+static LoadedText read_text(QFile& file, const std::atomic_bool& cancelled, QString previous, bool with_hash)
 {
     constexpr qint64 max_bytes = 128 * 1024 * 1024;
     const qint64 size = file.size();
@@ -444,7 +499,7 @@ static LoadedText read_text(QFile& file, const std::atomic_bool& cancelled, QStr
     }
     if (size > kBlockSize && !file.isSequential())
     {
-        auto loaded = read_large_text(file, size, cancelled, std::exchange(previous, {}));
+        auto loaded = read_large_text(file, size, cancelled, std::exchange(previous, {}), with_hash);
         if (cancelled)
         {
             return {};
@@ -488,7 +543,7 @@ static LoadedText read_text(QFile& file, const std::atomic_bool& cancelled, QStr
     return loaded;
 }
 
-LoadedText load_text_file(const QString& file_path, const std::atomic_bool& cancelled, QString previous)
+LoadedText load_text_file(const QString& file_path, const std::atomic_bool& cancelled, QString previous, bool with_hash)
 {
     const QFileInfo info(file_path);
     if (info.exists() && !info.isFile())
@@ -500,7 +555,7 @@ LoadedText load_text_file(const QString& file_path, const std::atomic_bool& canc
     {
         return {{}, {}, file.errorString()};
     }
-    auto loaded = read_text(file, cancelled, std::move(previous));
+    auto loaded = read_text(file, cancelled, std::move(previous), with_hash);
     if (cancelled || !loaded.error.isEmpty())
     {
         return loaded;

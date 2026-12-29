@@ -151,18 +151,42 @@ static qsizetype find_line_end(QStringView content, qsizetype pos)
     return found < 0 ? content.size() : found;
 }
 
+// 这些字符两两之间必为字素边界。范围避开了控制符、组合符、代理项和零宽字符，未列出的字符交给 Qt 判断。
+static bool is_simple(QChar ch)
+{
+    const auto code = ch.unicode();
+    return (code >= 0x20 && code <= 0x7e) || (code >= 0x2010 && code <= 0x2027) || (code >= 0x3000 && code <= 0x3029) ||
+           (code >= 0x3400 && code <= 0x9fff) || (code >= 0xff01 && code <= 0xff60);
+}
+
+static bool is_split_mark(QChar ch) { return ch.isSpace() || QStringView(u"。！？.!?").contains(ch); }
+
 // 过长的单段优先在句末或空格后换行，否则退到附近的字素边界。
 static qsizetype split_paragraph(QStringView text)
 {
     constexpr qsizetype context = 64;
+    // 普通文字逐字回看即可，遇到其他字符再从头按字素查找。
+    auto pos = kBlockSize;
+    while (pos > kBlockSize - context && is_simple(text[pos]) && is_simple(text[pos - 1]))
+    {
+        if (is_split_mark(text[pos - 1]))
+        {
+            return pos;
+        }
+        --pos;
+    }
+    if (pos == kBlockSize - context)
+    {
+        return kBlockSize;
+    }
+
     const QString sample = text.mid(kBlockSize - context, context * 2).toString();
     QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme, sample);
     finder.setPosition(context);
     const auto nearest = finder.isAtBoundary() ? context : finder.toPreviousBoundary();
     for (auto i = nearest; i > 0; i = finder.toPreviousBoundary())
     {
-        const QChar ch = sample.at(i - 1);
-        if (ch.isSpace() || QStringLiteral("。！？.!?").contains(ch))
+        if (is_split_mark(sample.at(i - 1)))
         {
             return kBlockSize - context + i;
         }

@@ -119,6 +119,7 @@ class main_window : public QMainWindow
     void apply_reading_style();
     void apply_theme();
     void apply_background();
+    void paint_before_settings_sync();
     void show_bookmarks();
     void show_reading_menu(const QPoint& global_position, const txtreader::parser::TextLine& line);
     [[nodiscard]] QString progress_text(qsizetype text_offset) const;

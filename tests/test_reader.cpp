@@ -6,6 +6,7 @@
 #include <QCryptographicHash>
 #include <QFontInfo>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QSplitter>
 #include <QTabBar>
 #include <QToolBar>
@@ -13,9 +14,12 @@
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
+#include <QDialog>
 #include <QListView>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPainter>
+#include <QScreen>
 #include <QScrollBar>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -616,6 +620,48 @@ class test_reader : public QObject
         QVERIFY(view.reading_position().offset > text.size() - 1000);
         bar->setValue(0);
         QCOMPARE(view.reading_position().offset, 1);
+    }
+
+    void long_paragraph_splits_on_marks_and_graphemes()
+    {
+        const struct
+        {
+            QString text;
+            int start;    // 相对 8192 字处的写入位置
+            int split;    // 相对 8192 字处的预期断点
+        } cases[] = {
+            {"", 0, 0},
+            {"。", -1, 0},
+            {"。", 0, 0},
+            {"?", -64, -63},
+            {"。", -65, 0},
+            {"。”", -5, -4},
+            {"a b", -3, -1},
+            {"\r", -1, 0},
+            {"。\u0301", -5, 0},
+            {"。\u0301", -1, -1},
+            {"e\u0301", -1, -1},
+            {"か\u3099", -1, -1},
+            {"国\u302a", -1, -1},
+            {"葛\U000E0100", -2, -2},
+            {"☺\uFE0F", -1, -1},
+            {"𠮷", -1, -1},
+            {"👨‍👩‍👧", -4, -4},
+            {"。👍🏽", -3, -2},
+        };
+        for (const auto& item : cases)
+        {
+            QString text(20000, u'国');
+            text.replace(8192 + item.start, item.text.size(), item.text);
+            reading_layout layout;
+            layout.set_style({}, 700);
+            layout.insert_chapter(0, text, false, false);
+            const auto& blocks = layout.blocks();
+            QCOMPARE(blocks.size(), 2);
+            QCOMPARE(blocks[0].end, 8192 + item.split);
+            QCOMPARE(blocks[1].start, blocks[0].end);
+            QCOMPARE(blocks[1].end, text.size());
+        }
     }
 
     void chapter_index_covers_every_trimmed_paragraph()
@@ -1423,6 +1469,37 @@ class test_reader : public QObject
         reader::settle();
         check(Qt::ToolButtonTextOnly);
         QCOMPARE(r.window->focusWidget(), r.search_input);
+
+        // 文字模式下切换主题，缩窄后图标须使用新主题的颜色
+        for (int i = 0; i < app_themes().size(); ++i)
+        {
+            r.window->resize(2000, 600);
+            reader::settle();
+            check(Qt::ToolButtonTextOnly);
+            r.click_action("切换主题");
+            r.window->resize(1, 1);
+            reader::settle();
+            check(Qt::ToolButtonIconOnly);
+            const QColor color = bar->palette().color(QPalette::ButtonText);
+            for (const auto state : {QIcon::Off, QIcon::On})
+            {
+                const QImage image = r.find_action("自动滚动")->icon().pixmap(128, QIcon::Normal, state).toImage();
+                int solid = 0;
+                for (int y = 0; y < image.height(); ++y)
+                {
+                    for (int x = 0; x < image.width(); ++x)
+                    {
+                        const QColor pixel = image.pixelColor(x, y);
+                        if (pixel.alpha() == 255)
+                        {
+                            QCOMPARE(pixel.name(), color.name());
+                            ++solid;
+                        }
+                    }
+                }
+                QVERIFY(solid > 0);
+            }
+        }
         QCOMPARE(r.search_input->text(), QString("测试"));
     }
 
@@ -1648,6 +1725,42 @@ class test_reader : public QObject
                 seen.append(digest);
             }
             QCOMPARE(QApplication::windowIcon().pixmap(64).toImage(), load_theme_icon(theme_icon::app).pixmap(64).toImage());
+        }
+    }
+
+    void theme_icons_are_reused_after_switching_back()
+    {
+        reader r;
+        const auto capture = [](QList<qint64>& keys)
+        {
+            QList<QImage> images;
+            for (const theme_icon id : {theme_icon::app, theme_icon::warning, theme_icon::clear})
+            {
+                const QIcon icon = load_theme_icon(id);
+                keys.append(icon.cacheKey());
+                for (const qreal ratio : {1.0, 1.5, 2.0, 3.0})
+                {
+                    images.append(icon.pixmap(QSize(16, 16), ratio).toImage());
+                }
+            }
+            return images;
+        };
+        QList<QList<qint64>> keys(app_themes().size());
+        QList<QList<QImage>> images;
+        for (auto& theme_keys : keys)
+        {
+            images.append(capture(theme_keys));
+            QCOMPARE(images.last()[2].size(), QSize(32, 32));
+            QCOMPARE(images.count(images.last()), 1);
+            r.click_action("切换主题");
+        }
+        for (int i = 0; i < keys.size(); ++i)
+        {
+            QList<qint64> again;
+            QCOMPARE(capture(again), images[i]);
+            QCOMPARE(again, keys[i]);
+            QCOMPARE(QApplication::windowIcon().cacheKey(), again.first());
+            r.click_action("切换主题");
         }
     }
 
@@ -2152,6 +2265,79 @@ class test_reader : public QObject
         }
     }
 
+    void search_matches_plain_scan_across_blocks_and_chunks()
+    {
+        // 少量字反复组合，命中密集、首尾相同而中间不同，并跨越 64 字小段和 131072 字分块。
+        const QStringList pieces{"的", "的", "山", "水", "的山的", "𠮷", "a"};
+        QRandomGenerator random(7);
+        QString source;
+        while (source.size() < 300000)
+        {
+            source += pieces[random.bounded(static_cast<int>(pieces.size()))];
+        }
+        // 长串重复字中只有一处不同，长词的首尾处处吻合，只能靠中间部分区分。
+        source += QString(1000, QChar(u'的')) + "山" + QString(1000, QChar(u'的')) + "终点";
+        // 重复字跨过第 3 个分块边界后才出现不同的字，长词核对到一半须留到下一轮；末段的周期文字须退回较短的前缀续接。
+        source = source.leftJustified(3 * 131072 + 4000, QChar(u'的')) + "山" + QString(9000, QChar(u'的'));
+        source += QString("的山").repeated(500) + "的的山" + "终点";
+
+        novel_manager manager;
+        QString text;
+        connect(&manager, &novel_manager::file_loaded, this, [&](quint64, const novel_load_result& result) { text = result.text; });
+        manager.load_file(1, write_file("scan.txt", source.toUtf8()), txtreader::parser::default_chapter_regex(), {});
+        QVERIFY(text.contains(source));
+
+        QStringList keywords{"的", "山", "的的", "的山的", "的山的山的", "𠮷", "点", "终点", "终点了", "龘", text, text + "的"};
+        for (const int offset : {0, 63, 64, 131070, 131071, 131072, 262143})
+        {
+            for (const int length : {1, 2, 3, 63, 64, 65, 200})
+            {
+                keywords.append(text.mid(offset, length));
+            }
+        }
+
+        const QString periodic = QString("的山").repeated(100);
+        keywords << periodic << periodic + "的的山" << periodic + "的的水" << text.mid(131072 - 4000, 8001) << text.mid(131072 - 8000, 8001);
+        for (const int length : {65, 801, 8001})
+        {
+            const QString repeated(length, QChar(u'的'));
+            keywords.append(repeated);
+            for (const int different : {1, length / 2, length - 2})
+            {
+                keywords.append(QString(repeated).replace(different, 1, "山"));
+                keywords.append(QString(repeated).replace(different, 1, "水"));
+            }
+        }
+
+        search_offsets all;
+        quint64 completed = 0;
+        connect(&manager,
+                &novel_manager::search_results_ready,
+                this,
+                [&](quint64 id, const QString&, const search_offsets& matches, bool complete)
+                {
+                    all = matches;
+                    completed = complete ? id : 0;
+                });
+        quint64 id = 1;
+        for (const auto& keyword : keywords)
+        {
+            manager.search(++id, keyword);
+            QTRY_COMPARE(completed, id);
+            QList<int> expected;
+            for (qsizetype match = 0; (match = text.indexOf(keyword, match)) >= 0; match += keyword.size())
+            {
+                expected.append(static_cast<int>(match));
+            }
+            QList<int> actual;
+            for (int row = 0; row < all.size(); ++row)
+            {
+                actual.append(all[row]);
+            }
+            QVERIFY2(actual == expected, qPrintable(keyword.left(80)));
+        }
+    }
+
     void search_offsets_locate_rows_in_dense_and_sparse_pages()
     {
         // 前半每页都落在同一区间内，后半每页横跨许多区间，命中正好在区间首尾。
@@ -2352,6 +2538,81 @@ class test_reader : public QObject
         r.open_and_wait(path);
         QCOMPARE(r.window->palette().color(QPalette::Window), app_themes()[1].window);
         QCOMPARE(view_color(r), find_reading_background(app_themes()[1].default_background).color);
+    }
+
+    // QSettings 的落盘要等待磁盘，设置变化必须先完整上屏，不能留到落盘之后。
+    void setting_changes_reach_the_screen_before_the_event_loop_continues()
+    {
+        if (QGuiApplication::platformName() != "offscreen")
+        {
+            QSKIP("需要 offscreen 平台读取已上屏的画面");
+        }
+        reader r;
+        r.open_and_wait(write_book("immediate-paint.txt", 3, 60));
+        auto* splitter = r.window->findChild<QSplitter*>();
+        const auto on_screen = [&]
+        {
+            QImage image = r.window->screen()->grabWindow(r.window->winId()).toImage().convertToFormat(QImage::Format_RGB888);
+            QPainter painter(&image);
+            painter.fillRect(QRect(splitter->handle(1)->mapTo(r.window, QPoint()), splitter->handle(1)->size()), Qt::black);    // 分隔条自身有动画
+            return image;
+        };
+        QStringList actions = {"字体+", "字体-", "行距+", "行距-", "字距+", "字距-"};
+        actions += QStringList(reading_backgrounds().size(), "切换背景");
+        actions += QStringList(app_themes().size(), "切换主题");
+        for (const QString& action : std::as_const(actions))
+        {
+            r.settle();
+            const QImage before = on_screen();
+            QVERIFY(!before.isNull());
+            r.click_action(action);
+            const QImage first = on_screen();
+            QVERIFY2(first != before, qPrintable(action));
+            r.settle();
+            QVERIFY2(on_screen() == first, qPrintable(action + settings_manager().get_theme_id()));
+        }
+    }
+
+    void immediate_painting_leaves_other_and_hidden_windows_alone()
+    {
+        struct event_counter : QObject
+        {
+            QEvent::Type type;
+            int count = 0;
+            explicit event_counter(QEvent::Type counted) : type(counted) {}
+            bool eventFilter(QObject* watched, QEvent* event) override
+            {
+                count += event->type() == type;
+                return QObject::eventFilter(watched, event);
+            }
+        };
+        reader r;
+        r.open_and_wait(write_book("immediate-paint-scope.txt", 3, 60));
+        QDialog other(r.window);
+        other.show();
+        r.settle();
+        event_counter layouts(QEvent::LayoutRequest);
+        other.installEventFilter(&layouts);
+        QCoreApplication::postEvent(&other, new QEvent(QEvent::LayoutRequest));
+        r.click_action("字体+");
+        QCOMPARE(layouts.count, 0);
+        other.hide();
+
+        r.window->hide();
+        r.settle();
+        event_counter paints(QEvent::Paint);
+        r.window->installEventFilter(&paints);
+        const QImage before = r.view->grab().toImage();
+        for (qsizetype i = 0; i < app_themes().size(); ++i)
+        {
+            r.click_action("切换主题");
+        }
+        QCOMPARE(paints.count, 0);
+        QVERIFY(!r.window->isVisible());
+        r.window->show();
+        r.settle();
+        QVERIFY(paints.count > 0);
+        QCOMPARE(r.view->grab().toImage(), before);
     }
 
     void light_theme_starts_without_restyling_the_application()

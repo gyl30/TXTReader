@@ -1,6 +1,8 @@
 #include "theme_icons.h"
 
+#include <QCoreApplication>
 #include <QFile>
+#include <QHash>
 #include <QPainter>
 #include <QPixmap>
 #include <QSvgRenderer>
@@ -52,8 +54,18 @@ QIcon load_theme_icon(theme_icon icon)
     svg.replace("@on_accent", theme.accent_text.name().toLatin1());
     svg.replace("@muted", theme.muted_text.name().toLatin1());
 
-    QIcon result;
-    add_svg(result, svg, QIcon::Off);
+    // QPixmapCache 以图标的 cacheKey 为键，每次新建图标都会留下一份不再命中的位图，因此复用内容相同的图标。
+    // 内容只由内置主题决定，数量有上限。位图必须先于 QApplication 销毁。
+    static QHash<QByteArray, QIcon> icons;
+    if (icons.isEmpty())
+    {
+        qAddPostRoutine([] { icons.clear(); });
+    }
+    QIcon& result = icons[svg];
+    if (result.isNull())
+    {
+        add_svg(result, svg, QIcon::Off);
+    }
     return result;
 }
 

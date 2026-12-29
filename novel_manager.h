@@ -53,6 +53,11 @@ class novel_manager : public QObject
         QString keyword;
         qsizetype next_offset = 0;
         search_offsets offsets;
+        QList<int> borders;       // 仅长词使用：各前缀的最长相同首尾长度
+        qsizetype matched = 0;    // 长词从 next_offset 起已核对相同的字数，可跨轮次延续
+
+        void find_matches(QStringView text, qsizetype end);
+        void follow_long_match(QStringView text, qsizetype end);
     };
 
     void search_chunk(search_task task);

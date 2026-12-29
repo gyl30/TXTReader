@@ -42,7 +42,9 @@ void reader_toolbar::add_search_field(QLineEdit* field)
 void reader_toolbar::update_icons()
 {
     const QColor color = palette().color(QPalette::ButtonText);
-    if (icon_color_ == color)
+    // 只显示文字时图标不可见，换色推迟到 fit_commands 切回图标时进行。首次仍须加载，测量图标布局时要用。
+    const bool hidden = toolButtonStyle() == Qt::ToolButtonTextOnly && icon_color_.isValid();
+    if (hidden || icon_color_ == color)
     {
         return;
     }
@@ -74,6 +76,7 @@ void reader_toolbar::update_metrics()
 void reader_toolbar::fit_commands(int available_width)
 {
     setToolButtonStyle(available_width >= text_width_ ? Qt::ToolButtonTextOnly : Qt::ToolButtonIconOnly);
+    update_icons();
 }
 
 void reader_toolbar::resizeEvent(QResizeEvent* event)
