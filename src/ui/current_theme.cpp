@@ -123,12 +123,13 @@ static app_theme& stored_theme()
     return theme;
 }
 
-void set_current_theme(const app_theme& theme)
+void set_current_theme(const app_theme& theme, theme_style_scope scope)
 {
     init_theme_resources();
     stored_theme() = theme;
     QApplication::setPalette(theme.palette());
-    qApp->setStyleSheet(build_style_sheet(theme));
+    // 每次更换应用样式表都会重新处理所有控件，因此只设置一次最终值。
+    qApp->setStyleSheet(scope == theme_style_scope::application ? build_style_sheet(theme) : QString());
 }
 
 const app_theme& current_theme() { return stored_theme(); }

@@ -28,14 +28,8 @@ void apply_reader_theme(QWidget* window, const app_theme& theme)
 {
     window->setStyleSheet({});
     window->setPalette({});
-    set_current_theme(theme);
-    if (theme.id != "light")
-    {
-        return;
-    }
-
-    // 经典阅读区沿用系统控件，标题栏和工具栏复用通用样式。
-    qApp->setStyleSheet({});
+    // 经典阅读区沿用系统控件，窗口样式由 apply_reader_paper 按纸色设置。
+    set_current_theme(theme, theme.id == "light" ? theme_style_scope::window : theme_style_scope::application);
 }
 
 void apply_reader_paper(QWidget* window, const reading_background& paper)

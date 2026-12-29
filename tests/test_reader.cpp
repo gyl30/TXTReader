@@ -2086,6 +2086,41 @@ class test_reader : public QObject
         QCOMPARE(view_color(r), find_reading_background(app_themes()[1].default_background).color);
     }
 
+    void light_theme_starts_without_restyling_the_application()
+    {
+        struct style_change_counter : QObject
+        {
+            int count = 0;
+            bool eventFilter(QObject* watched, QEvent* event) override
+            {
+                count += event->type() == QEvent::StyleChange ? 1 : 0;
+                return QObject::eventFilter(watched, event);
+            }
+        };
+        {
+            const reader r;    // 清除其他用例留下的应用样式表
+            QVERIFY(qApp->styleSheet().isEmpty());
+        }
+
+        // 阅读窗口之外的控件只会因应用样式变化收到 StyleChange
+        style_change_counter changes;
+        QWidget bystander;
+        bystander.ensurePolished();
+        bystander.installEventFilter(&changes);
+        const reader r;
+        QCOMPARE(changes.count, 0);
+        QVERIFY(!r.window->styleSheet().isEmpty());
+
+        for (const auto& theme : app_themes())
+        {
+            QCOMPARE(qApp->styleSheet().isEmpty(), theme.id == "light");
+            QCOMPARE(r.window->styleSheet().isEmpty(), theme.id != "light");
+            r.click_action("切换主题");
+        }
+        QVERIFY(qApp->styleSheet().isEmpty());
+        QVERIFY(!r.window->styleSheet().isEmpty());
+    }
+
     void classic_toolbar_and_directory_follow_dark_paper()
     {
         QSettings("TXTReader", "TXTReader").setValue("background/light", "charcoal");
