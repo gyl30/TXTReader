@@ -12,6 +12,9 @@ use txtreader_core::toolbar;
 
 fn main() -> eframe::Result {
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    let _ = std::thread::Builder::new()
+        .name("reader-fonts".into())
+        .spawn(appearance::preload_fonts);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(txtreader_core::APPLICATION_TITLE)

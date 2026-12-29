@@ -76,6 +76,10 @@ fn font_data(id: ID) -> Option<FontData> {
     Some(font)
 }
 
+pub fn preload_fonts() {
+    let _ = CJK.and_then(font_data);
+}
+
 pub fn install_fonts(ctx: &egui::Context, selected: &str) {
     let mut fonts = FontDefinitions::default();
     if let Some(font) = CJK.and_then(font_data) {
