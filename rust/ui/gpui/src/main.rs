@@ -646,11 +646,13 @@ impl Reader {
                 }),
             )
             .on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, _, cx| {
-                let delta = e.delta.pixel_delta(px(18.)).y;
-                this.run(
-                    Command::Send(Action::Lines(-3 * f32::from(delta).signum() as i32)),
-                    cx,
-                );
+                let action = match e.delta {
+                    gpui::ScrollDelta::Pixels(p) => Some(Action::ScrollPixels(-f64::from(p.y))),
+                    gpui::ScrollDelta::Lines(p) => Action::wheel_step(-f64::from(p.y)),
+                };
+                if let Some(action) = action {
+                    this.run(Command::Send(action), cx);
+                }
             }))
     }
 }

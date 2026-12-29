@@ -867,8 +867,10 @@ fn reader(core: Desktop, _id: floem::window::WindowId) -> impl IntoView {
             }
         })
         .on_event_stop(EventListener::PointerWheel, move |e| {
-            if let Event::PointerWheel(e) = e {
-                model.dispatch(Action::Lines(3 * e.delta.y.signum() as i32))
+            if let Event::PointerWheel(e) = e
+                && let Some(action) = Action::wheel_step(e.delta.y)
+            {
+                model.dispatch(action)
             }
         })
         .on_event_stop(EventListener::SecondaryClick, move |e| {

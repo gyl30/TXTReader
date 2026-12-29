@@ -120,6 +120,11 @@ impl Reading {
 }
 
 impl Action {
+    /// One discrete wheel step, with positive deltas moving down the page.
+    pub fn wheel_step(dy: f64) -> Option<Self> {
+        (dy.is_finite() && dy != 0.).then_some(Self::Lines(if dy > 0. { 3 } else { -3 }))
+    }
+
     fn page_turn(&self) -> Option<(ScrollUnit, bool)> {
         match *self {
             Self::Page(n @ (1 | -1)) => Some((ScrollUnit::Page, n < 0)),
@@ -600,6 +605,8 @@ impl Desktop {
     pub fn dispatch(&mut self, action: Action) {
         use Action::*;
         let action = match action {
+            Lines(0) => return,
+            ScrollPixels(dy) if dy == 0. || !dy.is_finite() => return,
             CancelClearRecent => {
                 self.clear_pending = false;
                 return;
@@ -624,7 +631,7 @@ impl Desktop {
         let turn = action.page_turn();
         if matches!(
             action,
-            Page(_) | Lines(_) | Scroll { .. } | Home | End | Jump(_)
+            Page(_) | Lines(_) | ScrollPixels(_) | Scroll { .. } | Home | End | Jump(_)
         ) {
             self.scroll = None;
         }
@@ -859,6 +866,7 @@ impl Desktop {
             crate::Tab::Recent => false,
         };
         let mut lines = 0;
+        let mut pixels = 0.;
         if let Some((unit, true)) = action.page_turn()
             && let Some(start) = self.previous_pages.pop_back()
         {
@@ -891,28 +899,18 @@ impl Desktop {
             Page(-1) => r.move_to_row(r.lines(&layout).backward(r.position, layout.rows)),
             Page(n) => lines = n.saturating_mul(layout.rows as i32),
             Lines(n) => lines = n,
+            ScrollPixels(dy) => {
+                let height = f64::from(self.size.1).max(0.);
+                pixels = dy.clamp(-height, height);
+            }
             Scroll { unit, backwards } => {
-                let end = visible_end.unwrap_or_else(|| r.page_end(&layout));
-                if !backwards && end == text.len() {
-                    return;
-                }
                 let distance = match unit {
                     ScrollUnit::Line => prefs.line_height(),
                     ScrollUnit::HalfPage => self.size.1 * 0.5,
                     ScrollUnit::Page => self.size.1,
                 };
                 let distance = f64::from(distance.round());
-                r.anchor = Anchor::Text(r.position);
-                r.pixels += if backwards { -distance } else { distance };
-                r.scroll_rows(&layout, prefs, end);
-                // Native wrapping can reach the first unread line before the
-                // estimated pixel distance is exhausted. Keep that line visible.
-                if !backwards
-                    && visible_end == Some(r.position)
-                    && r.pixels >= f64::from(prefs.line_height())
-                {
-                    r.pixels = 0.;
-                }
+                pixels = if backwards { -distance } else { distance };
             }
             Home => r.move_to_row(0),
             End | Jump(1.) => r.place(Anchor::End, &layout),
@@ -1005,7 +1003,24 @@ impl Desktop {
         if count != marks {
             self.feedback = Some(Notice::bookmark(count > marks));
         }
-        if lines != 0 {
+        if pixels != 0. {
+            let prefs = &self.history.preferences;
+            let end = visible_end.unwrap_or_else(|| r.page_end(&layout));
+            if pixels > 0. && end == r.book.text.len() {
+                return;
+            }
+            r.anchor = Anchor::Text(r.position);
+            r.pixels += pixels;
+            r.scroll_rows(&layout, prefs, end);
+            // Native wrapping can reach the first unread line before the
+            // estimated pixel distance is exhausted. Keep that line visible.
+            if pixels > 0.
+                && visible_end == Some(r.position)
+                && r.pixels >= f64::from(prefs.line_height())
+            {
+                r.pixels = 0.;
+            }
+        } else if lines != 0 {
             let len = r.book.text.len();
             let n = lines.unsigned_abs().min(1000) as usize;
             if lines < 0 {

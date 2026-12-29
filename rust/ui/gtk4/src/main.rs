@@ -214,7 +214,10 @@ impl Ui {
         scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
         let wheel = tx.clone();
         scroll.connect_scroll(move |_, _, dy| {
-            let _ = wheel.send(Message::Act(Action::Lines(dy.signum() as i32 * 3)));
+            let Some(action) = Action::wheel_step(dy) else {
+                return Propagation::Proceed;
+            };
+            let _ = wheel.send(Message::Act(action));
             Propagation::Stop
         });
         page.add_controller(scroll);

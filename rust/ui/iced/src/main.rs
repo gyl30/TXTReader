@@ -701,11 +701,13 @@ impl Reader {
         .height(Fill)
         .style(move |_| container::background(rgb(s.paper)));
         let mut page = stack![mouse_area(page).on_scroll(|delta| {
-            let lines = match delta {
-                mouse::ScrollDelta::Lines { y, .. } => y * 3.,
-                mouse::ScrollDelta::Pixels { y, .. } => y.signum(),
-            };
-            Message::Send(Action::Lines(-lines.round() as i32))
+            Message::Send(match delta {
+                mouse::ScrollDelta::Lines { y, .. } if y.is_finite() => {
+                    Action::Lines((-y * 3.).round() as i32)
+                }
+                mouse::ScrollDelta::Lines { .. } => Action::Lines(0),
+                mouse::ScrollDelta::Pixels { y, .. } => Action::ScrollPixels(-f64::from(y)),
+            })
         }),];
         if let Some((point, line)) = &self.context {
             let mut menu = column![].spacing(3);

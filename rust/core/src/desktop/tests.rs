@@ -1395,6 +1395,63 @@ fn empty_lists_give_guidance_without_selectable_rows() {
 }
 
 #[test]
+fn pixel_scroll_keeps_fractional_motion_across_paragraphs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    let origin = d.screen();
+    let step = f64::from(origin.line_height() + origin.paragraph_gap());
+    d.dispatch(Auto);
+    d.dispatch(ScrollPixels(0.25));
+    assert!(!d.screen().scrolling);
+    assert_eq!(d.screen().scroll_y, 0.25);
+    let revision = d.screen().body_revision;
+    d.dispatch(ScrollPixels(0.5));
+    assert_eq!(d.screen().scroll_y, 0.75);
+    assert_eq!(d.screen().body_revision, revision);
+    d.dispatch(ScrollPixels(step));
+    assert!(d.screen().body.starts_with("山色空濛。"));
+    assert_eq!(d.screen().scroll_y, 0.75);
+    d.dispatch(ScrollPixels(-step));
+    assert!(d.screen().body.starts_with("第1章 山海"));
+    assert_eq!(d.screen().scroll_y, 0.75);
+    d.dispatch(ScrollPixels(-0.75));
+    assert_eq!(d.screen().body, origin.body);
+    assert_eq!(d.screen().scroll_y, 0.);
+}
+
+#[test]
+fn pixel_scroll_ignores_horizontal_or_invalid_input_and_bounds_large_deltas() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    d.dispatch(Resize {
+        width: 800.,
+        height: 501.,
+    });
+    d.dispatch(Auto);
+    assert!(matches!(Action::wheel_step(120.), Some(Lines(3))));
+    assert!(matches!(Action::wheel_step(-1.), Some(Lines(-3))));
+    d.dispatch(Lines(0));
+    assert!(d.screen().scrolling);
+    for dy in [0., -0., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(Action::wheel_step(dy).is_none());
+        d.dispatch(ScrollPixels(dy));
+        assert!(d.screen().scrolling);
+        assert_eq!(d.screen().scroll_y, 0.);
+    }
+    d.dispatch(ScrollPixels(501.));
+    let page = d.screen();
+    d.dispatch(Home);
+    d.dispatch(ScrollPixels(f64::MAX));
+    assert_eq!(d.screen().body, page.body);
+    assert_eq!(d.screen().scroll_y, page.scroll_y);
+    d.dispatch(ScrollPixels(-f64::MAX));
+    assert_eq!(d.recent()[0].position, 0);
+    assert_eq!(d.screen().scroll_y, 0.);
+}
+
+#[test]
 fn keyboard_scroll_counts_pixels_through_chapter_and_paragraph_space() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("夜航.txt");

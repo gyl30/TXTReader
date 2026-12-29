@@ -109,14 +109,22 @@ pub enum Action {
     Chapter(i32),
     Page(i32),
     Lines(i32),
-    Scroll { unit: ScrollUnit, backwards: bool },
+    /// Signed logical pixels. Positive deltas advance through the book.
+    ScrollPixels(f64),
+    Scroll {
+        unit: ScrollUnit,
+        backwards: bool,
+    },
     Home,
     End,
     Jump(f32),
     Search(String),
     NextMatch(bool),
     ToggleMark,
-    ToggleMarkAt { line: Range<usize>, revision: u64 },
+    ToggleMarkAt {
+        line: Range<usize>,
+        revision: u64,
+    },
     DeleteMark,
     UndoBookmark,
     DeleteMarkAt(usize),
@@ -135,7 +143,10 @@ pub enum Action {
     Tick,
     ClearRecent,
     CancelClearRecent,
-    Resize { width: f32, height: f32 },
+    Resize {
+        width: f32,
+        height: f32,
+    },
 }
 
 /// Display-only labels. Opening an item uses the original OS path in History.

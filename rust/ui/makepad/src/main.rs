@@ -1003,7 +1003,11 @@ impl AppMain for App {
             Event::Scroll(e)
                 if e.scroll.y != 0. && self.ui.view(id!(sheet)).area().rect(cx).contains(e.abs) =>
             {
-                self.run(cx, Command::Lines(if e.scroll.y > 0. { 3 } else { -3 }));
+                if !e.is_mouse {
+                    self.run(cx, Command::ScrollPixels(e.scroll.y));
+                } else if let Some(action) = Command::wheel_step(e.scroll.y) {
+                    self.run(cx, action);
+                }
                 return;
             }
             Event::Shutdown => self.reader = None,

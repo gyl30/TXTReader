@@ -525,23 +525,22 @@ impl ApplicationHandler<AppEvent> for App {
                 ..
             } => ui.popup(),
             WindowEvent::MouseWheel { delta, .. } => {
-                ui.menu = None;
                 let amount = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                    MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+                    MouseScrollDelta::PixelDelta(p) => p.to_logical::<f64>(window.scale_factor()).y,
                 };
-                let lines = if amount > 0. {
-                    -3
-                } else if amount < 0. {
-                    3
-                } else {
+                if !amount.is_finite() || amount == 0. {
                     return;
-                };
+                }
+                ui.menu = None;
+                let lines = if amount > 0. { -3 } else { 3 };
                 if ui.pointer.0 < ui.sidebar {
                     ui.list_offset = ui
                         .list_offset
                         .saturating_add_signed(lines)
                         .min(ui.list_extent);
+                } else if matches!(delta, MouseScrollDelta::PixelDelta(_)) {
+                    ui.desktop.dispatch(Action::ScrollPixels(-amount));
                 } else {
                     ui.desktop.dispatch(Action::Lines(lines as i32));
                 }
