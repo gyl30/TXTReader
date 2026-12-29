@@ -7,11 +7,10 @@
 #include <QFont>
 #include <QColor>
 #include <QVariantList>
+#include <QSettings>
 
 #include "novel_manager.h"
 #include "src/ui/reading_style.h"
-
-class QSettings;
 
 class settings_manager : public QObject
 {
@@ -65,15 +64,13 @@ class settings_manager : public QObject
     void reading_style_changed();
     void theme_changed();
     void background_changed();
-    void recent_files_changed();
 
    private:
-    bool should_save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset) const;
-    void write_progress(QSettings& settings, const QString& file_path, const QString& content_id, qsizetype text_offset);
     static QString upgrade_regex(const QString& regex);
-    static void split_legacy_theme();
+    void split_legacy_theme();
     void load_defaults();
 
+    QSettings settings_;
     QFont view_font_;
     qreal line_spacing_;
     qreal letter_spacing_;

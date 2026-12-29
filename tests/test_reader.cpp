@@ -153,6 +153,26 @@ class test_reader : public QObject
 
     void init() { QSettings("TXTReader", "TXTReader").clear(); }
 
+    void closing_immediately_keeps_the_last_progress_and_settings()
+    {
+        const QString path = write_book("immediate.txt", 2, 10);
+        {
+            settings_manager settings;
+            settings.record_book_opened(path, "id", 10);
+            settings.set_auto_scroll_speed(41);
+            settings.set_auto_scroll_speed(42);
+            settings.save_progress(path, "id", 123);
+            settings.save_bookmarks(path, "id", {15, 92});
+        }
+
+        settings_manager restored;
+        QCOMPARE(restored.get_auto_scroll_speed(), 42);
+        QCOMPARE(restored.load_progress(path).text_offset, 123);
+        QCOMPARE(restored.load_content_progress("id").value_or(-1), 123);
+        QCOMPARE(restored.load_bookmarks(path, "id"), QList<qsizetype>({15, 92}));
+        QCOMPARE(restored.get_recent_files().first().toMap().value("filePath").toString(), path);
+    }
+
     void restores_position_exactly_across_reopens_data()
     {
         QTest::addColumn<int>("sentences");

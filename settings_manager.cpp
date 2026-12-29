@@ -1,6 +1,5 @@
 #include "settings_manager.h"
 #include <algorithm>
-#include <QSettings>
 #include <QFontDatabase>
 #include <QFileInfo>
 #include <QtMath>
@@ -47,15 +46,14 @@ static QFont default_font(qreal font_size)
     return font;
 }
 
-settings_manager::settings_manager(QObject* parent) : QObject(parent) { load_defaults(); }
+settings_manager::settings_manager(QObject* parent) : QObject(parent), settings_(kSelfName, kSelfName) { load_defaults(); }
 
 static QString background_key(const QString& theme_id) { return QString("%1/%2").arg(kBackgroundGroup, theme_id); }
 
 // 旧版本的主题同时决定背景，把它拆成主题和背景两项。
 void settings_manager::split_legacy_theme()
 {
-    QSettings settings(kSelfName, kSelfName);
-    const QString legacy_id = settings.value(kTheme).toString();
+    const QString legacy_id = settings_.value(kTheme).toString();
     QString theme_id;
     QString background_id = legacy_id;
     if (legacy_id == "night")
@@ -75,21 +73,20 @@ void settings_manager::split_legacy_theme()
     {
         return;
     }
-    settings.setValue(kTheme, theme_id);
-    settings.setValue(background_key(theme_id), background_id);
+    settings_.setValue(kTheme, theme_id);
+    settings_.setValue(background_key(theme_id), background_id);
 }
 
 void settings_manager::load_defaults()
 {
     split_legacy_theme();
-    QSettings settings(kSelfName, kSelfName);
-    const QVariant stored_font = settings.value(kViewFont);
+    const QVariant stored_font = settings_.value(kViewFont);
     view_font_ = stored_font.isValid() ? stored_font.value<QFont>() : default_font(38.0);
-    line_spacing_ = settings.value(kLineSpacing, 1.5).toReal();
-    letter_spacing_ = settings.value(kLetterSpacing, 1.5).toReal();
-    max_chars_per_line_ = settings.value(kMaxCharsPerLine, reading_style().max_chars_per_line).toInt();
-    theme_id_ = find_app_theme(settings.value(kTheme).toString()).id;
-    auto_scroll_speed_ = settings.value(kAutoScrollSpeed, 60).toInt();
+    line_spacing_ = settings_.value(kLineSpacing, 1.5).toReal();
+    letter_spacing_ = settings_.value(kLetterSpacing, 1.5).toReal();
+    max_chars_per_line_ = settings_.value(kMaxCharsPerLine, reading_style().max_chars_per_line).toInt();
+    theme_id_ = find_app_theme(settings_.value(kTheme).toString()).id;
+    auto_scroll_speed_ = settings_.value(kAutoScrollSpeed, 60).toInt();
 }
 
 static QString progress_group(const QString& file_path)
@@ -100,29 +97,16 @@ static QString progress_group(const QString& file_path)
 
 static QString content_progress_key(const QString& content_id) { return QString("%1/%2").arg(kContentProgressGroup, content_id); }
 
-bool settings_manager::should_save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset) const
-{
-    const bool unchanged = file_path == last_saved_file_path_ && content_id == last_saved_content_id_ && text_offset == last_saved_text_offset_;
-    return !file_path.isEmpty() && !content_id.isEmpty() && text_offset >= 0 && !unchanged;
-}
-
 void settings_manager::save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset)
 {
-    if (!should_save_progress(file_path, content_id, text_offset))
+    const bool unchanged = file_path == last_saved_file_path_ && content_id == last_saved_content_id_ && text_offset == last_saved_text_offset_;
+    if (file_path.isEmpty() || content_id.isEmpty() || text_offset < 0 || unchanged)
     {
         return;
     }
 
-    QSettings settings(kSelfName, kSelfName);
-    write_progress(settings, file_path, content_id, text_offset);
-}
-
-void settings_manager::write_progress(QSettings& settings, const QString& file_path, const QString& content_id, qsizetype text_offset)
-{
-    settings.beginGroup(progress_group(file_path));
-    settings.setValue(kLastTextOffset, static_cast<qlonglong>(text_offset));
-    settings.endGroup();
-    settings.setValue(content_progress_key(content_id), static_cast<qlonglong>(text_offset));
+    settings_.setValue(progress_group(file_path) + '/' + kLastTextOffset, static_cast<qlonglong>(text_offset));
+    settings_.setValue(content_progress_key(content_id), static_cast<qlonglong>(text_offset));
 
     last_saved_file_path_ = file_path;
     last_saved_content_id_ = content_id;
@@ -133,21 +117,19 @@ void settings_manager::write_progress(QSettings& settings, const QString& file_p
 
 saved_progress settings_manager::load_progress(const QString& file_path) const
 {
-    QSettings settings(kSelfName, kSelfName);
     saved_progress progress;
-    settings.beginGroup(progress_group(file_path));
-    if (settings.contains(kLastTextOffset))
+    const QString prefix = progress_group(file_path) + '/';
+    if (settings_.contains(prefix + kLastTextOffset))
     {
-        progress.text_offset = static_cast<qsizetype>(settings.value(kLastTextOffset).toLongLong());
+        progress.text_offset = static_cast<qsizetype>(settings_.value(prefix + kLastTextOffset).toLongLong());
     }
-    else if (settings.contains(kLastChapterIndex))
+    else if (settings_.contains(prefix + kLastChapterIndex))
     {
         txtreader::parser::LegacyProgress legacy;
-        legacy.chapter_index = settings.value(kLastChapterIndex).toInt();
-        legacy.ratio = settings.value(kLastScrollRatio, 0.0).toDouble();
-        settings.endGroup();
-        legacy.regex = settings.value(kChapterRegex, txtreader::parser::legacy_default_chapter_regex()).toString();
-        const QVariantList recent_files = settings.value(kRecentFiles).toList();
+        legacy.chapter_index = settings_.value(prefix + kLastChapterIndex).toInt();
+        legacy.ratio = settings_.value(prefix + kLastScrollRatio, 0.0).toDouble();
+        legacy.regex = settings_.value(kChapterRegex, txtreader::parser::legacy_default_chapter_regex()).toString();
+        const QVariantList recent_files = settings_.value(kRecentFiles).toList();
         for (const QVariant& recent : recent_files)
         {
             const QVariantMap file_info = recent.toMap();
@@ -169,8 +151,7 @@ saved_progress settings_manager::load_progress(const QString& file_path) const
 
 std::optional<qsizetype> settings_manager::load_content_progress(const QString& content_id) const
 {
-    QSettings settings(kSelfName, kSelfName);
-    const QVariant text_offset = settings.value(content_progress_key(content_id));
+    const QVariant text_offset = settings_.value(content_progress_key(content_id));
     return text_offset.isValid() ? std::optional<qsizetype>(text_offset.toLongLong()) : std::nullopt;
 }
 
@@ -185,16 +166,15 @@ void settings_manager::save_bookmarks(const QString& file_path, const QString& c
     {
         offsets.append(QString::number(offset));
     }
-    QSettings settings(kSelfName, kSelfName);
-    settings.setValue(path_bookmarks_key(file_path), offsets.join(' '));
-    settings.setValue(content_bookmarks_key(content_id), offsets.join(' '));
+    const auto stored = offsets.join(' ');
+    settings_.setValue(path_bookmarks_key(file_path), stored);
+    settings_.setValue(content_bookmarks_key(content_id), stored);
 }
 
 QList<qsizetype> settings_manager::load_bookmarks(const QString& file_path, const QString& content_id) const
 {
-    QSettings settings(kSelfName, kSelfName);
     const QString key = content_bookmarks_key(content_id);
-    const QString stored = settings.value(settings.contains(key) ? key : path_bookmarks_key(file_path)).toString();
+    const QString stored = settings_.value(settings_.contains(key) ? key : path_bookmarks_key(file_path)).toString();
     QList<qsizetype> bookmarks;
     for (const QString& offset : stored.split(' ', Qt::SkipEmptyParts))
     {
@@ -205,8 +185,7 @@ QList<qsizetype> settings_manager::load_bookmarks(const QString& file_path, cons
 
 void settings_manager::record_book_opened(const QString& file_path, const QString& content_id, qsizetype start_offset)
 {
-    QSettings settings(kSelfName, kSelfName);
-    const QVariantList previous = settings.value(kRecentFiles).toList();
+    const QVariantList previous = settings_.value(kRecentFiles).toList();
     QVariantList recent_files = previous;
     const auto is_superseded = [&](const QVariant& recent)
     {
@@ -218,11 +197,11 @@ void settings_manager::record_book_opened(const QString& file_path, const QStrin
 
     QVariantMap file_info;
     file_info["filePath"] = file_path;
-    const QVariant stored_regex = settings.value(kChapterRegex);
+    const QVariant stored_regex = settings_.value(kChapterRegex);
     const QString regex = upgrade_regex(stored_regex.toString());
     if (!stored_regex.isValid())
     {
-        settings.setValue(kChapterRegex, regex);
+        settings_.setValue(kChapterRegex, regex);
     }
     file_info["regex"] = regex;
     file_info["contentId"] = content_id;
@@ -236,19 +215,14 @@ void settings_manager::record_book_opened(const QString& file_path, const QStrin
 
     if (recent_files != previous)
     {
-        settings.setValue(kRecentFiles, recent_files);
+        settings_.setValue(kRecentFiles, recent_files);
     }
-    if (should_save_progress(file_path, content_id, start_offset))
-    {
-        write_progress(settings, file_path, content_id, start_offset);
-    }
-    emit recent_files_changed();
+    save_progress(file_path, content_id, start_offset);
 }
 
 QVariantList settings_manager::get_recent_files() const
 {
-    QSettings settings(kSelfName, kSelfName);
-    QVariantList recent_files = settings.value(kRecentFiles).toList();
+    QVariantList recent_files = settings_.value(kRecentFiles).toList();
     for (QVariant& recent : recent_files)
     {
         QVariantMap file_info = recent.toMap();
@@ -260,8 +234,7 @@ QVariantList settings_manager::get_recent_files() const
 
 void settings_manager::remove_recent_file(const QString& file_path)
 {
-    QSettings settings(kSelfName, kSelfName);
-    QVariantList recent_files = settings.value(kRecentFiles).toList();
+    QVariantList recent_files = settings_.value(kRecentFiles).toList();
     for (int i = 0; i < recent_files.size(); ++i)
     {
         if (recent_files[i].toMap().value("filePath").toString() == file_path)
@@ -270,28 +243,24 @@ void settings_manager::remove_recent_file(const QString& file_path)
             break;
         }
     }
-    settings.setValue(kRecentFiles, recent_files);
-    emit recent_files_changed();
+    settings_.setValue(kRecentFiles, recent_files);
 }
 
 void settings_manager::clear_recent_files()
 {
-    QSettings settings(kSelfName, kSelfName);
-    settings.remove(kRecentFiles);
-    emit recent_files_changed();
+    settings_.remove(kRecentFiles);
 }
 
 void settings_manager::set_chapter_regex(const QString& regex)
 {
-    QSettings settings(kSelfName, kSelfName);
-    const QVariant stored = settings.value(kChapterRegex);
+    const QVariant stored = settings_.value(kChapterRegex);
     if (!stored.isValid() && regex == txtreader::parser::default_chapter_regex())
     {
         return;
     }
     if (!stored.isValid() || stored.toString() != regex)
     {
-        settings.setValue(kChapterRegex, regex);
+        settings_.setValue(kChapterRegex, regex);
     }
 }
 
@@ -306,8 +275,7 @@ QString settings_manager::upgrade_regex(const QString& regex)
 
 QString settings_manager::get_chapter_regex() const
 {
-    QSettings settings(kSelfName, kSelfName);
-    return upgrade_regex(settings.value(kChapterRegex).toString());
+    return upgrade_regex(settings_.value(kChapterRegex).toString());
 }
 
 QFont settings_manager::get_font() const { return view_font_; }
@@ -317,8 +285,7 @@ void settings_manager::set_font(const QFont& font)
     if (view_font_ != font)
     {
         view_font_ = font;
-        QSettings settings(kSelfName, kSelfName);
-        settings.setValue(kViewFont, view_font_);
+        settings_.setValue(kViewFont, view_font_);
         emit reading_style_changed();
     }
 }
@@ -329,8 +296,7 @@ void settings_manager::set_line_spacing(qreal spacing)
     if (line_spacing_ != spacing)
     {
         line_spacing_ = spacing;
-        QSettings settings(kSelfName, kSelfName);
-        settings.setValue(kLineSpacing, line_spacing_);
+        settings_.setValue(kLineSpacing, line_spacing_);
         emit reading_style_changed();
     }
 }
@@ -341,8 +307,7 @@ void settings_manager::set_letter_spacing(qreal spacing)
     if (letter_spacing_ != spacing)
     {
         letter_spacing_ = spacing;
-        QSettings settings(kSelfName, kSelfName);
-        settings.setValue(kLetterSpacing, letter_spacing_);
+        settings_.setValue(kLetterSpacing, letter_spacing_);
         emit reading_style_changed();
     }
 }
@@ -356,38 +321,33 @@ void settings_manager::set_theme_id(const QString& theme_id)
     if (theme_id_ != theme_id)
     {
         theme_id_ = theme_id;
-        QSettings settings(kSelfName, kSelfName);
-        settings.setValue(kTheme, theme_id);
+        settings_.setValue(kTheme, theme_id);
         emit theme_changed();
     }
 }
 
 QString settings_manager::get_background_id() const
 {
-    QSettings settings(kSelfName, kSelfName);
-    return settings.value(background_key(theme_id_), find_app_theme(theme_id_).default_background).toString();
+    return settings_.value(background_key(theme_id_), find_app_theme(theme_id_).default_background).toString();
 }
 
 void settings_manager::set_background_id(const QString& background_id)
 {
     if (get_background_id() != background_id)
     {
-        QSettings settings(kSelfName, kSelfName);
-        settings.setValue(background_key(theme_id_), background_id);
+        settings_.setValue(background_key(theme_id_), background_id);
         emit background_changed();
     }
 }
 
 int settings_manager::get_sidebar_width() const
 {
-    QSettings settings(kSelfName, kSelfName);
-    return settings.value(kSidebarWidth, 250).toInt();
+    return settings_.value(kSidebarWidth, 250).toInt();
 }
 
 void settings_manager::set_sidebar_width(int width)
 {
-    QSettings settings(kSelfName, kSelfName);
-    settings.setValue(kSidebarWidth, width);
+    settings_.setValue(kSidebarWidth, width);
 }
 
 int settings_manager::get_auto_scroll_speed() const { return auto_scroll_speed_; }
@@ -398,8 +358,7 @@ void settings_manager::set_auto_scroll_speed(int speed)
     if (auto_scroll_speed_ != speed)
     {
         auto_scroll_speed_ = speed;
-        QSettings settings(kSelfName, kSelfName);
-        settings.setValue(kAutoScrollSpeed, auto_scroll_speed_);
+        settings_.setValue(kAutoScrollSpeed, auto_scroll_speed_);
         emit auto_scroll_speed_changed(auto_scroll_speed_);
     }
 }
