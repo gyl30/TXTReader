@@ -94,9 +94,22 @@ def scroll_once(server, proc, window, letter):
     return round((monotonic() - sent) * 1000, 1)
 
 
-def measure(server, proc, book, start, scroll_steps):
-    window = wait_frame(proc, lambda: reader_window(server), 20, "窗口未映射")
-    mapped = monotonic()
+def welcome(window, proc, start):
+    def toolbar_visible():
+        image = window.get_image(60, 20, 580, 55, X.ZPixmap, 0xffffffff)
+        band = Image.frombytes("RGB", (580, 55), image.data, "raw", "BGRX")
+        histogram = band.convert("L").histogram()
+        return sum(histogram[:150]) > 300 and sum(histogram[190:]) > 10000
+
+    wait_frame(proc, toolbar_visible, 10, "未检测到欢迎页工具栏")
+    painted = monotonic()
+    sleep(0.8)
+    pids, _, rss = resources(proc)
+    return dict(welcome_ms=round((painted - start) * 1000, 1),
+                welcome_mib=round(rss / 2**20, 1), processes=len(pids))
+
+
+def read_book(server, window, proc, book, scroll_steps):
     title = server.intern_atom("_NET_WM_NAME")
 
     def loaded():
@@ -140,11 +153,7 @@ def measure(server, proc, book, start, scroll_steps):
         if i:
             sleep(0.13)
         delays.append(scroll_once(server, proc, window, "jk"[i % 2]))
-    desktop.close_window(window.id)
-    if proc.wait(timeout=10):
-        raise RuntimeError(f"退出失败 {proc.returncode}")
     result = dict(
-        map_ms=round((mapped - start) * 1000, 1),
         open_ms=round((opened - drop) * 1000, 1),
         rss_mib=round(rss / 2**20, 1), processes=len(pids),
         idle_pct=round(100 * (after - before) / duration, 2),
@@ -166,7 +175,17 @@ def sample(server, binary, book, args):
         start = monotonic()
         proc = psutil.Popen([binary], env=env, cwd=home, stdin=stdin, stdout=sys.stderr)
         try:
-            return measure(server, proc, book, start, args.scroll_steps)
+            window = wait_frame(proc, lambda: reader_window(server), 20, "窗口未映射")
+            mapped = monotonic()
+            if book is None:
+                result = welcome(window, proc, start)
+            else:
+                result = read_book(server, window, proc, book, args.scroll_steps)
+            desktop.close_window(window.id)
+            if proc.wait(timeout=10):
+                raise RuntimeError(f"退出失败 {proc.returncode}")
+            result["map_ms"] = round((mapped - start) * 1000, 1)
+            return result
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -179,11 +198,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binaries", type=Path, nargs="+")
     parser.add_argument("--rounds", type=int, default=5)
-    parser.add_argument("--sizes", type=int, nargs="+", choices=(1, 10, 100), default=(1, 10, 100))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--startup-only", action="store_true", help="只测窗口映射、欢迎页工具栏显示及内存")
+    mode.add_argument("--sizes", type=int, nargs="+", choices=(1, 10, 100), default=(1, 10, 100))
     parser.add_argument("--stdin", choices=("inherit", "null", "pipe"), default="inherit")
-    parser.add_argument("--scroll-steps", type=int, default=1)
+    parser.add_argument("--scroll-steps", type=int)
     args = parser.parse_args()
-    if args.scroll_steps < 1:
+    if args.scroll_steps is None:
+        args.scroll_steps = 1
+    elif args.startup_only:
+        parser.error("--startup-only 不能与 --scroll-steps 同时使用")
+    elif args.scroll_steps < 1:
         parser.error("--scroll-steps 必须为正数")
     if args.rounds < 1:
         parser.error("--rounds 必须为正数")
@@ -207,7 +232,7 @@ def main():
     failed = 0
     server = display.Display()
     with tempfile.TemporaryDirectory() as root:
-        books = {size: novel(Path(root), size) for size in args.sizes}
+        books = {0: None} if args.startup_only else {size: novel(Path(root), size) for size in args.sizes}
         for run in range(args.rounds):
             for size, book in books.items():
                 for binary in args.binaries:

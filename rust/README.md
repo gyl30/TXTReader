@@ -169,13 +169,19 @@ cargo test --release --locked -p txtreader --bin txtreader viewport::bench::scro
 ```sh
 python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader \
     target/release/txtreader-fltk --rounds 5 --sizes 1 10 100 > samples.jsonl
+python3 rust/tests/desktop_bench.py target/release/txtreader \
+    --startup-only --rounds 10 --stdin null > startup.jsonl
 ```
+
+用 `--startup-only` 单独测量欢迎页。脚本按 egui 默认亮色界面的工具栏位置检测深色文字和浅色背景。其他布局或深色主题需要先核对采样区域和明暗阈值。此模式不生成样书，输出 `mb=0`，不能与 `--sizes` 或 `--scroll-steps` 同用。
 
 默认生成 1、10、100 MB 的 UTF-8 中文样书，每章 10,000 字节。每个样本独立启动进程，使用空白配置和独立的缓存目录。每轮反转程序顺序。脚本将同一文件从欢迎页拖入每个程序，核对窗口标题和正文像素，再按 `j` 检查正文变化。每次尝试输出一行 JSON，失败行带有 `error`，任何失败都会让命令以非零状态退出。
 
 | 字段 | 含义 |
 | --- | --- |
 | `map_ms` | 从创建进程到主窗口映射的毫秒数。此时界面可能仍在绘制 |
+| `welcome_ms` | 从创建进程到首次检测到欢迎页工具栏的毫秒数，包含约 4 毫秒间隔的轮询和截图耗时 |
+| `welcome_mib` | 检测到工具栏 0.8 秒后，应用及其子进程的 RSS 之和，单位 MiB |
 | `open_ms` | 从释放鼠标到标题为书名且正文可见的毫秒数 |
 | `rss_mib` | 空闲时应用及其子进程的 RSS 之和，单位 MiB。共享页可能重复计数 |
 | `idle_pct` | 正文出现 3.3 秒后，进程树在随后约 1 秒内的 CPU 占用率。100% 表示一颗逻辑核心 |
