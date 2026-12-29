@@ -494,7 +494,19 @@ impl Page {
         let painter = ui.painter_at(self.body);
         for block in &self.blocks {
             let start = self.origin + egui::vec2(0., block.y as f32);
-            let visible = block.lines[0].start..block.lines.last().unwrap().end;
+            let draw_text =
+                || painter.galley(start, Arc::clone(&block.galley), ui.visuals().text_color());
+            if search.hits.is_empty() && selected.is_none() {
+                draw_text();
+                continue;
+            }
+            // Ink can extend into the viewport from an adjacent row.
+            let first = block.row_at(0.).saturating_sub(1);
+            let last = (block.row_at(f64::from(self.body.height())) + 1).min(block.lines.len() - 1);
+            let visible = block.lines[first].start..block.lines[last].end;
+            let selection = selected
+                .map(|r| visible.start.max(r.start)..visible.end.min(r.end))
+                .filter(|r| !r.is_empty());
             let mut current = None;
             for (range, active) in search.highlights(text, visible) {
                 if active {
@@ -510,23 +522,13 @@ impl Page {
                     );
                 }
             }
-            painter.galley(start, Arc::clone(&block.galley), ui.visuals().text_color());
-            if let Some(range) = current {
+            draw_text();
+            for range in current.into_iter().chain(selection) {
                 block.mark(
                     &painter,
                     start,
                     text,
                     range,
-                    crate::appearance::rgb(colors.background),
-                    Some(crate::appearance::rgb(colors.foreground)),
-                );
-            }
-            if let Some(range) = selected {
-                block.mark(
-                    &painter,
-                    start,
-                    text,
-                    range.clone(),
                     crate::appearance::rgb(colors.background),
                     Some(crate::appearance::rgb(colors.foreground)),
                 );
@@ -688,11 +690,13 @@ impl Block {
                 };
             let rect =
                 Rect::from_min_max(pos2(x(range.start), top), pos2(x(range.end), top + height));
-            painter.rect_filled(rect, 0., color);
-            if let Some(ink) = foreground {
-                painter
-                    .with_clip_rect(rect)
-                    .galley_with_override_text_color(origin, Arc::clone(&self.galley), ink);
+            if painter.clip_rect().intersects(rect) {
+                painter.rect_filled(rect, 0., color);
+                if let Some(ink) = foreground {
+                    painter
+                        .with_clip_rect(rect)
+                        .galley_with_override_text_color(origin, Arc::clone(&self.galley), ink);
+                }
             }
             i += 1;
         }
