@@ -1,6 +1,7 @@
 #include "novel_manager.h"
 
 #include <algorithm>
+#include <future>
 
 #include <QCryptographicHash>
 
@@ -33,15 +34,16 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
         return;
     }
 
+    auto content_id = std::async(compute_content_id, text_);
     chapters_ = txtreader::parser::parse_chapters(text_, chapter_regex);
     LOG_INFO("loaded {} encoding {} chapters {}", file_path.toStdString(), loaded.encoding, chapters_.size());
 
     result.chapters = chapters_;
-    result.content_id = compute_content_id(text_);
     result.text = text_;
     result.start_offset =
         progress.legacy ? txtreader::parser::legacy_progress_offset(text_, loaded.encoding, *progress.legacy) : progress.text_offset;
     result.start_offset = std::clamp<qsizetype>(result.start_offset, 0, text_.size());
+    result.content_id = content_id.get();
     emit file_loaded(request_id, result);
 }
 
