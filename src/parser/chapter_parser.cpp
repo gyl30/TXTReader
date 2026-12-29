@@ -19,6 +19,7 @@ static constexpr qsizetype kDuplicateTitleDistance = 50;
 
 // 粘在正文末尾的标题，标题文字不超过该长度，之后必须换行。带句读的是正文，例如"准备注解第二章。"。
 static constexpr int kMaxGluedTitleLength = 30;
+static constexpr int kMaxPrefixLength = 30;
 // 两个标题之间的正文少于该字数时，认为是同一章。全书各章都短时，界线降为平均字数的几分之一。
 static constexpr qsizetype kMinChapterLength = 200;
 static constexpr qsizetype kMinChapterFraction = 4;
@@ -32,18 +33,24 @@ static QString chapter_number_pattern() { return "第" + number_pattern() + "章
 // 章节号要在行首，或跟在"第一卷 "、"【书名】"这类前缀之后，避免把正文里提到的章节当成标题。
 static QString chapter_heading_pattern()
 {
-    return QStringLiteral("(?:[^\\r\\n]{0,30}[ \\t　卷部集篇】》\\])）:：·.、])?") + chapter_number_pattern() + QStringLiteral("[^\\r\\n]*");
+    return QStringLiteral("(?:[^\\r\\n]{0,%1}[ \\t　卷部集篇】》\\])）:：·.、])?").arg(kMaxPrefixLength) + chapter_number_pattern() +
+           QStringLiteral("[^\\r\\n]*");
 }
 
 // 上一版的默认规则，配置文件里可能还存着它。
 static QString previous_default_chapter_regex() { return "^" + chapter_heading_pattern(); }
 
-QString default_chapter_regex()
+static QString default_rule(const QString& heading)
 {
     // "第几回"和"番外"等要独占一行或后接分隔符，正文里也有"第一回合""番外的故事"这样的句子。
-    static const QString regex = "^(?:" + chapter_heading_pattern() + "|[ \\t　]*(?:第" + number_pattern() +
-                                 "回(?=[ \\t　:：]|$)[^\\r\\n]*|(?:序章|楔子|引子|尾声|终章|后记|番外篇?[0-9０-９一二三四五六七八九十]{0,3})"
-                                 "(?:[ \\t　:：][^\\r\\n]{0,30})?$))";
+    return "^(?:" + heading + "|[ \\t　]*(?:第" + number_pattern() +
+           "回(?=[ \\t　:：]|$)[^\\r\\n]*|(?:序章|楔子|引子|尾声|终章|后记|番外篇?[0-9０-９一二三四五六七八九十]{0,3})"
+           "(?:[ \\t　:：][^\\r\\n]{0,30})?$))";
+}
+
+QString default_chapter_regex()
+{
+    static const QString regex = default_rule(chapter_heading_pattern());
     return regex;
 }
 
@@ -302,7 +309,10 @@ QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex)
         return chapters;
     }
 
-    const QRegularExpression pattern = compile(regex);
+    static const QString chapter_lookahead = QStringLiteral("(?=.{0,%1}第)").arg(kMaxPrefixLength + 1);
+    static const QRegularExpression default_pattern = compile(default_rule(chapter_lookahead + chapter_heading_pattern()));
+    const bool use_default = regex == default_chapter_regex();
+    const QRegularExpression pattern = use_default ? default_pattern : compile(regex);
     if (pattern.isValid())
     {
         auto it = pattern.globalMatch(text);
@@ -321,7 +331,7 @@ QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex)
         LOG_ERROR("invalid chapter regex {}: {}", regex.toStdString(), pattern.errorString().toStdString());
     }
 
-    if (regex == default_chapter_regex())    // 自定义规则完全按用户写的来
+    if (use_default)    // 自定义规则完全按用户写的来
     {
         chapters = fill_with_glued_headings(text, merge_short_chapters(text, chapters));
     }

@@ -235,6 +235,10 @@ class test_text : public QObject
         QTest::newRow("volume prefix") << "第一卷 风起 第三章 夜行" << true;
         QTest::newRow("volume prefix without space") << "第一卷第三章 夜行" << true;
         QTest::newRow("book prefix") << "【某书】第三章 夜行" << true;
+        QTest::newRow("max prefix with surrogate pairs") << QStringLiteral("𠀀").repeated(30) + "】第三章 夜行" << true;
+        QTest::newRow("prefix too long") << QStringLiteral("山").repeated(31) + "】第三章 夜行" << false;
+        QTest::newRow("deeply indented episode") << QStringLiteral("　").repeated(50) + "第三回 夜行" << true;
+        QTest::newRow("deeply indented prologue") << QStringLiteral("　").repeated(50) + "序章" << true;
         QTest::newRow("mention") << "他翻到第三章的时候，忽然停住了。" << false;
     }
 
