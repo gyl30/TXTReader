@@ -126,6 +126,18 @@ target_link_libraries(TXTReader
     ${Boost_LIBRARIES}
 )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$" AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.18)
+    include(CheckLinkerFlag)
+    check_linker_flag(CXX "LINKER:--gc-sections,--as-needed" TXTREADER_CAN_GC_SECTIONS)
+    if(TXTREADER_CAN_GC_SECTIONS)
+        foreach(target IN ITEMS encoding_detector chapter_parser txtreader_app TXTReader)
+            target_compile_options(${target} PRIVATE
+                "$<$<CONFIG:Release>:-ffunction-sections;-fdata-sections;-fvisibility=hidden;-fvisibility-inlines-hidden>")
+        endforeach()
+        target_link_options(TXTReader PRIVATE "$<$<CONFIG:Release>:LINKER:--gc-sections,--as-needed>")
+    endif()
+endif()
+
 option(TXTREADER_BUILD_TESTS "Build unit tests" OFF)
 if(TXTREADER_BUILD_TESTS)
     enable_testing()
