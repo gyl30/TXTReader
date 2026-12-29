@@ -2156,3 +2156,37 @@ fn undo_applies_only_once_to_the_last_removal_in_the_open_book() {
     assert!(!d.key("z", true, false));
     assert!(d.history.current().bookmarks.is_empty());
 }
+
+#[test]
+fn chapters_follow_across_groups_without_interrupting_manual_browsing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let file = dir.path().join("长目录.txt");
+    let text = (1..=LIST_SIZE * 2 + 5)
+        .map(|i| format!("第{i}章 山海\n明月\n"))
+        .collect::<String>();
+    std::fs::write(&file, text).unwrap();
+    d.dispatch(Open(file));
+    d.dispatch(Tab(crate::Tab::Chapters));
+    assert_eq!(d.screen().selected, Some(0));
+    d.dispatch(ListPage(1));
+    let browsing = d.screen();
+    assert!(browsing.can_prev_group && browsing.can_next_group);
+    for action in [Page(1), Page(-1), Chapter(1), ToggleMark] {
+        d.dispatch(action);
+        assert_eq!(d.screen().items_revision, browsing.items_revision);
+        assert_eq!(d.screen().selected, None);
+    }
+    d.dispatch(Tab(crate::Tab::Chapters));
+    assert_eq!(d.screen().selected, Some(1));
+    d.dispatch(Item(LIST_SIZE - 1));
+    d.dispatch(Chapter(1));
+    assert!(d.screen().can_prev_group);
+    assert_eq!(d.screen().selected, Some(0));
+    d.dispatch(Chapter(-1));
+    assert_eq!(d.screen().selected, Some(LIST_SIZE - 1));
+    d.dispatch(ListPage(1));
+    d.dispatch(ToggleSidebar);
+    d.dispatch(ToggleSidebar);
+    assert_eq!(d.screen().selected, Some(LIST_SIZE - 1));
+}

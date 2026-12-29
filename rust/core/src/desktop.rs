@@ -725,7 +725,12 @@ impl Desktop {
                     * LIST_SIZE;
             }
             Item(i) => self.item(i, &layout),
-            ToggleSidebar if self.reading.is_some() => prefs.sidebar = !prefs.sidebar,
+            ToggleSidebar if self.reading.is_some() => {
+                prefs.sidebar = !prefs.sidebar;
+                if prefs.sidebar && self.tab == crate::Tab::Chapters {
+                    self.reveal();
+                }
+            }
             SidebarWidth(width) if width.is_finite() => {
                 prefs.sidebar_width = width.max(history::MIN_SIDEBAR_WIDTH)
             }
@@ -845,7 +850,10 @@ impl Desktop {
         let text = &r.book.text;
         let marks = self.history.current().bookmarks.len();
         let follow_selection = match self.tab {
-            crate::Tab::Chapters => true,
+            crate::Tab::Chapters => {
+                r.book.chapters.len() > LIST_SIZE
+                    && (self.list_base..self.list_base + LIST_SIZE).contains(&r.chapter())
+            }
             crate::Tab::Marks => !matches!(action, DeleteMarkAt(_)),
             crate::Tab::Matches => matches!(action, NextMatch(_)),
             crate::Tab::Recent => false,

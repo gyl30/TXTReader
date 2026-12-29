@@ -7,6 +7,36 @@ use txtreader_core::commands;
 // Bound show_rows coordinates so f32 rounding cannot hide the last matches.
 const SEARCH_GROUP_SIZE: usize = 100_000;
 
+#[cfg(test)]
+mod chapters;
+
+#[derive(Clone, Copy)]
+struct ChapterWindow {
+    selected: usize,
+    viewport: egui::Rangef,
+}
+
+impl ChapterWindow {
+    fn follow(self, ui: &Ui, current: usize, row: f32) -> Option<f32> {
+        // Scrolling the selected chapter out of sight leaves the list in browsing mode.
+        let center = (self.selected as f32 + 0.5) * row;
+        let height = ui.available_height();
+        if !self.viewport.contains(center)
+            || (self.selected == current && height >= self.viewport.span())
+        {
+            return None;
+        }
+        if ui.rect_contains_pointer(ui.available_rect_before_wrap())
+            && ui.input(|i| i.smooth_scroll_delta().y != 0. || i.pointer.any_down())
+        {
+            return None;
+        }
+        let top = current as f32 * row;
+        let offset = self.viewport.min.clamp(top - (height - row).max(0.), top);
+        (offset != self.viewport.min).then_some(offset)
+    }
+}
+
 fn search_groups(ui: &mut Ui, group: &mut usize, count: usize) -> bool {
     let groups = count.div_ceil(SEARCH_GROUP_SIZE);
     let before = *group;
@@ -275,14 +305,20 @@ impl App {
                 }
                 let row_height = if tab == Tab::Marks { 48. } else { 30. };
                 let focus_mark = self.reveal && tab == Tab::Marks;
+                let chapter_window = ui.id().with("chapter-window");
                 if self.reveal {
                     let y = selected.unwrap_or_default().saturating_sub(start) as f32
                         * (row_height + ui.spacing().item_spacing.y);
                     scroll =
                         scroll.vertical_scroll_offset((y - ui.available_height() * 0.4).max(0.));
                     self.reveal = false;
+                } else if let (Tab::Chapters, Some(current)) = (tab, selected)
+                    && let Some(previous) = ui.data(|d| d.get_temp::<ChapterWindow>(chapter_window))
+                    && let Some(offset) = previous.follow(ui, current, row_height)
+                {
+                    scroll = scroll.vertical_scroll_offset(offset);
                 }
-                scroll.show_rows(ui, row_height, rows, |ui, visible| {
+                let list = scroll.show_rows(ui, row_height, rows, |ui, visible| {
                     for local in visible {
                         let i = start + local;
                         let (offset, label) = match tab {
@@ -347,6 +383,13 @@ impl App {
                         }
                     }
                 });
+                if let (Tab::Chapters, Some(selected)) = (tab, selected) {
+                    let top = list.state.offset.y;
+                    let viewport = egui::Rangef::new(top, top + list.inner_rect.height());
+                    ui.data_mut(|d| {
+                        d.insert_temp(chapter_window, ChapterWindow { selected, viewport })
+                    });
+                }
             });
         self.history.preferences.sidebar_width = panel.response.rect.width();
         if let Some(i) = remove {
