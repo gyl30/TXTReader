@@ -5,7 +5,6 @@
 #include <QAbstractListModel>
 #include <QAction>
 #include <QListView>
-#include <QListWidget>
 #include <QPainter>
 #include <QSignalBlocker>
 #include <QStackedWidget>
@@ -77,7 +76,8 @@ reading_sidebar::reading_sidebar(QWidget* parent)
     : QWidget(parent),
       tabs_(new QTabBar()),
       pages_(new QStackedWidget()),
-      chapter_list_(new QListWidget()),
+      chapter_model_(new lazy_list_model(this)),
+      chapter_list_(new QListView()),
       bookmark_model_(new lazy_list_model(this)),
       bookmark_list_(new hinted_list_view("还没有书签\n在正文上点右键添加，或按 M")),
       search_model_(new lazy_list_model(this)),
@@ -88,6 +88,7 @@ reading_sidebar::reading_sidebar(QWidget* parent)
     setMinimumWidth(kMinimumWidth);
 
     chapter_list_->setObjectName("chapterList");
+    chapter_list_->setModel(chapter_model_);
     chapter_list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     chapter_list_->setUniformItemSizes(true);
     bookmark_list_->setObjectName("bookmarkList");
@@ -125,7 +126,7 @@ reading_sidebar::reading_sidebar(QWidget* parent)
         // 普通阅读时目录直接顶到工具栏，查看书签或搜索结果时才需要切页。
         tabs_->setVisible(current_page() != page::chapters || search_model_->rowCount() > 0);
     });
-    connect(chapter_list_, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) { emit chapter_selected(chapter_list_->row(item)); });
+    connect(chapter_list_, &QListView::clicked, this, [this](const QModelIndex& index) { emit chapter_selected(index.row()); });
     connect(bookmark_list_, &QListView::clicked, this, [this](const QModelIndex& index) { emit bookmark_selected(index.row()); });
     connect(search_list_, &QListView::clicked, this, [this](const QModelIndex& index) { emit search_result_selected(index.row()); });
     connect(remove_bookmark, &QAction::triggered, this, &reading_sidebar::remove_current_bookmark);
@@ -135,22 +136,15 @@ void reading_sidebar::show_page(page target) { tabs_->setCurrentIndex(static_cas
 
 reading_sidebar::page reading_sidebar::current_page() const { return static_cast<page>(tabs_->currentIndex()); }
 
-void reading_sidebar::set_chapters(const QStringList& titles)
-{
-    chapter_list_->clear();
-    for (const QString& title : titles)
-    {
-        auto* item = new QListWidgetItem(title, chapter_list_);
-        item->setToolTip(plain_tool_tip(title));
-    }
-}
+void reading_sidebar::set_chapters(int count, const entry_source& source) { chapter_model_->reset(count, source); }
 
 void reading_sidebar::set_current_chapter(int index)
 {
-    chapter_list_->setCurrentRow(index);
-    if (auto* item = chapter_list_->item(index))
+    const QModelIndex current = chapter_model_->index(index);
+    chapter_list_->setCurrentIndex(current);
+    if (current.isValid())
     {
-        chapter_list_->scrollToItem(item, QAbstractItemView::PositionAtCenter);
+        chapter_list_->scrollTo(current, QAbstractItemView::PositionAtCenter);
     }
 }
 

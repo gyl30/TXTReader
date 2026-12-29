@@ -585,7 +585,7 @@ txtreader::parser::ChapterPosition main_window::reading_position() const { retur
 
 void main_window::on_app_state_cleared()
 {
-    sidebar_->set_chapters({});
+    sidebar_->set_chapters(0, {});
     sidebar_->show_page(reading_sidebar::page::chapters);
     novel_view_->clear_content();
     search_input_->clear();
@@ -597,12 +597,11 @@ void main_window::on_app_state_cleared()
 void main_window::on_app_state_chapters_loaded()
 {
     setWindowTitle(txtreader::encoding::repair_file_name(QFileInfo(app_state_->file_path()).completeBaseName()));
-    QStringList titles;
-    for (const auto& chapter : app_state_->chapters())
+    sidebar_->set_chapters(app_state_->total_chapters(), [chapters = app_state_->chapters()](int row) -> sidebar_entry
     {
-        titles.append(chapter.title);
-    }
-    sidebar_->set_chapters(titles);
+        const QString& title = chapters[row].title;
+        return {title, title};
+    });
     set_reading_actions_enabled(true);
     novel_view_->setFocus();
 }

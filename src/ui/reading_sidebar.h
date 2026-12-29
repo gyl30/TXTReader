@@ -3,11 +3,10 @@
 
 #include <functional>
 
-#include <QStringList>
+#include <QString>
 #include <QWidget>
 
 class QListView;
-class QListWidget;
 class QStackedWidget;
 class QTabBar;
 class lazy_list_model;
@@ -39,7 +38,7 @@ class reading_sidebar : public QWidget
     void show_page(page target);
     [[nodiscard]] page current_page() const;
 
-    void set_chapters(const QStringList& titles);
+    void set_chapters(int count, const entry_source& source);
     void set_current_chapter(int index);
     void set_bookmarks(int count, const entry_source& source);
     void set_search_results(int count, const entry_source& source);
@@ -56,7 +55,8 @@ class reading_sidebar : public QWidget
 
     QTabBar* tabs_;
     QStackedWidget* pages_;
-    QListWidget* chapter_list_;
+    lazy_list_model* chapter_model_;
+    QListView* chapter_list_;
     lazy_list_model* bookmark_model_;
     QListView* bookmark_list_;
     lazy_list_model* search_model_;

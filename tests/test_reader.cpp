@@ -13,7 +13,6 @@
 #include <QLayout>
 #include <QLineEdit>
 #include <QListView>
-#include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
 #include <QScrollBar>
@@ -55,7 +54,7 @@ class reader
         }
         controller_->run();
         view = window->findChild<novel_view*>();
-        list = window->findChild<QListWidget*>("chapterList");
+        list = window->findChild<QListView*>("chapterList");
         search_input = window->findChild<QLineEdit*>("searchInput");
     }
 
@@ -76,9 +75,9 @@ class reader
     [[nodiscard]] QStringList titles() const
     {
         QStringList result;
-        for (int i = 0; i < list->count(); ++i)
+        for (int i = 0; i < list->model()->rowCount(); ++i)
         {
-            result.append(list->item(i)->text());
+            result.append(list->model()->index(i, 0).data().toString());
         }
         return result;
     }
@@ -118,7 +117,7 @@ class reader
 
     main_window* window = nullptr;
     novel_view* view = nullptr;
-    QListWidget* list = nullptr;
+    QListView* list = nullptr;
     QLineEdit* search_input = nullptr;
 
    private:
@@ -244,7 +243,7 @@ class test_reader : public QObject
         settings_manager().set_chapter_regex(txtreader::parser::default_chapter_regex());
         reader r;
         emit r.window->open_recent_file_triggered(recent.first().toMap());
-        QTRY_COMPARE(r.list->count(), 44);
+        QTRY_COMPARE(r.list->model()->rowCount(), 44);
         QTRY_COMPARE(r.view->reading_position(), left);
     }
 
@@ -634,9 +633,9 @@ class test_reader : public QObject
         r.open(big);
         r.open(small);
         r.settle();
-        QTRY_COMPARE(r.list->count(), 3);
+        QTRY_COMPARE(r.list->model()->rowCount(), 3);
         QTest::qWait(500);
-        QCOMPARE(r.list->count(), 3);
+        QCOMPARE(r.list->model()->rowCount(), 3);
     }
 
     void latest_chapter_choice_wins()
@@ -653,7 +652,7 @@ class test_reader : public QObject
     {
         reader r;
         r.open(write_book("regex.txt", 3, 5), "第(");
-        QTRY_COMPARE(r.list->count(), 3);
+        QTRY_COMPARE(r.list->model()->rowCount(), 3);
         QCOMPARE(QSettings("TXTReader", "TXTReader").value("chapter_regex").toString(), txtreader::parser::default_chapter_regex());
     }
 
@@ -934,8 +933,8 @@ class test_reader : public QObject
         const auto color_at = [&](const QWidget* widget, const QPoint& point) { return image.pixelColor(widget->mapTo(r.window, point)); };
         QVERIFY(color_at(tool_bar, {1, tool_bar->height() - 4}) != QColor(Qt::white));
         const QWidget* rows = r.list->viewport();
-        QCOMPARE(color_at(rows, {rows->width() - 4, r.list->visualItemRect(r.list->item(0)).center().y()}), QColor("#316AC5"));
-        QCOMPARE(color_at(rows, {rows->width() - 4, r.list->visualItemRect(r.list->item(2)).center().y()}), QColor("#D6DFF7"));
+        QCOMPARE(color_at(rows, {rows->width() - 4, r.list->visualRect(r.list->model()->index(0, 0)).center().y()}), QColor("#316AC5"));
+        QCOMPARE(color_at(rows, {rows->width() - 4, r.list->visualRect(r.list->model()->index(2, 0)).center().y()}), QColor("#D6DFF7"));
 
         // 箭头图片能从资源里加载
         const QScrollBar* bar = r.list->verticalScrollBar();
@@ -1201,7 +1200,7 @@ class test_reader : public QObject
         const int before = bar->value();
         QTest::keyClick(r.list, Qt::Key_J);
         QCOMPARE(bar->value() - before, line);
-        QCOMPARE(r.list->currentRow(), 0);
+        QCOMPARE(r.list->currentIndex().row(), 0);
     }
 
     void vim_keys_jump_between_chapters_and_book_ends()
@@ -1303,7 +1302,7 @@ class test_reader : public QObject
         recent->aboutToShow();
         QCOMPARE(recent->actions().first()->text(), QString("recent.txt"));
         recent->actions().first()->trigger();
-        QTRY_COMPARE(r.list->count(), 3);
+        QTRY_COMPARE(r.list->model()->rowCount(), 3);
     }
 
     void misread_file_name_is_repaired_for_display_only()
@@ -1330,7 +1329,7 @@ class test_reader : public QObject
         QCOMPARE(recent->actions().first()->text(), QString("《儒道至圣》.txt"));
         QCOMPARE(recent->actions().first()->toolTip(), path);
         recent->actions().first()->trigger();
-        QTRY_COMPARE(r.list->count(), 3);
+        QTRY_COMPARE(r.list->model()->rowCount(), 3);
     }
 
     void names_are_not_interpreted_as_markup()
@@ -1339,8 +1338,8 @@ class test_reader : public QObject
         reader r;
         r.open_and_wait(path);
         QCOMPARE(r.window->windowTitle(), QString("A&B <b>x<i>"));
-        QVERIFY(r.list->item(0)->toolTip().contains("&lt;b&gt;"));
-        QCOMPARE(r.list->item(1)->toolTip(), QString("第二章 归来"));
+        QVERIFY(r.list->model()->index(0, 0).data(Qt::ToolTipRole).toString().contains("&lt;b&gt;"));
+        QCOMPARE(r.list->model()->index(1, 0).data(Qt::ToolTipRole).toString(), QString("第二章 归来"));
         QStringList menu_texts;
         for (QMenu* menu : r.window->findChildren<QMenu*>())
         {
