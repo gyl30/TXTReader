@@ -1701,6 +1701,32 @@ class test_reader : public QObject
         QTRY_VERIFY(r.view->is_chapter_displayed(0));
     }
 
+    void search_navigation_waits_for_the_remaining_matches()
+    {
+        reader r;
+        const QByteArray gap = QByteArray("正文正文正文正文\n").repeated(20000);
+        r.open_and_wait(write_file("sparse.txt", QByteArray("第1章 甲\n暗号\n") + gap + "第2章 乙\n暗号\n暗号\n"));
+        auto* results = sidebar_list(r, "searchResultList");
+        for (const int direction : {1, -1})
+        {
+            bool pressed = false;
+            const auto connection = connect(results->selectionModel(), &QItemSelectionModel::currentChanged, this, [&](const QModelIndex& index)
+            {
+                if (!pressed && index.row() == 0 && results->model()->rowCount() == 1)
+                {
+                    pressed = true;
+                    r.click_action(direction > 0 ? "下一个" : "上一个");
+                }
+            });
+            emit r.window->search_triggered("暗号");
+            QTRY_COMPARE(results->model()->rowCount(), 3);
+            disconnect(connection);
+            QVERIFY(pressed);
+            QCOMPARE(results->currentIndex().row(), direction > 0 ? 1 : 2);
+            emit r.window->search_triggered("");
+        }
+    }
+
     void replacing_or_clearing_search_discards_pending_results()
     {
         reader r;
@@ -1940,6 +1966,23 @@ class test_reader : public QObject
         QVERIFY(pixel(r.view->viewport(), {4, 4}) != find_reading_background("charcoal").color);
         r.click_action("动态背景");
         QCOMPARE(pixel(r.view->viewport(), {4, 4}), find_reading_background("charcoal").color);
+    }
+
+    void automatic_scrolling_with_dynamic_background_keeps_the_reading_position()
+    {
+        reader r;
+        r.open_and_wait(write_book("dynamic-scroll.txt", 2, 2000));
+        r.click_action("动态背景");
+        auto* scroll = r.find_action("自动滚动");
+        QVERIFY(scroll);
+        scroll->trigger();
+        auto* bar = r.view->verticalScrollBar();
+        QTRY_VERIFY(bar->value() > 0);
+        scroll->trigger();
+        const auto position = bar->value();
+        r.click_action("动态背景");
+        r.settle();
+        QCOMPARE(bar->value(), position);
     }
 
     void dynamic_background_follows_brightness_of_selected_background()

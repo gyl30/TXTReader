@@ -115,6 +115,7 @@ void app_controller::load_new_file(const QString& file_path, const QString& rege
     on_save_progress_requested();
     const saved_progress progress = settings_manager_->load_progress(file_path);
 
+    pending_search_index_.reset();
     load_request_id_ = view_request_id_ = search_request_id_ = ++last_request_id_;
     pending_target_.reset();
     app_state_->clear();
@@ -176,6 +177,7 @@ void app_controller::go_to_text_offset(qsizetype text_offset)
 {
     if (app_state_->total_chapters() > 0)
     {
+        pending_search_index_.reset();
         go_to({txtreader::parser::locate(app_state_->chapters(), text_offset), scroll_alignment::top});
     }
 }
@@ -220,6 +222,7 @@ void app_controller::on_chapter_selected(int index)
 {
     if (index >= 0 && index != app_state_->current_chapter_index())
     {
+        pending_search_index_.reset();
         open_position({{index, 0}, scroll_alignment::top});
     }
 }
@@ -313,6 +316,8 @@ void app_controller::on_application_quit()
 
 void app_controller::on_search_triggered(const QString& keyword)
 {
+    pending_search_index_.reset();
+    search_complete_ = true;
     search_request_id_ = ++last_request_id_;
     QMetaObject::invokeMethod(novel_manager_, [manager = novel_manager_, id = search_request_id_, keyword]() { manager->search(id, keyword); });
     if (keyword.isEmpty())
@@ -333,6 +338,7 @@ void app_controller::on_search_results_ready(quint64 request_id, const QString& 
     }
     const bool extended = displayed_search_request_id_ == request_id;
     displayed_search_request_id_ = request_id;
+    search_complete_ = complete;
     app_state_->set_search_results(keyword, offsets, extended);
     if (complete)
     {
@@ -340,38 +346,33 @@ void app_controller::on_search_results_ready(quint64 request_id, const QString& 
     }
     if (!extended)
     {
-        on_find_next_result_triggered();
+        move_search_result(1);
+    }
+    else if (pending_search_index_)
+    {
+        move_search_result(0);
     }
 }
 
-void app_controller::on_find_next_result_triggered()
+void app_controller::on_find_next_result_triggered() { move_search_result(1); }
+
+void app_controller::on_find_previous_result_triggered() { move_search_result(-1); }
+
+void app_controller::move_search_result(int step)
 {
-    if (app_state_->total_search_results() == 0)
+    const int count = app_state_->total_search_results();
+    if (count == 0)
     {
         return;
     }
 
-    int next_index = app_state_->current_search_result_index() + 1;
-    if (next_index >= app_state_->total_search_results())
+    const auto index = pending_search_index_.value_or(app_state_->current_search_result_index()) + step;
+    if (!search_complete_ && (index < 0 || index >= count))
     {
-        next_index = 0;
-    }
-    navigate_to_search_result(next_index);
-}
-
-void app_controller::on_find_previous_result_triggered()
-{
-    if (app_state_->total_search_results() == 0)
-    {
+        pending_search_index_ = index;
         return;
     }
-
-    int prev_index = app_state_->current_search_result_index() - 1;
-    if (prev_index < 0)
-    {
-        prev_index = app_state_->total_search_results() - 1;
-    }
-    navigate_to_search_result(prev_index);
+    navigate_to_search_result(static_cast<int>((index % count + count) % count));
 }
 
 void app_controller::on_bookmark_toggled(const txtreader::parser::TextLine& line)
@@ -409,6 +410,7 @@ void app_controller::update_bookmarks(const QList<qsizetype>& bookmarks)
 
 void app_controller::navigate_to_search_result(int result_index)
 {
+    pending_search_index_.reset();
     app_state_->set_current_search_result_index(result_index);
     const auto match = app_state_->search_result(result_index);
     main_window_->set_search_highlight(app_state_->search_keyword(), match);

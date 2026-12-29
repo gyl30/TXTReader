@@ -64,6 +64,7 @@ class app_controller : public QObject
     void settle_pending_target();
     void request_chapter(int chapter_index);
     void update_bookmarks(const QList<qsizetype>& bookmarks);
+    void move_search_result(int step);
     void navigate_to_search_result(int result_index);
 
     main_window* main_window_;
@@ -78,6 +79,8 @@ class app_controller : public QObject
     quint64 view_request_id_ = 0;    // 同一次"清空视图后连续加载"共用一个编号
     quint64 search_request_id_ = 0;
     quint64 displayed_search_request_id_ = 0;
+    bool search_complete_ = true;
+    std::optional<qint64> pending_search_index_;
 
     bool chapter_request_pending_ = false;
     std::optional<scroll_target> pending_target_;    // 内容还不够长、尚未滚动到位的目标
