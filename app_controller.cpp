@@ -149,14 +149,13 @@ void app_controller::on_file_loaded(quint64 request_id, const novel_load_result&
     const qsizetype saved_offset = settings_manager_->load_content_progress(result.content_id).value_or(result.start_offset);
     const qsizetype start_offset = std::clamp<qsizetype>(saved_offset, 0, result.text.size());
 
-    settings_manager_->update_recent_files(app_state_->file_path(), result.content_id);
+    settings_manager_->record_book_opened(app_state_->file_path(), result.content_id, start_offset);
     app_state_->set_content_id(result.content_id);
     app_state_->set_chapters(result.chapters, result.text);
     QList<qsizetype> bookmarks = settings_manager_->load_bookmarks(app_state_->file_path(), result.content_id);
     bookmarks.removeIf([&result](qsizetype offset) { return offset >= result.text.size(); });    // 文件变短后，有些书签的位置已不存在
     app_state_->set_bookmarks(bookmarks);
     main_window_->show_transient_status_message(QString("找到 %1 个章节").arg(result.chapters.size()), 3000);
-    settings_manager_->save_progress(app_state_->file_path(), result.content_id, start_offset);
     open_position({txtreader::parser::locate(result.chapters, start_offset), scroll_alignment::top});
 }
 

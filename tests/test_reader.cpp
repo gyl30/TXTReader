@@ -222,6 +222,32 @@ class test_reader : public QObject
         QCOMPARE(reopened_position(old_path), left_again);
     }
 
+    void renamed_book_keeps_its_rule_and_position_after_an_update()
+    {
+        const QString old_path = write_book("serial-before.txt", 40, 60);
+        const QString new_path = dir_.filePath("serial-after.txt");
+        const auto left = read_to_chapter(old_path, 20);
+        QVERIFY(left.chapter_index >= 20);
+        QVERIFY(QFile::rename(old_path, new_path));
+        const QString regex = "^第(?!45章)[0-9]+章 .*";
+        {
+            reader r;
+            r.open(new_path, regex);
+            QTRY_COMPARE(r.view->reading_position(), left);
+        }
+
+        const QVariantList recent = settings_manager().get_recent_files();
+        QCOMPARE(recent.size(), 1);
+        QCOMPARE(recent.first().toMap().value("filePath").toString(), new_path);
+        QCOMPARE(recent.first().toMap().value("regex").toString(), regex);
+        QCOMPARE(write_book("serial-after.txt", 45, 60), new_path);
+        settings_manager().set_chapter_regex(txtreader::parser::default_chapter_regex());
+        reader r;
+        emit r.window->open_recent_file_triggered(recent.first().toMap());
+        QTRY_COMPARE(r.list->count(), 44);
+        QTRY_COMPARE(r.view->reading_position(), left);
+    }
+
     static QStringList recent_paths()
     {
         QStringList paths;
@@ -278,8 +304,10 @@ class test_reader : public QObject
     void failed_open_is_not_added_to_recent_files()
     {
         reader r;
-        r.open(write_file("recent-empty.txt", {}));
-        r.settle();
+        const QString regex = "^序章$";
+        r.open(write_file("recent-empty.txt", {}), regex);
+        QTRY_VERIFY(r.window->findChild<QLabel*>("statusChapter")->text().contains("文件没有正文"));
+        QCOMPARE(settings_manager().get_chapter_regex(), regex);
         QVERIFY(recent_paths().isEmpty());
     }
 

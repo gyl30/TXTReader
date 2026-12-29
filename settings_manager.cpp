@@ -98,15 +98,25 @@ static QString progress_group(const QString& file_path)
 
 static QString content_progress_key(const QString& content_id) { return QString("%1/%2").arg(kContentProgressGroup, content_id); }
 
-void settings_manager::save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset)
+bool settings_manager::should_save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset) const
 {
     const bool unchanged = file_path == last_saved_file_path_ && content_id == last_saved_content_id_ && text_offset == last_saved_text_offset_;
-    if (file_path.isEmpty() || content_id.isEmpty() || text_offset < 0 || unchanged)
+    return !file_path.isEmpty() && !content_id.isEmpty() && text_offset >= 0 && !unchanged;
+}
+
+void settings_manager::save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset)
+{
+    if (!should_save_progress(file_path, content_id, text_offset))
     {
         return;
     }
 
     QSettings settings(kSelfName, kSelfName);
+    write_progress(settings, file_path, content_id, text_offset);
+}
+
+void settings_manager::write_progress(QSettings& settings, const QString& file_path, const QString& content_id, qsizetype text_offset)
+{
     settings.beginGroup(progress_group(file_path));
     settings.setValue(kLastTextOffset, static_cast<qlonglong>(text_offset));
     settings.endGroup();
@@ -192,7 +202,7 @@ QList<qsizetype> settings_manager::load_bookmarks(const QString& file_path, cons
     return bookmarks;
 }
 
-void settings_manager::update_recent_files(const QString& file_path, const QString& content_id)
+void settings_manager::record_book_opened(const QString& file_path, const QString& content_id, qsizetype start_offset)
 {
     QSettings settings(kSelfName, kSelfName);
     QVariantList recent_files = settings.value(kRecentFiles).toList();
@@ -206,7 +216,7 @@ void settings_manager::update_recent_files(const QString& file_path, const QStri
 
     QVariantMap file_info;
     file_info["filePath"] = file_path;
-    file_info["regex"] = get_chapter_regex();
+    file_info["regex"] = upgrade_regex(settings.value(kChapterRegex).toString());
     file_info["contentId"] = content_id;
 
     recent_files.prepend(file_info);
@@ -217,6 +227,10 @@ void settings_manager::update_recent_files(const QString& file_path, const QStri
     }
 
     settings.setValue(kRecentFiles, recent_files);
+    if (should_save_progress(file_path, content_id, start_offset))
+    {
+        write_progress(settings, file_path, content_id, start_offset);
+    }
     emit recent_files_changed();
 }
 
@@ -259,7 +273,11 @@ void settings_manager::clear_recent_files()
 void settings_manager::set_chapter_regex(const QString& regex)
 {
     QSettings settings(kSelfName, kSelfName);
-    settings.setValue(kChapterRegex, regex);
+    const QVariant stored = settings.value(kChapterRegex);
+    if (!stored.isValid() || stored.toString() != regex)
+    {
+        settings.setValue(kChapterRegex, regex);
+    }
 }
 
 QString settings_manager::upgrade_regex(const QString& regex)

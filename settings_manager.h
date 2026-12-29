@@ -11,6 +11,8 @@
 #include "novel_manager.h"
 #include "src/ui/reading_style.h"
 
+class QSettings;
+
 class settings_manager : public QObject
 {
     Q_OBJECT
@@ -27,8 +29,8 @@ class settings_manager : public QObject
     void save_bookmarks(const QString& file_path, const QString& content_id, const QList<qsizetype>& bookmarks);
     QList<qsizetype> load_bookmarks(const QString& file_path, const QString& content_id) const;
 
-    // 把书移到列表最前，并去掉同一内容、但文件已不存在的旧记录。
-    void update_recent_files(const QString& file_path, const QString& content_id);
+    // 同时记录开书位置和最近文件，移除同一内容已失效的旧路径。
+    void record_book_opened(const QString& file_path, const QString& content_id, qsizetype start_offset);
     QVariantList get_recent_files() const;
     void remove_recent_file(const QString& file_path);
     void clear_recent_files();
@@ -66,6 +68,8 @@ class settings_manager : public QObject
     void recent_files_changed();
 
    private:
+    bool should_save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset) const;
+    void write_progress(QSettings& settings, const QString& file_path, const QString& content_id, qsizetype text_offset);
     static QString upgrade_regex(const QString& regex);
     static void split_legacy_theme();
     void load_defaults();
