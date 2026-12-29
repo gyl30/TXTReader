@@ -1,3 +1,6 @@
+// WebKitGTK continuously repaints the sidebar as its overlay scrollbar fades.
+if (navigator.platform.startsWith("Linux")) document.documentElement.classList.add("static-sidebar-scrollbar");
+
 // The entire list is one Tab stop, even with 200 results. Use native focus so
 // assistive technology announces each item without changing the reading position.
 document.addEventListener("keydown", event => {

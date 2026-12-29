@@ -78,6 +78,14 @@ section:first-child button { flex: 1; }
 section:last-child { justify-content: center; border-top: 1px solid var(--border); }
 #empty-hint { padding: 12px 8px; text-align: center; white-space: pre-line; }
 #list { overflow: auto; flex: 1; }
+.static-sidebar-scrollbar #reader:is([data-theme=light],[data-theme=dark]) {
+    #list::-webkit-scrollbar { width: 11px; }
+    #list::-webkit-scrollbar-thumb {
+        background: var(--muted); background-clip: padding-box;
+        border: 3px solid transparent; border-radius: 6px;
+    }
+    #list::-webkit-scrollbar-thumb:hover { border-width: 1px; }
+}
 #list[data-marks=true] button { white-space: pre-line; overflow-wrap: anywhere; }
 #reader:is([data-theme=light],[data-theme=dark]) {
     section:first-child { gap: 0; padding: 0; }
