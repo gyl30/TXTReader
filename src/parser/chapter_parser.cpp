@@ -263,10 +263,17 @@ static QList<ChapterInfo> fill_with_glued_headings(const QString& text, const QL
         }
     }
 
+    qsizetype consecutive = 0;
+    while (consecutive < anchors.size() && anchors[consecutive].number == consecutive + 1)
+    {
+        ++consecutive;
+    }
+
     QList<ChapterInfo> result = chapters;
-    auto it = glued.globalMatch(text);
-    qint64 lower = 0;
-    for (qsizetype i = 0; i <= anchors.size() && it.hasNext(); ++i)
+    const qsizetype start = consecutive == 0 ? 0 : anchors[consecutive - 1].chapter.offset;
+    auto it = glued.globalMatch(text, start);
+    qint64 lower = consecutive;
+    for (qsizetype i = consecutive; i <= anchors.size() && it.hasNext(); ++i)
     {
         const bool has_next = i < anchors.size();
         const qsizetype end = has_next ? anchors[i].chapter.offset : text.size();
@@ -296,6 +303,10 @@ static QList<ChapterInfo> fill_with_glued_headings(const QString& text, const QL
         {
             lower = anchors[i].number;
         }
+    }
+    if (result.size() == chapters.size())
+    {
+        return result;
     }
     std::sort(result.begin(), result.end(), [](const ChapterInfo& lhs, const ChapterInfo& rhs) { return lhs.offset < rhs.offset; });
     return result;

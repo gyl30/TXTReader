@@ -316,6 +316,22 @@ class test_text : public QObject
         QCOMPARE(chapters[1].offset, text.indexOf("第2章"));
     }
 
+    void recovers_glued_headings_after_consecutive_chapters()
+    {
+        const QString text = "第一章 甲\n" + body() + "【卷一】第２章 乙\n" + body() + "江上🌅第三章 丙\n" + body() + "第4章 丁\n" + body() +
+                             "船靠岸第5章 戊\n";
+        const auto chapters = parser::parse_chapters(text, parser::default_chapter_regex());
+        QCOMPARE(chapters.size(), 5);
+        QCOMPARE(chapters[2].offset, text.indexOf("第三章"));
+        QCOMPARE(chapters.last().offset, text.indexOf("第5章"));
+    }
+
+    void recovers_glued_heading_before_first_numbered_line()
+    {
+        const QString text = "前文第一章 甲\n" + body() + "第二章 乙\n" + body() + "第三章 丙\n" + body();
+        QCOMPARE(titles(text), QStringList({"[前言]", "第一章 甲", "第二章 乙", "第三章 丙"}));
+    }
+
     void finds_glued_headings_with_chinese_numbers()
     {
         QCOMPARE(titles("第九十九章 甲\n正文第一百章 乙\n正文第一百零一章 丙\n正文第一百一十章 丁\n第一百一十一章 戊\n"),
