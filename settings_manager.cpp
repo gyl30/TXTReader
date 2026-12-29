@@ -115,8 +115,9 @@ void settings_manager::save_progress(const QString& file_path, const QString& co
     LOG_INFO("progress saved {} offset {}", file_path.toStdString(), text_offset);
 }
 
-saved_progress settings_manager::load_progress(const QString& file_path) const
+saved_progress settings_manager::load_progress(const QString& file_path)
 {
+    settings_.sync();
     saved_progress progress;
     const QString prefix = progress_group(file_path) + '/';
     if (settings_.contains(prefix + kLastTextOffset))
@@ -220,8 +221,9 @@ void settings_manager::record_book_opened(const QString& file_path, const QStrin
     save_progress(file_path, content_id, start_offset);
 }
 
-QVariantList settings_manager::get_recent_files() const
+QVariantList settings_manager::get_recent_files()
 {
+    settings_.sync();
     QVariantList recent_files = settings_.value(kRecentFiles).toList();
     for (QVariant& recent : recent_files)
     {
@@ -273,8 +275,9 @@ QString settings_manager::upgrade_regex(const QString& regex)
     return regex;
 }
 
-QString settings_manager::get_chapter_regex() const
+QString settings_manager::get_chapter_regex()
 {
+    settings_.sync();
     return upgrade_regex(settings_.value(kChapterRegex).toString());
 }
 

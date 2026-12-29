@@ -21,7 +21,7 @@ class settings_manager : public QObject
 
     // 进度按路径和内容各存一份：内容更新后靠路径找回，改名或移动后靠内容找回。
     void save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset);
-    saved_progress load_progress(const QString& file_path) const;
+    saved_progress load_progress(const QString& file_path);
     std::optional<qsizetype> load_content_progress(const QString& content_id) const;
 
     // 与进度一样按路径和内容各存一份。
@@ -30,12 +30,12 @@ class settings_manager : public QObject
 
     // 同时记录开书位置和最近文件，移除同一内容已失效的旧路径。
     void record_book_opened(const QString& file_path, const QString& content_id, qsizetype start_offset);
-    QVariantList get_recent_files() const;
+    QVariantList get_recent_files();
     void remove_recent_file(const QString& file_path);
     void clear_recent_files();
 
     void set_chapter_regex(const QString& regex);
-    QString get_chapter_regex() const;
+    QString get_chapter_regex();
 
     QFont get_font() const;
     void set_font(const QFont& font);
