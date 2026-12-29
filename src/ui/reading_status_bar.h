@@ -22,6 +22,7 @@ class reading_status_bar : public QStatusBar
 
     // 暂时盖住章节名。timeout 为 0 时一直显示，直到下一条消息或 clear_notice。
     void show_notice(const QString& text, int timeout);
+    void clear_persistent_notice();
     void clear_notice();
 
    private:

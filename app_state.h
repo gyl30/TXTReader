@@ -26,7 +26,7 @@ class app_state : public QObject
     int find_bookmark(const txtreader::parser::TextLine& line) const;    // 这一行里的书签，没有时返回 -1
 
     const QString& search_keyword() const;
-    const QList<txtreader::parser::ChapterPosition>& search_results() const;
+    txtreader::parser::ChapterPosition search_result(int row) const;
     int current_search_result_index() const;
     int total_search_results() const;
 
@@ -38,7 +38,7 @@ class app_state : public QObject
     void set_current_chapter_index(int index);
     void set_bookmarks(const QList<qsizetype>& bookmarks);
 
-    void set_search_results(const QString& keyword, const QList<txtreader::parser::ChapterPosition>& results);
+    void set_search_results(const QString& keyword, const QList<int>& offsets, bool extended);
     void clear_search_results();
     void set_current_search_result_index(int index);
 
@@ -47,7 +47,7 @@ class app_state : public QObject
     void chapters_loaded();
     void current_chapter_index_changed(int index);
     void bookmarks_changed();
-    void search_results_changed();
+    void search_results_changed(bool extended);
     void current_search_result_changed(int index);
 
    private:
@@ -59,7 +59,7 @@ class app_state : public QObject
     QList<qsizetype> bookmarks_;
 
     QString search_keyword_;
-    QList<txtreader::parser::ChapterPosition> search_results_;
+    QList<int> search_offsets_;
     int current_search_result_index_ = -1;
 };
 

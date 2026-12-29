@@ -42,6 +42,7 @@ class reading_sidebar : public QWidget
     void set_current_chapter(int index);
     void set_bookmarks(int count, const entry_source& source);
     void set_search_results(int count, const entry_source& source);
+    void extend_search_results(int count);
     void set_current_search_result(int index);
 
    signals:

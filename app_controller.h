@@ -53,7 +53,7 @@ class app_controller : public QObject
 
     void on_file_loaded(quint64 request_id, const novel_load_result& result);
     void on_chapter_ready(quint64 request_id, int chapter_index, const QString& content);
-    void on_search_finished(quint64 request_id, const QString& keyword, const QList<txtreader::parser::ChapterPosition>& matches);
+    void on_search_results_ready(quint64 request_id, const QString& keyword, const QList<int>& offsets, bool complete);
 
    private:
     void setup_connections();
@@ -77,6 +77,7 @@ class app_controller : public QObject
     quint64 load_request_id_ = 0;
     quint64 view_request_id_ = 0;    // 同一次"清空视图后连续加载"共用一个编号
     quint64 search_request_id_ = 0;
+    quint64 displayed_search_request_id_ = 0;
 
     bool chapter_request_pending_ = false;
     std::optional<scroll_target> pending_target_;    // 内容还不够长、尚未滚动到位的目标

@@ -549,6 +549,8 @@ void main_window::set_status_message(const QString& chapter_text, const QString&
     status_bar_->set_progress(progress_text);
 }
 
+void main_window::clear_search_notice() { status_bar_->clear_persistent_notice(); }
+
 void main_window::show_transient_status_message(const QString& message, int timeout) { status_bar_->show_notice(message, timeout); }
 
 void main_window::clear_novel_view() { novel_view_->clear_content(); }
@@ -644,16 +646,23 @@ void main_window::on_app_state_bookmarks_changed()
     sidebar_->set_bookmarks(static_cast<int>(app_state_->bookmarks().size()), entry);
 }
 
-void main_window::on_app_state_search_results_changed()
+void main_window::on_app_state_search_results_changed(bool extended)
 {
+    const int total = app_state_->total_search_results();
+    if (extended)
+    {
+        sidebar_->extend_search_results(total);
+        status_bar_->set_search_position(app_state_->current_search_result_index() + 1, total);
+        return;
+    }
+
     const auto entry = [this](int row) -> sidebar_entry
     {
-        const auto& match = app_state_->search_results()[row];
+        const auto match = app_state_->search_result(row);
         const qsizetype offset = app_state_->to_text_offset(match);
         const QString excerpt = txtreader::parser::excerpt(app_state_->text(), offset, kSearchExcerptLeading);
         return {excerpt, app_state_->chapters()[match.chapter_index].title + "\n" + excerpt};
     };
-    const int total = app_state_->total_search_results();
     const bool has_results = total > 0;
     sidebar_->set_search_results(total, entry);
     find_prev_action_->setEnabled(has_results);

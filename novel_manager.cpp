@@ -21,6 +21,7 @@ static QString compute_content_id(const QString& text)
 
 void novel_manager::load_file(quint64 request_id, const QString& file_path, const QString& chapter_regex, const saved_progress& progress)
 {
+    search_request_id_ = request_id;
     auto loaded = txtreader::encoding::load_text_file(file_path);
     text_ = std::move(loaded.text);
     chapters_.clear();
@@ -60,15 +61,42 @@ void novel_manager::fetch_chapter(quint64 request_id, int chapter_index)
 
 void novel_manager::search(quint64 request_id, const QString& keyword)
 {
-    QList<txtreader::parser::ChapterPosition> matches;
+    search_request_id_ = request_id;
     if (!keyword.isEmpty())
     {
-        qsizetype pos = 0;
-        while ((pos = text_.indexOf(keyword, pos, Qt::CaseSensitive)) != -1)
-        {
-            matches.append(txtreader::parser::locate(chapters_, pos));
-            pos += keyword.size();
-        }
+        search_chunk({request_id, keyword, 0, {}});
     }
-    emit search_finished(request_id, keyword, matches);
+}
+
+void novel_manager::search_chunk(search_task task)
+{
+    if (task.request_id != search_request_id_)
+    {
+        return;
+    }
+
+    // 每轮只处理一段可能的匹配起点，额外读到关键字末尾，避免漏掉跨段命中。
+    constexpr qsizetype chunk_size = 128 * 1024;
+    const QStringView keyword(task.keyword);
+    const auto end = task.next_offset + chunk_size;
+    const auto text = QStringView(text_).left(end + keyword.size() - 1);
+    const bool first_batch = task.offsets.isEmpty();
+    qsizetype match = 0;
+    while ((match = text.indexOf(keyword, task.next_offset, Qt::CaseSensitive)) >= 0)
+    {
+        task.offsets.append(static_cast<int>(match));
+        task.next_offset = match + keyword.size();
+    }
+    task.next_offset = std::max(end, task.next_offset);
+
+    // 只发布首批和完整结果；轮次之间让工作线程处理章节加载、换书和取消。
+    const bool complete = task.next_offset + keyword.size() > text_.size();
+    if (complete || (first_batch && !task.offsets.isEmpty()))
+    {
+        emit search_results_ready(task.request_id, task.keyword, task.offsets, complete);
+    }
+    if (!complete)
+    {
+        QMetaObject::invokeMethod(this, [this, task = std::move(task)]() mutable { search_chunk(std::move(task)); }, Qt::QueuedConnection);
+    }
 }

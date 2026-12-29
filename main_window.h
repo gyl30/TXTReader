@@ -32,6 +32,7 @@ class main_window : public QMainWindow
     ~main_window() override;
 
     void set_status_message(const QString& chapter_text, const QString& progress_text);
+    void clear_search_notice();
     void show_transient_status_message(const QString& message, int timeout = 0);
     void clear_novel_view();
     void append_chapter_to_view(int chapter_index, const QString& content);
@@ -93,7 +94,7 @@ class main_window : public QMainWindow
     void on_app_state_chapters_loaded();
     void on_app_state_current_chapter_index_changed(int index);
     void on_app_state_bookmarks_changed();
-    void on_app_state_search_results_changed();
+    void on_app_state_search_results_changed(bool extended = false);
     void on_app_state_current_search_result_changed(int index);
 
     void on_load_next_chapter_action();

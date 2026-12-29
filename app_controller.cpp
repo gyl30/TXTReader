@@ -63,7 +63,7 @@ void app_controller::setup_connections()
 
     connect(novel_manager_, &novel_manager::file_loaded, this, &app_controller::on_file_loaded);
     connect(novel_manager_, &novel_manager::chapter_ready, this, &app_controller::on_chapter_ready);
-    connect(novel_manager_, &novel_manager::search_finished, this, &app_controller::on_search_finished);
+    connect(novel_manager_, &novel_manager::search_results_ready, this, &app_controller::on_search_results_ready);
 
     connect(worker_thread_, &QThread::finished, novel_manager_, &QObject::deleteLater);
 }
@@ -314,25 +314,34 @@ void app_controller::on_application_quit()
 void app_controller::on_search_triggered(const QString& keyword)
 {
     search_request_id_ = ++last_request_id_;
+    QMetaObject::invokeMethod(novel_manager_, [manager = novel_manager_, id = search_request_id_, keyword]() { manager->search(id, keyword); });
     if (keyword.isEmpty())
     {
         app_state_->clear_search_results();
+        main_window_->clear_search_notice();
         return;
     }
 
     main_window_->show_transient_status_message(QString("正在搜索 “%1”...").arg(keyword));
-    QMetaObject::invokeMethod(novel_manager_, [manager = novel_manager_, id = search_request_id_, keyword]() { manager->search(id, keyword); });
 }
 
-void app_controller::on_search_finished(quint64 request_id, const QString& keyword, const QList<txtreader::parser::ChapterPosition>& matches)
+void app_controller::on_search_results_ready(quint64 request_id, const QString& keyword, const QList<int>& offsets, bool complete)
 {
     if (request_id != search_request_id_)
     {
         return;
     }
-    app_state_->set_search_results(keyword, matches);
-    main_window_->show_transient_status_message(QString("找到 %1 个结果").arg(matches.size()), 3000);
-    on_find_next_result_triggered();
+    const bool extended = displayed_search_request_id_ == request_id;
+    displayed_search_request_id_ = request_id;
+    app_state_->set_search_results(keyword, offsets, extended);
+    if (complete)
+    {
+        main_window_->show_transient_status_message(QString("找到 %1 个结果").arg(offsets.size()), 3000);
+    }
+    if (!extended)
+    {
+        on_find_next_result_triggered();
+    }
 }
 
 void app_controller::on_find_next_result_triggered()
@@ -401,7 +410,7 @@ void app_controller::update_bookmarks(const QList<qsizetype>& bookmarks)
 void app_controller::navigate_to_search_result(int result_index)
 {
     app_state_->set_current_search_result_index(result_index);
-    const auto match = app_state_->search_results()[result_index];
+    const auto match = app_state_->search_result(result_index);
     main_window_->set_search_highlight(app_state_->search_keyword(), match);
     go_to({match, scroll_alignment::center});
 }

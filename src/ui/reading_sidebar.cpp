@@ -28,6 +28,13 @@ class lazy_list_model : public QAbstractListModel
         endResetModel();
     }
 
+    void extend(int count)
+    {
+        beginInsertRows({}, count_, count - 1);
+        count_ = count;
+        endInsertRows();
+    }
+
     [[nodiscard]] int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : count_; }
 
     [[nodiscard]] QVariant data(const QModelIndex& index, int role) const override
@@ -155,6 +162,8 @@ void reading_sidebar::set_search_results(int count, const entry_source& source)
     search_model_->reset(count, source);
     tabs_->setVisible(current_page() != page::chapters || count > 0);
 }
+
+void reading_sidebar::extend_search_results(int count) { search_model_->extend(count); }
 
 void reading_sidebar::set_current_search_result(int index)
 {

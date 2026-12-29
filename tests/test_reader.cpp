@@ -1503,6 +1503,94 @@ class test_reader : public QObject
         QCOMPARE(sidebar_list(r, "bookmarkList")->model()->rowCount(), 0);
     }
 
+    void full_search_preserves_non_overlapping_matches_across_chapters()
+    {
+        reader r;
+        const auto lines = QByteArray("aaaaaAAAAA\n").repeated(30000);
+        r.open_and_wait(write_file("many-matches.txt", QByteArray("第1章 甲\n") + lines + "第2章 结尾\naaa\n"));
+        auto* results = sidebar_list(r, "searchResultList");
+        auto* status = r.window->findChild<QLabel*>("statusSearch");
+        emit r.window->search_triggered("aaa");
+        QTRY_COMPARE(status->text(), QString("1 / 30001"));
+        QCOMPARE(results->model()->rowCount(), 30001);
+        r.click_action("上一个");
+        QCOMPARE(results->currentIndex().row(), 30000);
+        QVERIFY(results->currentIndex().data(Qt::ToolTipRole).toString().contains("第2章"));
+        QTRY_VERIFY(r.view->is_chapter_displayed(1));
+        r.click_action("下一个");
+        QCOMPARE(results->currentIndex().row(), 0);
+        QTRY_VERIFY(r.view->is_chapter_displayed(0));
+    }
+
+    void replacing_or_clearing_search_discards_pending_results()
+    {
+        reader r;
+        r.open_and_wait(write_book("change-search.txt", 300, 40, "暗号%1"));
+        auto* results = sidebar_list(r, "searchResultList");
+        emit r.window->search_triggered("的");
+        emit r.window->search_triggered("暗号300");
+        QTRY_COMPARE(results->model()->rowCount(), 1);
+        QCOMPARE(results->currentIndex().data().toString(), QString("暗号300"));
+        QTRY_VERIFY(r.view->is_chapter_displayed(299));
+
+        emit r.window->search_triggered("竹林");
+        emit r.window->search_triggered("");
+        QVERIFY(!r.window->findChild<QLabel*>("statusChapter")->text().contains("正在搜索"));
+        emit r.window->chapter_selected(0);
+        QTRY_VERIFY(r.view->is_chapter_displayed(0));
+        QCOMPARE(results->model()->rowCount(), 0);
+        QVERIFY(!r.find_action("下一个")->isEnabled());
+
+        emit r.window->search_triggered("的");
+        r.open_and_wait(write_book("new-search.txt", 3, 20));
+        QCOMPARE(results->model()->rowCount(), 0);
+        QVERIFY(!r.find_action("上一个")->isEnabled());
+    }
+
+    void search_yields_to_chapter_requests_and_stops_when_replaced()
+    {
+        novel_manager manager;
+        const auto path = write_file("yield-search.txt", QByteArray("第1章 开头\n") + QByteArray(1024 * 1024, 'a') + "\n第2章 结尾\n终点\n");
+        manager.load_file(1, path, txtreader::parser::default_chapter_regex(), {});
+
+        bool first_batch = false;
+        bool chapter_ready = false;
+        bool replacement_ready = false;
+        connect(&manager,
+                &novel_manager::chapter_ready,
+                this,
+                [&](quint64, int index, const QString& text) { chapter_ready = index == 1 && text.contains("终点"); });
+        connect(&manager,
+                &novel_manager::search_results_ready,
+                this,
+                [&](quint64 id, const QString&, const QList<int>& offsets, bool complete)
+                {
+                    if (id == 2)
+                    {
+                        QVERIFY(!complete);
+                        first_batch = !offsets.isEmpty() && offsets.size() < 1024 * 1024;
+                    }
+                    if (id == 4 && complete)
+                    {
+                        QCOMPARE(offsets.size(), 1);
+                        replacement_ready = true;
+                    }
+                });
+
+        manager.search(2, "a");
+        QMetaObject::invokeMethod(
+            &manager,
+            [&]
+            {
+                manager.fetch_chapter(3, 1);
+                manager.search(4, "终点");
+            },
+            Qt::QueuedConnection);
+        QTRY_VERIFY(replacement_ready);
+        QVERIFY(first_batch);
+        QVERIFY(chapter_ready);
+    }
+
     void search_results_are_listed_and_clickable()
     {
         reader r;

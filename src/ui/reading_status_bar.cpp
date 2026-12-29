@@ -62,6 +62,14 @@ void reading_status_bar::show_notice(const QString& text, int timeout)
     }
 }
 
+void reading_status_bar::clear_persistent_notice()
+{
+    if (!notice_timer_->isActive())
+    {
+        clear_notice();
+    }
+}
+
 void reading_status_bar::clear_notice()
 {
     notice_timer_->stop();
