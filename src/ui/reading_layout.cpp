@@ -69,26 +69,27 @@ static qsizetype split_paragraph(QStringView text)
     return text.at(split).isLowSurrogate() ? split - 1 : split;
 }
 
-void reading_layout::insert_chapter(int chapter_index, const QString& content, bool has_heading, bool prepend)
+void reading_layout::insert_chapter(int chapter_index, const txtreader::parser::ChapterText& chapter_text, bool has_heading, bool prepend)
 {
+    const auto content = chapter_text.view();
     QList<reading_block> chapter;
     for (qsizetype pos = 0; pos < content.size();)
     {
         const auto newline = content.indexOf('\n', pos);
         const auto end = newline < 0 ? content.size() : newline;
-        auto text = QStringView(content).mid(pos, end - pos).trimmed();
+        auto text = content.mid(pos, end - pos).trimmed();
         pos = end + 1;
         bool continuation = false;
         while (!text.isEmpty())
         {
-            const qsizetype offset = text.data() - content.constData();
+            const qsizetype offset = text.data() - content.data();
             const bool continues = text.size() > 2 * kBlockSize;
             const auto length = continues ? split_paragraph(text) : text.size();
             if (chapter.isEmpty() || chapter.last().paragraph_count >= kBlockParagraphs ||
                 offset + length - chapter.last().start > kParagraphGroupSize || continuation || continues)
             {
                 const bool heading = has_heading && chapter.isEmpty() && text.size() <= kMaxHeadingLength;
-                chapter.append({chapter_index, content, offset, offset, 0, heading, continuation});
+                chapter.append({chapter_index, chapter_text, offset, offset, 0, heading, continuation});
             }
             auto& block = chapter.last();
             ++block.paragraph_count;
@@ -100,7 +101,7 @@ void reading_layout::insert_chapter(int chapter_index, const QString& content, b
     }
     if (chapter.isEmpty())
     {
-        chapter.append({chapter_index, content});
+        chapter.append({chapter_index, chapter_text});
     }
     for (auto& block : chapter)
     {
@@ -177,7 +178,8 @@ QList<paragraph_text> reading_block::texts() const
 {
     QList<paragraph_text> result;
     result.reserve(paragraph_count);
-    auto rest = QStringView(content).mid(start, end - start);
+    const auto source = content.view();
+    auto rest = source.mid(start, end - start);
     while (!rest.isEmpty())
     {
         const auto newline = rest.indexOf('\n');
@@ -193,7 +195,7 @@ QList<paragraph_text> reading_block::texts() const
             continue;
         }
         const QString indent = first && continuation ? QString{} : kIndent;
-        result.append({text.data() - content.constData(), int(indent.size()), indent + text.toString()});
+        result.append({text.data() - source.data(), int(indent.size()), indent + text.toString()});
     }
     return result;
 }
@@ -243,7 +245,7 @@ const block_layout& reading_layout::layout(const reading_block& block) const
 void reading_layout::initialize_height(reading_block& block)
 {
     block.measured = false;
-    if (block.content.size() <= 2 * kBlockSize)
+    if (block.content.view().size() <= 2 * kBlockSize)
     {
         measure(block);
         return;

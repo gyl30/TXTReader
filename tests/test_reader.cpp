@@ -502,7 +502,7 @@ class test_reader : public QObject
         const auto ink = [&](bool heading)
         {
             view.clear_content();
-            view.append_chapter_content(0, "第一章 Chapter 1", heading);
+            view.append_chapter_content(0, QStringLiteral("第一章 Chapter 1"), heading);
             const QImage image = view.viewport()->grab().toImage();
             int pixels = 0;
             for (int y = 0; y < image.height(); ++y)
@@ -765,7 +765,7 @@ class test_reader : public QObject
         view.resize(760, 530);
         view.set_reading_style({});
         view.show();
-        view.append_chapter_content(0, "山间明月", false);
+        view.append_chapter_content(0, QStringLiteral("山间明月"), false);
         auto* area = view.viewport();
         QTest::mousePress(area, Qt::LeftButton, {}, QPoint(600, 5));
         const QPointF above(600, -10);
@@ -882,9 +882,22 @@ class test_reader : public QObject
         manager.load_file(2, dir_.filePath("missing.txt"), txtreader::parser::default_chapter_regex(), {}, true);
         QCOMPARE(replies, 1);
         bool ready = false;
-        connect(&manager, &novel_manager::chapter_ready, this, [&](quint64, int index, const QString&) { ready = index == 1; });
+        connect(&manager, &novel_manager::chapter_ready, this, [&](quint64, int index, const txtreader::parser::ChapterText&) { ready = index == 1; });
         manager.fetch_chapter(3, 1);
         QVERIFY(ready);
+    }
+
+    void chapter_snapshot_remains_valid_after_book_replacement()
+    {
+        novel_manager manager;
+        std::optional<txtreader::parser::ChapterText> snapshot;
+        connect(&manager, &novel_manager::chapter_ready, this,
+                [&](quint64, int, const txtreader::parser::ChapterText& chapter) { snapshot = chapter; });
+        manager.load_file(1, write_book("source.txt", 3, 60), txtreader::parser::default_chapter_regex(), {});
+        manager.fetch_chapter(2, 1);
+        manager.load_file(3, write_book("replacement.txt", 1, 10), txtreader::parser::default_chapter_regex(), {});
+        QVERIFY(snapshot);
+        QCOMPARE(snapshot->view().toString(), QString("第2章 标题2\n") + kSentence.repeated(60));
     }
 
     void latest_chapter_choice_wins()
@@ -1870,7 +1883,7 @@ class test_reader : public QObject
         connect(&manager,
                 &novel_manager::chapter_ready,
                 this,
-                [&](quint64, int index, const QString& text) { chapter_ready = index == 1 && text.contains("终点"); });
+                [&](quint64, int index, const txtreader::parser::ChapterText& text) { chapter_ready = index == 1 && text.view().contains(u"终点"); });
         connect(&manager,
                 &novel_manager::search_results_ready,
                 this,

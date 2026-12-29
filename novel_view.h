@@ -34,8 +34,8 @@ class novel_view : public QAbstractScrollArea
     void set_reading_style(const reading_style& style);
     void set_background(const reading_background& background);
     void clear_content();
-    void prepend_chapter_content(int chapter_index, const QString& content, bool has_heading);
-    void append_chapter_content(int chapter_index, const QString& content, bool has_heading);
+    void prepend_chapter_content(int chapter_index, const txtreader::parser::ChapterText& content, bool has_heading);
+    void append_chapter_content(int chapter_index, const txtreader::parser::ChapterText& content, bool has_heading);
     void relayout_and_redraw();
 
     [[nodiscard]] bool is_chapter_displayed(int chapter_index) const;

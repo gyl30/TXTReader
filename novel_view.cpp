@@ -86,7 +86,7 @@ void novel_view::clear_content()
     viewport()->update();
 }
 
-void novel_view::prepend_chapter_content(int chapter_index, const QString& content, bool has_heading)
+void novel_view::prepend_chapter_content(int chapter_index, const txtreader::parser::ChapterText& content, bool has_heading)
 {
     const auto first = first_displayed_chapter_index();
     const qreal top = scroll_top();
@@ -103,7 +103,7 @@ void novel_view::prepend_chapter_content(int chapter_index, const QString& conte
     viewport()->update();
 }
 
-void novel_view::append_chapter_content(int chapter_index, const QString& content, bool has_heading)
+void novel_view::append_chapter_content(int chapter_index, const txtreader::parser::ChapterText& content, bool has_heading)
 {
     layout_.insert_chapter(chapter_index, content, has_heading, false);
     const qreal top = scroll_top();
@@ -365,7 +365,7 @@ void novel_view::append_search_formats(const reading_block& block,
     const qsizetype context = search_keyword_.size() - 1;
     const auto begin = block.continuation && start == block.start ? std::max<qsizetype>(0, start - context) : start;
     const auto limit = block.continues ? end + context : end;
-    const auto text = QStringView(block.content).mid(begin, limit - begin);
+    const auto text = block.content.view().mid(begin, limit - begin);
     const auto add_match = [&](qsizetype offset, bool current)
     {
         const auto first = std::max(start, offset) - start + para.indent_length;

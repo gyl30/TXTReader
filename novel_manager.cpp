@@ -73,7 +73,7 @@ void novel_manager::fetch_chapter(quint64 request_id, int chapter_index)
     }
     const qsizetype start = chapters_[chapter_index].offset;
     const qsizetype end = chapter_index + 1 < chapters_.size() ? chapters_[chapter_index + 1].offset : text_.size();
-    emit chapter_ready(request_id, chapter_index, text_.mid(start, end - start));
+    emit chapter_ready(request_id, chapter_index, {text_, start, end - start});
 }
 
 void novel_manager::search(quint64 request_id, const QString& keyword)

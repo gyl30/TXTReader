@@ -34,8 +34,8 @@ class main_window : public QMainWindow
     void clear_search_notice();
     void show_transient_status_message(const QString& message, int timeout = 0);
     void clear_novel_view();
-    void append_chapter_to_view(int chapter_index, const QString& content);
-    void prepend_chapter_to_view(int chapter_index, const QString& content);
+    void append_chapter_to_view(int chapter_index, const txtreader::parser::ChapterText& content);
+    void prepend_chapter_to_view(int chapter_index, const txtreader::parser::ChapterText& content);
 
     bool scroll_to_top(const txtreader::parser::ChapterPosition& position);
     bool scroll_to_center(const txtreader::parser::ChapterPosition& position);

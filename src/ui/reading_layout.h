@@ -38,7 +38,7 @@ struct block_layout
 struct reading_block
 {
     int chapter_index;
-    QString content;
+    txtreader::parser::ChapterText content;
     qsizetype start = 0;
     qsizetype end = 0;
     int paragraph_count = 0;
@@ -57,7 +57,7 @@ class reading_layout
    public:
     void clear();
     void set_style(const reading_style& style, qreal width);
-    void insert_chapter(int chapter_index, const QString& content, bool has_heading, bool prepend);
+    void insert_chapter(int chapter_index, const txtreader::parser::ChapterText& content, bool has_heading, bool prepend);
     void trim_before(qreal top);
     void trim_after(qreal bottom);
 

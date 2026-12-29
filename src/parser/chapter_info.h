@@ -17,6 +17,19 @@ struct ChapterInfo
     bool has_heading = true;    // 章节内容的第一行是标题；补出来的"[前言]""[全文]"没有
 };
 
+class ChapterText
+{
+   public:
+    ChapterText(const QString& book = {}, qsizetype start = 0, qsizetype length = -1) : book_(book), start_(start), length_(length) {}
+
+    [[nodiscard]] QStringView view() const { return QStringView(book_).mid(start_, length_); }
+
+   private:
+    QString book_;
+    qsizetype start_;
+    qsizetype length_;
+};
+
 struct ChapterPosition
 {
     int chapter_index = -1;

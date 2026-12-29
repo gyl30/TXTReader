@@ -43,7 +43,7 @@ class novel_manager : public QObject
 
    signals:
     void file_loaded(quint64 request_id, const novel_load_result& result);
-    void chapter_ready(quint64 request_id, int chapter_index, const QString& content);
+    void chapter_ready(quint64 request_id, int chapter_index, const txtreader::parser::ChapterText& content);
     void search_results_ready(quint64 request_id, const QString& keyword, const search_offsets& offsets, bool complete);
 
    private:

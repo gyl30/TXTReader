@@ -54,7 +54,7 @@ class app_controller : public QObject
     void remove_bookmark(int index);
 
     void on_file_loaded(quint64 request_id, const novel_load_result& result);
-    void on_chapter_ready(quint64 request_id, int chapter_index, const QString& content);
+    void on_chapter_ready(quint64 request_id, int chapter_index, const txtreader::parser::ChapterText& content);
     void on_search_results_ready(quint64 request_id, const QString& keyword, const search_offsets& offsets, bool complete);
 
    private:

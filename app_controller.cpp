@@ -237,7 +237,7 @@ void app_controller::on_chapter_selected(int index)
     }
 }
 
-void app_controller::on_chapter_ready(quint64 request_id, int chapter_index, const QString& content)
+void app_controller::on_chapter_ready(quint64 request_id, int chapter_index, const txtreader::parser::ChapterText& content)
 {
     if (request_id != view_request_id_)
     {

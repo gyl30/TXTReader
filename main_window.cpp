@@ -569,13 +569,13 @@ void main_window::show_transient_status_message(const QString& message, int time
 
 void main_window::clear_novel_view() { novel_view_->clear_content(); }
 
-void main_window::append_chapter_to_view(int chapter_index, const QString& content)
+void main_window::append_chapter_to_view(int chapter_index, const txtreader::parser::ChapterText& content)
 {
     novel_view_->append_chapter_content(chapter_index, content, app_state_->chapters()[chapter_index].has_heading);
     update_progress_status();
 }
 
-void main_window::prepend_chapter_to_view(int chapter_index, const QString& content)
+void main_window::prepend_chapter_to_view(int chapter_index, const txtreader::parser::ChapterText& content)
 {
     novel_view_->prepend_chapter_content(chapter_index, content, app_state_->chapters()[chapter_index].has_heading);
 }
