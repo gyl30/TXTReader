@@ -812,6 +812,27 @@ impl App {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn wait_after_paint() {
+    use makepad_platform::os::{
+        cx_native::EventFlow,
+        linux::x11::{xlib_app::get_xlib_app_global, xlib_event::XlibEvent},
+    };
+
+    let app = get_xlib_app_global();
+    let Some(mut callback) = app.event_callback.take() else {
+        return;
+    };
+    // Makepad 1.0 always polls again after Paint, even when the window is idle.
+    app.event_callback = Some(Box::new(move |app, event| {
+        let painted = matches!(event, XlibEvent::Paint);
+        match callback(app, event) {
+            EventFlow::Poll if painted => EventFlow::Wait,
+            flow => flow,
+        }
+    }));
+}
+
 impl AppMain for App {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event) {
         if self.layout_frame.is_event(event).is_some() {
@@ -829,6 +850,8 @@ impl AppMain for App {
         }
         match event {
             Event::Startup => {
+                #[cfg(target_os = "linux")]
+                wait_after_paint();
                 let reader = Desktop::new();
                 reader.on_theme_change(makepad_platform::thread::SignalToUI::set_ui_signal);
                 self.reader = Some(reader);
