@@ -56,8 +56,10 @@ class novel_manager : public QObject
         void follow_long_match(QStringView text, qsizetype end);
     };
 
+    void start_search();
     void search_chunk(search_task task);
 
+    QString pending_keyword_;
     quint64 search_request_id_ = 0;
     QString file_path_;
     qint64 file_size_ = -1;    // 上次成功打开前的大小，只用来判断是否值得提前解析

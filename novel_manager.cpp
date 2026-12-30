@@ -5,6 +5,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <utility>
 
 #include <QFileInfo>
 #include <QtAlgorithms>
@@ -35,6 +36,7 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
         return;
     }
     search_request_id_ = request_id;
+    pending_keyword_.clear();
     if (file_path != file_path_)
     {
         document_.reset();
@@ -233,13 +235,25 @@ void novel_manager::search_task::find_matches(QStringView text, qsizetype end)
 void novel_manager::search(quint64 request_id, const QString& keyword)
 {
     search_request_id_ = request_id;
-    if (document_ && !keyword.isEmpty())
+    const bool scheduled = !pending_keyword_.isEmpty();
+    pending_keyword_ = document_ ? keyword : QString();
+    if (!scheduled && !pending_keyword_.isEmpty())
     {
-        // 短词逐个核对的开销有限；长词在重复文字中会反复核对，改为续接核对。比全文还长的词不可能命中，不必建表。
-        constexpr qsizetype max_short_size = 64;
-        const bool long_word = keyword.size() > max_short_size && keyword.size() <= document_->text.size();
-        search_chunk({request_id, keyword, 0, {}, long_word ? prefix_borders(keyword) : QList<int>{}});
+        QMetaObject::invokeMethod(this, &novel_manager::start_search, Qt::QueuedConnection);
     }
+}
+
+void novel_manager::start_search()
+{
+    // 同一轮事件中的连续输入只为最后一个词建表和扫描。
+    if (pending_keyword_.isEmpty())
+    {
+        return;
+    }
+    const QString keyword = std::exchange(pending_keyword_, QString());
+    constexpr qsizetype max_short_size = 64;
+    const bool long_word = keyword.size() > max_short_size && keyword.size() <= document_->text.size();
+    search_chunk({search_request_id_, keyword, 0, {}, long_word ? prefix_borders(keyword) : QList<int>{}});
 }
 
 void novel_manager::search_chunk(search_task task)
@@ -254,7 +268,7 @@ void novel_manager::search_chunk(search_task task)
     const bool first_batch = task.offsets.isEmpty();
     task.find_matches(document_->text, task.next_offset + task.matched + chunk_size);
 
-    // 只发布首批和完整结果；轮次之间让工作线程处理章节加载、换书和取消。
+    // 只发布首批和完整结果；轮次之间让工作线程处理换书和取消。
     const bool complete = task.next_offset + task.keyword.size() > document_->text.size();
     if (complete || (first_batch && !task.offsets.isEmpty()))
     {

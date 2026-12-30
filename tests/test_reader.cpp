@@ -2549,6 +2549,33 @@ class test_reader : public QObject
         }
     }
 
+    void queued_searches_skip_replaced_keywords_and_old_books()
+    {
+        novel_manager manager;
+        const auto regex = txtreader::parser::default_chapter_regex();
+        manager.load_file(1, write_file("search-before.txt", "竹林和山林"), regex, {});
+        QList<quint64> replies;
+        connect(&manager, &novel_manager::search_results_ready, this,
+                [&](quint64 id, const QString&, const search_offsets& hits, bool complete)
+                {
+                    replies.append(id);
+                    QVERIFY(complete);
+                    QCOMPARE(hits.size(), 1);
+                    QCOMPARE(hits[0], 2);
+                });
+        manager.search(2, "林");
+        manager.search(3, {});
+        QCoreApplication::sendPostedEvents(&manager, QEvent::MetaCall);
+        QVERIFY(replies.isEmpty());
+        manager.search(4, "竹林");
+        manager.load_file(5, write_file("search-after.txt", "山间竹林"), regex, {});
+        QCoreApplication::sendPostedEvents(&manager, QEvent::MetaCall);
+        QVERIFY(replies.isEmpty());
+        manager.search(6, "山");
+        manager.search(7, "竹林");
+        QTRY_COMPARE(replies, QList<quint64>{7});
+    }
+
     void search_yields_to_chapter_requests_and_stops_when_replaced()
     {
         novel_manager manager;
