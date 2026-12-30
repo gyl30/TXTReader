@@ -23,6 +23,7 @@ struct Reading {
     pixels: f64,
     index: ReadingIndex,
     search: Search,
+    pending_match: Option<isize>,
     anchor: Anchor,
 }
 
@@ -109,7 +110,19 @@ impl Reading {
         self.anchor = anchor;
     }
 
+    fn step_match(&mut self, back: bool, partial: bool, layout: &Layout) {
+        let count = self.search.hits.len() as isize;
+        let current = self.pending_match.unwrap_or(self.search.selected as isize);
+        let next = current.saturating_add(if back { -1 } else { 1 });
+        if partial && !(0..count).contains(&next) {
+            self.pending_match = Some(next);
+        } else {
+            self.select_match(next.rem_euclid(count) as usize, layout);
+        }
+    }
+
     fn select_match(&mut self, i: usize, layout: &Layout) {
+        self.pending_match = None;
         if let Some(pos) = self.search.hits.get(i) {
             self.search.selected = i;
             self.place(Anchor::Match(pos), layout);
@@ -362,6 +375,7 @@ impl Desktop {
             position: record.position,
             pixels: 0.,
             search: Search::default(),
+            pending_match: None,
             anchor: Anchor::Text(record.position),
         };
         let layout = Layout::new(self.size, &self.history.preferences);
@@ -405,7 +419,8 @@ impl Desktop {
     fn finish_search(&mut self, search: Search, layout: &Layout) {
         let Some(r) = &mut self.reading else { return };
         let clear = search.query.is_empty();
-        self.feedback = (!clear).then(|| Notice::results(search.hits.len()));
+        self.feedback =
+            (!clear && !self.searches.busy()).then(|| Notice::results(search.hits.len()));
         if !search.hits.is_empty() {
             self.scroll = None;
         }
@@ -611,10 +626,21 @@ impl Desktop {
                 self.finish_open(result);
                 new_book = true;
             }
+            let extending = self.searches.showing_first_batch();
             if let Some(r) = &mut self.reading
                 && let Some(result) = self.searches.poll(&r.book)
             {
                 match result {
+                    Ok(search) if extending => {
+                        let count = search.hits.len();
+                        r.search.hits = search.hits;
+                        if let Some(next) = r.pending_match.take() {
+                            r.select_match(next.rem_euclid(count as isize) as usize, &layout);
+                            self.reveal();
+                        }
+                        self.feedback = Some(Notice::results(count));
+                        new_search = true;
+                    }
                     Ok(search) => {
                         self.finish_search(search, &layout);
                         new_search = true;
@@ -865,13 +891,9 @@ impl Desktop {
                 r.place(Anchor::Text(target), &layout);
             }
             NextMatch(back) => {
-                let len = r.search.hits.len();
-                if len > 0 {
+                if !r.search.hits.is_empty() {
                     self.scroll = None;
-                    r.select_match(
-                        (r.search.selected + if back { len - 1 } else { 1 }) % len,
-                        &layout,
-                    );
+                    r.step_match(back, self.searches.showing_first_batch(), &layout);
                 }
             }
             ToggleMark => {
@@ -1236,7 +1258,11 @@ impl Desktop {
             );
             if screen.has_matches {
                 screen.status.push_str("   搜索 ");
-                screen.search_label = r.search.position_label();
+                screen.search_label = if self.searches.showing_first_batch() {
+                    format!("{} / …", r.search.selected + 1)
+                } else {
+                    r.search.position_label()
+                };
                 screen.status.push_str(&screen.search_label);
             }
             screen.status.push_str("  ");

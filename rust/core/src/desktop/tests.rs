@@ -88,6 +88,43 @@ fn open_and_search_finish_without_periodic_ticks() {
 }
 
 #[test]
+fn search_can_show_a_first_batch_and_wrap_after_the_full_count_arrives() {
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("长篇.txt");
+    let text = "月光照在江面。\n".repeat(240_000);
+    std::fs::write(&path, &text).unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+
+    // 在首批通知处暂停工作线程，让用户操作不依赖线程调度速度。
+    let (tx, rx) = mpsc::channel();
+    let (resume, paused) = mpsc::channel();
+    let paused = Mutex::new(paused);
+    let timeout = Duration::from_secs(5);
+    d.on_wake(move || {
+        if tx.send(()).is_ok() {
+            let _ = paused.lock().unwrap().recv_timeout(timeout);
+        }
+    });
+    d.0.dispatch(Search("月光".into()));
+    rx.recv_timeout(timeout).unwrap();
+    d.0.dispatch(Tick);
+    let first = d.screen();
+    assert_eq!(first.search_label, "1 / …");
+    assert!(first.active_hit.is_some());
+    d.0.dispatch(NextMatch(true));
+    resume.send(()).unwrap();
+    rx.recv_timeout(timeout).unwrap();
+    d.0.dispatch(Tick);
+    let last = d.screen();
+    assert_eq!(last.search_label, "240000 / 240000");
+    assert!(last.active_hit.is_some());
+}
+
+#[test]
 fn dropping_non_txt_keeps_the_book_and_does_not_restrict_manual_open() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());

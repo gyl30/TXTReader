@@ -1,7 +1,7 @@
 use crate::{
     book::{Book, BookError, Chapter},
     history::{History, Record},
-    search::Search,
+    search::{Hits, Search},
 };
 use encoding_rs::Encoding;
 use std::{
@@ -319,13 +319,14 @@ impl<Index> OpenResult<Index> {
 
 struct PendingSearch {
     book: Arc<String>,
-    result: OnceLock<Search>,
+    result: Arc<OnceLock<Search>>,
+    first: Option<mpsc::Receiver<Search>>,
 }
 
 #[derive(Default)]
 pub struct Searches {
     jobs: Latest<()>,
-    pending: Option<Arc<PendingSearch>>,
+    pending: Option<PendingSearch>,
 }
 
 impl Searches {
@@ -347,22 +348,50 @@ impl Searches {
             self.cancel();
             return Some(Search::find(&book.text, query));
         }
-        let pending = Arc::new(PendingSearch {
+        let (tx, first) = mpsc::channel();
+        let result = Arc::new(OnceLock::new());
+        let request = Arc::downgrade(&result);
+        self.pending = Some(PendingSearch {
             book: book.text.clone(),
-            result: OnceLock::new(),
+            result,
+            first: Some(first),
         });
-        let text = pending.book.clone();
+        let text = book.text.clone();
         let query = query.to_owned();
-        let request = Arc::downgrade(&pending);
-        self.pending = Some(pending);
+        let mut wake = self.jobs.wake.clone().filter(|_| query.len() <= 64 * 1024);
         self.jobs.submit(move || {
-            if let Some(search) = Search::find_while(&text, &query, || request.strong_count() > 0)
-                && let Some(pending) = request.upgrade()
+            let progress = |hits: &Hits, remaining| {
+                if request.strong_count() == 0 {
+                    return false;
+                }
+                // 只发布首次命中的一块。即将结束的短搜索直接等待完整结果。
+                if !hits.is_empty()
+                    && remaining >= 4 * 1024 * 1024
+                    && let Some(notify) = wake.take()
+                {
+                    let first = Search {
+                        query: query.clone(),
+                        hits: hits.clone(),
+                        selected: 0,
+                    };
+                    if tx.send(first).is_err() {
+                        return false;
+                    }
+                    notify();
+                }
+                true
+            };
+            if let Some(search) = Search::find_while(&text, &query, progress)
+                && let Some(result) = request.upgrade()
             {
-                let _ = pending.result.set(search);
+                let _ = result.set(search);
             }
         });
         None
+    }
+
+    pub(crate) fn showing_first_batch(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.first.is_none())
     }
 
     pub fn poll(&mut self, book: &Document) -> Option<Result<Search, &'static str>> {
@@ -370,12 +399,18 @@ impl Searches {
             self.cancel();
             return None;
         }
-        let result = self.jobs.poll()?;
-        let pending = self.pending.take()?;
-        if let Err(error) = result {
-            return Some(Err(error));
+        if let Some(done) = self.jobs.poll() {
+            let pending = self.pending.take()?;
+            return Some(done.and_then(|()| {
+                Arc::into_inner(pending.result)
+                    .and_then(OnceLock::into_inner)
+                    .ok_or("后台任务中断")
+            }));
         }
-        Arc::into_inner(pending)?.result.into_inner().map(Ok)
+        let pending = self.pending.as_mut()?;
+        let first = pending.first.as_ref()?.try_recv().ok()?;
+        pending.first = None;
+        Some(Ok(first))
     }
 }
 

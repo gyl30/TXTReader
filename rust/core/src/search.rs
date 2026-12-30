@@ -12,13 +12,13 @@ pub struct Search {
 
 impl Search {
     pub fn find(text: &str, query: &str) -> Self {
-        Self::find_while(text, query, || true).unwrap()
+        Self::find_while(text, query, |_, _| true).unwrap()
     }
 
     pub(crate) fn find_while(
         text: &str,
         query: &str,
-        keep_searching: impl FnMut() -> bool,
+        keep_searching: impl FnMut(&Hits, usize) -> bool,
     ) -> Option<Self> {
         let hits = Hits::find(text, query, keep_searching)?;
         Some(Self {
@@ -221,10 +221,10 @@ mod tests {
     #[test]
     fn cancelled_search_discards_dense_and_empty_partial_results() {
         let text = "月".repeat(100_000);
-        assert!(Search::find_while("短文", &text, || false).is_none());
+        assert!(Search::find_while("短文", &text, |_, _| false).is_none());
         for query in ["月", "无"] {
             let mut active = true;
-            let search = Search::find_while(&text, query, || std::mem::take(&mut active));
+            let search = Search::find_while(&text, query, |_, _| std::mem::take(&mut active));
             assert!(search.is_none());
         }
     }

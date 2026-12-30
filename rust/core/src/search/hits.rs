@@ -4,6 +4,7 @@ const WORDS: usize = 8;
 const BITS: usize = u64::BITS as usize;
 const SPAN: usize = WORDS * BITS;
 
+#[derive(Clone)]
 struct Block {
     start: usize,
     first: usize,
@@ -29,7 +30,7 @@ impl Block {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Hits {
     blocks: Vec<Block>,
     len: usize,
@@ -39,14 +40,14 @@ impl Hits {
     pub(super) fn find(
         text: &str,
         query: &str,
-        mut keep_searching: impl FnMut() -> bool,
+        mut keep_searching: impl FnMut(&Self, usize) -> bool,
     ) -> Option<Self> {
         const CHUNK: usize = 64 * 1024;
         const DENSE_BYTES_PER_HIT: usize = 16;
-        if !keep_searching() {
+        let mut hits = Self::default();
+        if !keep_searching(&hits, text.len()) {
             return None;
         }
-        let mut hits = Self::default();
         if query.is_empty() || query.len() > text.len() {
             return Some(hits);
         }
@@ -70,7 +71,7 @@ impl Hits {
             } else {
                 finder.find_iter(chunk.as_bytes()).for_each(record);
             }
-            if !keep_searching() {
+            if !keep_searching(&hits, text.len() - end) {
                 return None;
             }
             dense = hits.len - before > chunk.len() / DENSE_BYTES_PER_HIT;
