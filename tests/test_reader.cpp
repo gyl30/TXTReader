@@ -864,13 +864,13 @@ class test_reader : public QObject
         };
         for (int i = 0; i < 29; ++i)
         {
-            const auto y = layout.line_top({i % 3, i * 7537 % text.size()}, 650);
+            const auto y = layout.top_for_position({i % 3, i * 7537 % text.size()}, 650);
             QCOMPARE(layout.blocks()[layout.index_at(y)].chapter_index, i % 3);
             check_positions();
         }
-        layout.trim_before(layout.line_top({1, 28000}, 650));
+        layout.trim_before(layout.top_for_position({1, 28000}, 650));
         QCOMPARE(layout.blocks().first().chapter_index, 1);
-        layout.trim_after(layout.line_top({1, 60000}, 650));
+        layout.trim_after(layout.top_for_position({1, 60000}, 650));
         QCOMPARE(layout.blocks().last().chapter_index, 1);
         check_positions();
         layout.set_style({}, 741);
@@ -966,7 +966,7 @@ class test_reader : public QObject
             text += QString::number(i) + QString(i % 173, i % 2 ? QChar(u'山') : QChar(u'i')) + '\n';
         }
         view.append_chapter_content(0, text, false);
-        for (int i = 0; i < 40; ++i)
+        for (int i = 0; i < 160; ++i)
         {
             const auto target = starts.at(100 + i * 257 % 1800);
             QVERIFY(view.scroll_to_center({0, target}));

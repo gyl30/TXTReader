@@ -99,7 +99,7 @@ void novel_view::prepend_chapter_content(int chapter_index, const txtreader::par
     const int pending = std::exchange(pending_scroll_up_, 0);
     layout_.insert_chapter(chapter_index, content, has_heading, true);
     // 先实测交界处，再从原章节开头扣除尚未滚完的距离。
-    const qreal boundary = layout_.line_top({first, 0}, std::max(pending, viewport()->height()));
+    const qreal boundary = layout_.top_for_position({first, 0}, std::max(pending, viewport()->height()));
     update_scrollbar(boundary + top - pending);
     if (!has_selection())
     {
@@ -125,9 +125,9 @@ void novel_view::append_chapter_content(int chapter_index, const txtreader::pars
 void novel_view::relayout_and_redraw()
 {
     const ChapterPosition anchor = reading_position();
-    const qreal offset = scroll_top() - std::ceil(layout_.line_top(anchor, 0));
+    const qreal offset = scroll_top() - std::ceil(layout_.top_for_position(anchor, 0));
     layout_.set_style(style_, column_width_);
-    update_scrollbar(std::ceil(layout_.line_top(anchor, viewport()->height())) + offset);
+    update_scrollbar(std::ceil(layout_.top_for_position(anchor, viewport()->height())) + offset);
     refresh_viewport();
 }
 
@@ -199,7 +199,7 @@ TextLine novel_view::line_at(qreal y) const
 
 bool novel_view::scroll_to(const ChapterPosition& position, qreal offset)
 {
-    const qreal target = layout_.line_top(position, viewport()->height()) - offset;
+    const qreal target = layout_.top_for_position(position, viewport()->height(), offset);
     const bool reachable = std::ceil(target) <= std::max(0.0, std::round(layout_.height() - viewport()->height()));
     update_scrollbar(std::ceil(target));
     return reachable;

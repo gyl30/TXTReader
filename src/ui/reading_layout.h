@@ -84,7 +84,7 @@ class reading_layout
     [[nodiscard]] qreal block_top(qsizetype index) const;
     [[nodiscard]] qsizetype index_at(qreal y) const;
     [[nodiscard]] const block_layout& layout(const reading_block& block) const;
-    [[nodiscard]] qreal line_top(const txtreader::parser::ChapterPosition& position, int viewport_height);
+    [[nodiscard]] qreal top_for_position(const txtreader::parser::ChapterPosition& position, int viewport_height, qreal viewport_offset = 0);
     [[nodiscard]] qreal prepare_viewport(qreal top, int height);
 
    private:

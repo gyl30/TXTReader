@@ -4,11 +4,12 @@
 #include <QTextBoundaryFinder>
 #include <algorithm>
 #include <tuple>
+#include <utility>
 
 using txtreader::parser::ChapterPosition;
 
 static constexpr qsizetype kBlockSize = 8192;
-static constexpr qsizetype kParagraphGroupSize = 2048;
+static constexpr qsizetype kParagraphGroupSize = 1024;
 static constexpr int kBlockParagraphs = 128;
 static constexpr qsizetype kMaxHeadingLength = 60;
 static constexpr std::size_t kMaxSnapshots = 16;
@@ -85,7 +86,7 @@ void reading_layout::remember_heights()
     height_snapshot snapshot{style_.font, line_height_, style_.line_spacing, width_, layout_id_, {}};
     for (const auto& block : blocks_)
     {
-        if (is_fully_measured(block))
+        if (block.measured && is_fully_measured(block))
         {
             snapshot.records.push_back({block.chapter_index, block.start, block.height});
         }
@@ -203,6 +204,7 @@ static qsizetype split_paragraph(QStringView text)
 void reading_layout::insert_chapter(int chapter_index, const txtreader::parser::ChapterText& chapter_text, bool has_heading, bool prepend)
 {
     const auto content = chapter_text.view();
+    const auto group_size = std::clamp<qsizetype>(content.size() / kBlockParagraphs, kParagraphGroupSize, 2 * kParagraphGroupSize);
     QList<reading_block> chapter;
     reading_block* block = nullptr;
     for (qsizetype pos = 0; pos < content.size();)
@@ -216,7 +218,7 @@ void reading_layout::insert_chapter(int chapter_index, const txtreader::parser::
             const qsizetype offset = text.data() - content.data();
             const bool continues = text.size() > 2 * kBlockSize;
             const auto length = continues ? split_paragraph(text) : text.size();
-            if (!block || block->paragraph_count >= kBlockParagraphs || offset + length - block->start > kParagraphGroupSize || continuation ||
+            if (!block || block->paragraph_count >= kBlockParagraphs || offset + length - block->start > group_size || continuation ||
                 continues)
             {
                 const bool heading = has_heading && !block && text.size() <= kMaxHeadingLength;
@@ -354,7 +356,10 @@ QList<paragraph_text> reading_block::texts() const
             continue;
         }
         const QString indent = first && continuation ? QString{} : kIndent;
-        result.append({text.data() - source.data(), int(indent.size()), indent + text.toString()});
+        QString line;
+        line.reserve(indent.size() + text.size());
+        line.append(indent).append(text);
+        result.append({text.data() - source.data(), int(indent.size()), std::move(line)});
     }
     return result;
 }
@@ -480,7 +485,7 @@ qreal reading_layout::prepare_neighbors(qsizetype index, qreal offset, int heigh
     return block_top(index) + offset;
 }
 
-qreal reading_layout::line_top(const ChapterPosition& position, int viewport_height)
+qreal reading_layout::top_for_position(const ChapterPosition& position, int viewport_height, qreal viewport_offset)
 {
     auto it = std::upper_bound(
         blocks_.begin(),
@@ -498,12 +503,12 @@ qreal reading_layout::line_top(const ChapterPosition& position, int viewport_hei
     }
     if (!it->paragraph_count)
     {
-        return block_top(it - blocks_.begin());
+        return block_top(it - blocks_.begin()) - viewport_offset;
     }
     measure(it - blocks_.begin());
     const auto& para = layout(*it).at_offset(position.offset);
     const auto offset = std::clamp<qsizetype>(position.offset - para.source_offset, 0, para.text_layout->text().size() - para.indent_length);
     const auto line = para.text_layout->lineForTextPosition(int(offset) + para.indent_length);
     const qreal y = para.y + (offset && line.isValid() ? line.y() : 0);
-    return prepare_neighbors(it - blocks_.begin(), y, viewport_height);
+    return prepare_neighbors(it - blocks_.begin(), y - viewport_offset, viewport_height);
 }
