@@ -267,7 +267,7 @@ class text_builder
     // 解码器把新的一块追加到这里，再调用 commit。
     QString& buffer() { return text_; }
 
-    void commit(text_hasher::worker& worker)
+    void commit(text_hasher::worker& worker, bool normalized)
     {
         if (text_.size() == committed_)
         {
@@ -279,14 +279,17 @@ class text_builder
         }
         at_start_ = false;
         // 旧正文不含 \r 和空字符，与它相同的一块不必再整理和检查。
-        if (!after_cr_ && consume_matched())
+        if (!normalized && !after_cr_ && consume_matched())
         {
             return;
         }
-        const bool ends_with_cr = text_.endsWith(u'\r');
-        normalize_newlines(text_, committed_, after_cr_);
-        after_cr_ = ends_with_cr;
-        contains_null_ = contains_null_ || QStringView(text_).sliced(committed_).contains(QChar::Null);
+        if (!normalized)
+        {
+            const bool ends_with_cr = text_.endsWith(u'\r');
+            normalize_newlines(text_, committed_, after_cr_);
+            after_cr_ = ends_with_cr;
+            contains_null_ = contains_null_ || QStringView(text_).sliced(committed_).contains(QChar::Null);
+        }
         if (previous_.isEmpty())
         {
             committed_ = text_.size();
@@ -425,6 +428,9 @@ class utf8_pipeline
    public:
     utf8_pipeline() { pool_.setMaxThreadCount(2); }
 
+    static constexpr bool normalized = true;
+    char* input_buffer() { return blocks_[sent_ % blocks_.size()].bytes.data(); }
+
     qsizetype decode(QByteArrayView data, bool last, QString& text)
     {
         const auto count = data.size() - (last ? 0 : utf8_decoder::incomplete_tail(data));
@@ -434,12 +440,20 @@ class utf8_pipeline
             input = input.sliced(3);
         }
         auto& part = blocks_[sent_ % blocks_.size()];
-        part.bytes.resize(input.size());
-        std::memcpy(part.bytes.data(), input.data(), size_t(input.size()));
-        pool_.start([&part]()
+        // UTF-8 的回车独占一个字节，分派前就能确定下一块是否接续换行。
+        const bool after_cr = std::exchange(after_cr_, input.endsWith('\r'));
+        pool_.start([&part, input, after_cr]()
         {
             part.text.resize(0);
-            part.text = decode_valid_utf8(part.bytes, std::move(part.text));
+            part.text = decode_valid_utf8(input, std::move(part.text));
+            if (part.text.contains(QChar::Null))
+            {
+                part.text = QString();
+            }
+            else if (!part.text.isNull())
+            {
+                normalize_newlines(part.text, 0, after_cr);
+            }
             part.ready.release();
         });
         ++sent_;
@@ -460,11 +474,12 @@ class utf8_pipeline
    private:
     struct block
     {
-        QByteArray bytes;
+        QByteArray bytes = QByteArray(kBlockSize, Qt::Uninitialized);
         QString text;
         QSemaphore ready;
     };
     std::array<block, 3> blocks_;
+    bool after_cr_ = false;
     size_t sent_ = 0;
     size_t received_ = 0;
     QThreadPool pool_;    // 先等解码结束，再释放输入和输出缓冲区
@@ -477,10 +492,17 @@ enum class read_status
     interrupted,    // 取消、读取出错或文件大小有变
 };
 
-// 返回已消费的字节数，未消费的留给下一块，负数表示不接受。
-using block_decoder = std::function<qsizetype(QByteArrayView data, bool last, QString& text)>;
+struct serial_decoder
+{
+    static constexpr bool normalized = false;
+    std::function<qsizetype(QByteArrayView, bool, QString&)> decode;
+    QByteArray input = QByteArray(kBlockSize, Qt::Uninitialized);
 
-static read_status decode_blocks(QFile& file, qsizetype size, const std::atomic_bool& cancelled, text_builder& builder, const block_decoder& decode)
+    char* input_buffer() { return input.data(); }
+};
+
+template <class Decoder>
+static read_status decode_blocks(QFile& file, qsizetype size, const std::atomic_bool& cancelled, text_builder& builder, Decoder&& decoder)
 {
     if (!file.seek(0))
     {
@@ -488,26 +510,27 @@ static read_status decode_blocks(QFile& file, qsizetype size, const std::atomic_
     }
     builder.restart();
     text_hasher::worker worker;
-    QByteArray block(kBlockSize, Qt::Uninitialized);
+    char* block = decoder.input_buffer();
     qsizetype carry = 0;
     qsizetype remaining = size;
     while (remaining > 0)
     {
         const qsizetype count = std::min(remaining, kBlockSize - carry);
-        if (cancelled || file.read(block.data() + carry, count) != count)
+        if (cancelled || file.read(block + carry, count) != count)
         {
             return read_status::interrupted;
         }
         remaining -= count;
-        const QByteArrayView data(block.constData(), carry + count);
-        const qsizetype consumed = decode(data, remaining == 0, builder.buffer());
+        const QByteArrayView data(block, carry + count);
+        const qsizetype consumed = decoder.decode(data, remaining == 0, builder.buffer());
         if (consumed < 0 || (consumed == 0 && remaining > 0))    // 整块都没有进展时，继续读也不会有结果
         {
             return read_status::rejected;
         }
-        builder.commit(worker);
+        builder.commit(worker, decoder.normalized);
         carry = data.size() - consumed;
-        std::memmove(block.data(), data.data() + consumed, static_cast<size_t>(carry));
+        block = decoder.input_buffer();
+        std::memmove(block, data.data() + consumed, static_cast<size_t>(carry));
     }
     return !cancelled && file.atEnd() ? read_status::complete : read_status::interrupted;
 }
@@ -541,10 +564,13 @@ static std::optional<LoadedText> read_large_text(QFile& file, qsizetype size, co
     std::string name = detect_unicode(head, size);
     text_builder builder(std::move(previous), (code_unit_size(name) == 2 ? size / 2 : size) + 1, with_hash);    // 解码器要求多留一个字符
 
-    const auto decode_utf8 = [&](auto& decoder)
+    const auto serial = [&](auto decode)
     {
-        return decode_blocks(file, size, cancelled, builder,
-                             [&decoder](QByteArrayView data, bool last, QString& text) { return decoder.decode(data, last, text); });
+        return decode_blocks(file, size, cancelled, builder, serial_decoder{decode});
+    };
+    const auto decode_utf8 = [&](utf8_decoder& decoder)
+    {
+        return serial([&decoder](QByteArrayView data, bool last, QString& text) { return decoder.decode(data, last, text); });
     };
     if (name.empty() || name == "UTF-8")
     {
@@ -553,7 +579,7 @@ static std::optional<LoadedText> read_large_text(QFile& file, qsizetype size, co
             std::any_of(head.cbegin(), head.cend(), [](unsigned char c) { return c >= 0x80; }))
         {
             utf8_pipeline pipeline;
-            const auto status = decode_utf8(pipeline);
+            const auto status = decode_blocks(file, size, cancelled, builder, pipeline);
             if (status == read_status::complete)
             {
                 return builder.finish("UTF-8");
@@ -608,7 +634,7 @@ static std::optional<LoadedText> read_large_text(QFile& file, qsizetype size, co
         // 代理对跨块或输入损坏时由 iconv 确定该保留或跳过多少字节。
         return decoder.decode(data, text);
     };
-    if (!decoder.is_valid() || decode_blocks(file, size, cancelled, builder, decode) != read_status::complete)
+    if (!decoder.is_valid() || serial(decode) != read_status::complete)
     {
         return {};
     }

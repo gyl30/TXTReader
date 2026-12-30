@@ -285,6 +285,22 @@ class test_text : public QObject
         QCOMPARE(encoding::load_text_file(path).text, encoding::decode_text(damaged).text);
     }
 
+    void parallel_utf8_keeps_split_newlines_and_rejects_embedded_nulls()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("split.txt");
+        const auto body = kSentence.repeated(110000).toUtf8();
+        const auto prefix = QByteArray("首") + QByteArray(kBlockSize - 5, 'a');
+        auto bytes = prefix + "\r\n" + body;
+        QVERIFY(write_file(path, bytes));
+        const auto expected = QString::fromUtf8(prefix + "\n" + body);
+        QCOMPARE(encoding::load_text_file(path).text, expected);
+        QVERIFY(encoding::load_text_file(path, false, expected).unchanged);
+        bytes.append('\0');
+        QVERIFY(write_file(path, bytes));
+        QVERIFY(!encoding::load_text_file(path).error.isEmpty());
+    }
+
     void preserves_mixed_text_across_multiple_utf8_blocks()
     {
         const QString latin(3 * 1024 * 1024, 'a');
