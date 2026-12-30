@@ -226,6 +226,7 @@ void main_window::setup_timers()
     auto_scroll_timer_ = new QTimer(this);
     auto_scroll_timer_->setTimerType(Qt::PreciseTimer);
     auto_save_timer_ = new QTimer(this);
+    auto_save_timer_->setSingleShot(true);
     auto_save_timer_->setInterval(8000);
     sidebar_save_timer_ = new QTimer(this);
     sidebar_save_timer_->setSingleShot(true);
@@ -474,7 +475,6 @@ void main_window::update_reading_timers()
             timer->start();
         }
     };
-    run(auto_save_timer_, reading);
     run(auto_scroll_timer_, reading && scroll_action_->isChecked());
     // 切到其他工作区时窗口仍算可见，画面却无人看到；滚动会改变阅读位置，不随之停止
     const bool exposed = windowHandle() != nullptr && windowHandle()->isExposed();
@@ -678,6 +678,7 @@ txtreader::parser::ChapterPosition main_window::reading_position() const { retur
 
 void main_window::on_app_state_cleared()
 {
+    auto_save_timer_->stop();
     sidebar_->set_chapters(0, {});
     sidebar_->show_page(reading_sidebar::page::chapters);
     novel_view_->clear_content();
@@ -712,6 +713,10 @@ void main_window::update_progress_status()
     if (displayed_position_.chapter_index != position.chapter_index)
     {
         status_bar_->set_chapter(app_state_->chapters()[position.chapter_index].title);
+    }
+    if (!auto_save_timer_->isActive() && isVisible() && !isMinimized())
+    {
+        auto_save_timer_->start();
     }
     displayed_position_ = position;
     status_bar_->set_progress("进度: " + progress_text(app_state_->to_text_offset(position)));
