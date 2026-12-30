@@ -131,8 +131,12 @@ fn automatic_headings(text: &str) -> Result<Vec<Heading<'_>>, BookError> {
     let mut headings = Vec::new();
     let mut glued = Vec::new();
     let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        let body = line.trim_end_matches('\n');
+    for end in memchr::memchr_iter(b'\n', text.as_bytes()).chain([text.len()]) {
+        if offset >= end {
+            offset = end + 1;
+            continue;
+        }
+        let body = &text[offset..end];
         let numbered = body.contains('第') && (body.contains('章') || body.contains('回'));
         if (numbered && HEADING.is_match(body)) || special_heading(body) {
             let title = body.trim();
@@ -155,7 +159,7 @@ fn automatic_headings(text: &str) -> Result<Vec<Heading<'_>>, BookError> {
                 number: Some(number),
             });
         }
-        offset += line.len();
+        offset = end + 1;
         if headings.len() + glued.len() > MAX_CHAPTERS {
             return Err(BookError::TooManyChapters);
         }
