@@ -2,11 +2,32 @@
 
 #include <utility>
 
+#include <QFontDatabase>
+#include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
+#include <QRawFont>
 #include <QResizeEvent>
 
+#include "plain_text.h"
 #include "theme_icons.h"
+
+// 计数占用原来的弹性留白，位数变化不参与工具栏宽度计算。
+class search_count final : public QLabel
+{
+   public:
+    QSize sizeHint() const override { return {fontMetrics().horizontalAdvance("99/99") + 2 * margin(), fontMetrics().height()}; }
+    QSize minimumSizeHint() const override { return sizeHint(); }
+
+   protected:
+    void paintEvent(QPaintEvent* event) override
+    {
+        if (QLabel::sizeHint().width() <= width())
+        {
+            QLabel::paintEvent(event);
+        }
+    }
+};
 
 reader_toolbar::reader_toolbar() : QToolBar("主工具栏")
 {
@@ -31,12 +52,24 @@ QAction* reader_toolbar::add_command(const QString& text, const QString& icon)
 void reader_toolbar::add_search_field(QLineEdit* field)
 {
     field_ = field;
-    auto* spacer = new QWidget();
-    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    addWidget(spacer);
-    field->setMinimumWidth(80);
-    field->setMaximumWidth(150);
+    count_ = new search_count();
+    count_->setObjectName("toolbarSearchCount");
+    count_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    count_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    count_->setMargin(4);
+    addWidget(count_);
+    field->setFixedWidth(150);
+    field->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
     addWidget(field);
+    connect(field, &QLineEdit::textChanged, field, [field](const QString& text)
+    {
+        field->setToolTip(text.isEmpty() ? QStringLiteral("搜索全文（/）") : plain_tool_tip(text));
+    });
+}
+
+void reader_toolbar::set_search_position(int current, int total)
+{
+    count_->setText(current > 0 ? QString("%1/%2").arg(current).arg(total) : QString());
 }
 
 void reader_toolbar::update_icons()
@@ -55,20 +88,53 @@ void reader_toolbar::update_icons()
     }
 }
 
+static QFont search_font(QFont font)
+{
+    // 使用系统为中文选取的字体，让提示和输入的文字共用同一套字体度量。
+    const auto chinese = QRawFont::fromFont(font, QFontDatabase::SimplifiedChinese);
+    if (chinese.isValid() && chinese.supportsCharacter(u'搜'))
+    {
+        font.setFamily(chinese.familyName());
+    }
+    return font;
+}
+
+static void align_search_text(QLineEdit* field)
+{
+    // 以基线为原点，让字形中心与行框中心重合。上下边距相抵，不改变工具栏高度。
+    const auto metrics = field->fontMetrics();
+    const QRectF ink = metrics.tightBoundingRect(field->placeholderText());
+    const qreal line_center = (metrics.descent() - metrics.ascent()) / 2.0;
+    const int offset = qRound(ink.center().y() - line_center);
+    field->setTextMargins(0, -offset, 0, offset);
+}
+
 void reader_toolbar::update_metrics()
 {
     ensurePolished();
     update_icons();
-    // Qt 的实际尺寸包含平台字体、边距和分隔线。只允许搜索框收缩到最小宽度。
-    const int spare = qBound(field_->minimumWidth(), field_->sizeHint().width(), field_->maximumWidth()) - field_->minimumWidth();
+    if (measured_dpi_ == logicalDpiY() && measured_font_ == font())
+    {
+        // Qt 更换样式表时可能把输入框恢复为继承的字体。
+        if (field_->font() != search_font_)
+        {
+            field_->setFont(search_font_);
+        }
+        return;
+    }
+    measured_dpi_ = logicalDpiY();
+    measured_font_ = font();
+    search_font_ = search_font(measured_font_);
+    field_->setFont(search_font_);
+    align_search_text(field_);
     setToolButtonStyle(Qt::ToolButtonTextOnly);
     layout()->invalidate();
     const QSize text = QToolBar::sizeHint();
-    text_width_ = text.width() - spare;
+    text_width_ = text.width();
     setToolButtonStyle(Qt::ToolButtonIconOnly);
     layout()->invalidate();
     const QSize icons = QToolBar::sizeHint();
-    compact_size_ = QSize(icons.width() - spare, qMax(text.height(), icons.height()));
+    compact_size_ = QSize(icons.width(), qMax(text.height(), icons.height()));
     fit_commands(width());
     updateGeometry();
 }
@@ -85,15 +151,16 @@ void reader_toolbar::resizeEvent(QResizeEvent* event)
     QToolBar::resizeEvent(event);
 }
 
-void reader_toolbar::changeEvent(QEvent* event)
+bool reader_toolbar::event(QEvent* event)
 {
-    QToolBar::changeEvent(event);
+    const bool handled = QToolBar::event(event);
     if (text_width_ > 0 && event->type() == QEvent::PaletteChange)
     {
         update_icons();
     }
-    if (text_width_ > 0 && event->type() == QEvent::FontChange)
+    if (text_width_ > 0 && (event->type() == QEvent::FontChange || event->type() == QEvent::ScreenChangeInternal))
     {
         update_metrics();
     }
+    return handled;
 }

@@ -758,7 +758,7 @@ void main_window::on_app_state_search_results_changed(bool extended)
     if (extended)
     {
         sidebar_->extend_search_results(total);
-        status_bar_->set_search_position(app_state_->current_search_result_index() + 1, total);
+        on_app_state_current_search_result_changed(app_state_->current_search_result_index());
         return;
     }
 
@@ -790,7 +790,9 @@ void main_window::on_app_state_search_results_changed(bool extended)
 
 void main_window::on_app_state_current_search_result_changed(int index)
 {
-    status_bar_->set_search_position(index + 1, app_state_->total_search_results());
+    const int total = app_state_->total_search_results();
+    tools_->set_search_position(index + 1, total);
+    status_bar_->set_search_position(index + 1, total);
     sidebar_->set_current_search_result(index);
 }
 
