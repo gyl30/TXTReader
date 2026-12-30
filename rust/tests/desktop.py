@@ -64,23 +64,6 @@ def send(*keys):
     time.sleep(0.35)
 
 
-def focus_with_held_key(wid):
-    # winit synthesizes a key press for keys already held on focus gain.
-    from Xlib import X, display
-    server = display.Display()
-    try:
-        server.screen().root.set_input_focus(X.RevertToParent, X.CurrentTime)
-        server.sync()
-        subprocess.run(["xdotool", "keydown", "m"], check=True)
-        try:
-            subprocess.run(["xdotool", "windowfocus", "--sync", wid], check=True)
-            time.sleep(0.2)
-        finally:
-            subprocess.run(["xdotool", "keyup", "m"], check=True)
-    finally:
-        server.close()
-
-
 def capture():
     from PIL import ImageGrab
     return ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
@@ -96,7 +79,7 @@ def find_text(query):
     send("Return")
 
 
-def visual_check(wid, binary):
+def visual_check(wid):
     def resize(width, height):
         subprocess.run([
             "xdotool", "windowmove", wid, "0", "0", "windowsize", wid,
@@ -108,10 +91,10 @@ def visual_check(wid, binary):
     resize(1080, 720)
 
     # Locate the paper boundary independently of the native title/toolbar height.
-    def paper_bounds(image, x, height):
+    def paper_top(image, x, height):
         rows = [y for y in range(height) if image.getpixel((x, y)) == (250, 248, 239)]
         assert len(rows) > height // 2, "未找到米白阅读区"
-        return rows[0], rows[-1] + 1
+        return rows[0]
 
     def title_visible():
         frame = capture()
@@ -119,14 +102,13 @@ def visual_check(wid, binary):
             return frame
 
     image = wait_for(title_visible, "米白纸张未显示蓝色章标题")
-    top, bottom = paper_bounds(image, 900, 720)
+    top = paper_top(image, 900, 720)
     body = image.crop((left, 270, 1000, 550))
     assert pixels(body, (34, 34, 34)) > 1000, "正文颜色错误"
     # At 1x scale Qt places the centers of successive short paragraphs 149 px apart.
     # Allow for differences in glyph bounds and rounding between font engines.
     centers = []
-    # Match ink only. The toolbar separator and WebView focus outline can
-    # cross the first sampling band and are not part of the text.
+    # Exclude the toolbar separator from the text measurement.
     def ink_rows(frame, top, bottom, color):
         band = frame.crop((left, top, 980, bottom))
         return [top + y for y in range(band.height)
@@ -141,8 +123,6 @@ def visual_check(wid, binary):
         center = round(centers[-1]) + 149
         centers.append(measure(ink_rows(image, center - 60, center + 60, (34, 34, 34))))
     assert all(abs(b - a - 149) <= 6 for a, b in zip(centers, centers[1:])), centers
-    if binary.name == "txtreader-iced":
-        assert image.crop((300, bottom, 700, 715)).convert("L").getextrema()[0] > 154, "正文覆盖底栏"
 
     def first_line(frame):
         rows = ink_rows(frame, top, 250, (28, 75, 160))
@@ -181,16 +161,13 @@ def visual_check(wid, binary):
         if pixels(region, (49, 106, 197)) > 1000:
             return frame
 
-    image = wait_for(highlighted, "窄窗口中未显示当前搜索高亮")
+    wait_for(highlighted, "窄窗口中未显示当前搜索高亮")
     send("slash")
     send("ctrl+a", "BackSpace")
     wait_for(lambda: not highlighted(), "清空后高亮仍在")
     subprocess.run(["xdotool", "type", "--delay", "90", "moon"], check=True)
     send("Return")
     wait_for(highlighted, "清空后无法重新搜索")
-    if binary.name == "txtreader-iced":
-        _, bottom = paper_bounds(image, 640, 430)
-        assert image.crop((260, bottom, 320, 425)).convert("L").getextrema()[0] > 154, "搜索后正文覆盖底栏"
     close_window(wid)
 
 
@@ -334,7 +311,6 @@ def drop_check(wid, root, history):
         assert current() == before, "尚未释放鼠标就打开了书籍"
         subprocess.run(["xdotool", "mouseup", "1"], check=True)
         pump(0.2)
-        # Floem delivers the pending drop on the next pointer move.
         for x, y in (("600", "390"), ("560", "210"), ("440", "190")):
             subprocess.run(["xdotool", "mousemove", x, y], check=True)
             pump(0.25)
@@ -512,11 +488,7 @@ def run_reader(binary, root, check_tray, scenario):
             saved = wait_for(reopened, "未载入修订后的文件")
             wait_for_title(wid, sample.stem)
             assert saved["position"] == expected and saved["bookmarks"] == [expected], saved
-            if binary.name in ("txtreader-winit", "txtreader-xilem"):
-                focus_with_held_key(wid)
-                assert bookmarks() == [expected], "切回窗口时误触了书签快捷键"
-            else:
-                subprocess.run(["xdotool", "windowfocus", wid], check=True)
+            subprocess.run(["xdotool", "windowfocus", wid], check=True)
             send("m")
             wait_for(lambda: not bookmarks(), "正文未恢复到第二章的书签位置")
             close_window(wid)
@@ -544,7 +516,7 @@ def run_reader(binary, root, check_tray, scenario):
         elif scenario == "drop":
             drop_check(wid, root, path)
         elif scenario == "visual":
-            visual_check(wid, binary)
+            visual_check(wid)
         elif check_tray:
             wait_for(lambda: json.loads(path.read_text())["recent"], "托盘测试用书未加载")
             wait_for(lambda: pixels(capture(), (34, 34, 34)) > 1000, "正文未绘制")
@@ -703,7 +675,7 @@ if __name__ == "__main__":
         root = Path(temp)
         os.environ.update(
             XDG_CONFIG_HOME=temp, XDG_CACHE_HOME=temp + "/cache", XDG_DATA_HOME=temp + "/data",
-            NO_AT_BRIDGE="1", WEBKIT_DISABLE_DMABUF_RENDERER="1", GTK_A11Y="none", GDK_BACKEND="x11", WINIT_UNIX_BACKEND="x11",
+            NO_AT_BRIDGE="1", GTK_A11Y="none", GDK_BACKEND="x11", WINIT_UNIX_BACKEND="x11",
             GTK_IM_MODULE="gtk-im-context-simple", XMODIFIERS="@im=none",
         )
         check_tray = tray_check(args.tray_loss) if args.tray or args.tray_loss else None

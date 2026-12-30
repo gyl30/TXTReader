@@ -245,15 +245,6 @@ struct ViewCache {
     book_revision: u64,
 }
 
-#[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
-use crate::tray::host::{self, TraySession};
-
-struct Opened {
-    result: OpenResult<ReadingIndex>,
-    #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
-    restored: Option<(TraySession, Search)>,
-}
-
 pub struct Desktop {
     cache: ViewCache,
     previous_pages: VecDeque<PageStart>,
@@ -262,7 +253,7 @@ pub struct Desktop {
     system_theme: Option<crate::theme::SystemTheme>,
     store: Option<history::Autosave>,
     reading: Option<Reading>,
-    opening: Latest<Opened>,
+    opening: Latest<OpenResult<ReadingIndex>>,
     searches: Searches,
     tab: Tab,
     list_base: usize,
@@ -296,11 +287,6 @@ impl Desktop {
     pub fn new() -> Self {
         let mut desktop = Self::default();
         if let Some(path) = std::env::args_os().nth(1) {
-            #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
-            if let Some(session) = host::receive_session() {
-                desktop.open_with_session(path.into(), session);
-                return desktop;
-            }
             desktop.dispatch(Action::Open(path.into()));
         }
         desktop
@@ -346,44 +332,14 @@ impl Desktop {
     }
 
     fn start_open(&mut self, request: OpenRequest) {
-        self.opening.submit(move || Opened {
-            result: request.run(ReadingIndex::new),
-            #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
-            restored: None,
-        });
+        self.opening.submit(move || request.run(ReadingIndex::new));
     }
 
-    #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
-    fn open_with_session(&mut self, path: std::path::PathBuf, session: TraySession) {
-        let request = OpenRequest::new(&self.history, path);
-        self.opening.submit(move || {
-            let result = request.run(ReadingIndex::new);
-            let restored = result
-                .matching_text(&session.path, &session.digest)
-                .map(|text| {
-                    let search = Search::find(text, &session.query);
-                    (session, search)
-                });
-            Opened { result, restored }
-        });
-    }
-
-    fn finish_open(&mut self, opened: Result<Opened, &'static str>) {
-        let Opened {
-            result,
-            #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
-            restored,
-        } = match opened {
-            Ok(opened) => opened,
-            Err(error) => {
-                self.notice = error.into();
-                return;
-            }
-        };
+    fn finish_open(&mut self, opened: Result<OpenResult<ReadingIndex>, &'static str>) {
         self.cache.recent_files.take();
         let previous = self.history.recent.len();
         let (book, index) =
-            match OpenResult::apply(Ok(result), &mut self.history, self.reading.is_some()) {
+            match OpenResult::apply(opened, &mut self.history, self.reading.is_some()) {
                 Ok(book) => book,
                 Err(OpenFailure::KeepReading(e)) => {
                     self.dirty |= previous != self.history.recent.len();
@@ -408,19 +364,6 @@ impl Desktop {
         let layout = Layout::new(self.size, &self.history.preferences);
         reading.place(reading.anchor, &layout);
         self.replace_reading(Some(reading));
-        #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
-        if let Some((session, search)) = restored
-            && let Some(r) = &mut self.reading
-        {
-            r.search = search;
-            if session.center_match {
-                r.select_match(session.selected, &layout);
-            } else if session.selected < r.search.hits.len() {
-                r.search.selected = session.selected;
-            }
-            self.tab = session.tab;
-            self.reveal();
-        }
         self.notice.clear();
         self.dirty = true;
     }
@@ -1053,34 +996,6 @@ impl Desktop {
         }
     }
 
-    #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
-    fn tray_session(&self) -> Option<TraySession> {
-        let reading = self.reading.as_ref()?;
-        let record = self.history.current();
-        let pending = self.searches.pending_query();
-        Some(TraySession {
-            path: record.path().as_os_str().to_owned(),
-            digest: record.digest.clone(),
-            query: pending.unwrap_or(&reading.search.query).to_owned(),
-            selected: if pending.is_some() {
-                0
-            } else {
-                reading.search.selected
-            },
-            center_match: pending.is_some() || matches!(reading.anchor, Anchor::Match(_)),
-            tab: if pending.is_some() {
-                Tab::Matches
-            } else {
-                self.tab
-            },
-        })
-    }
-
-    #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
-    pub(crate) fn current_path(&self) -> Option<&std::path::Path> {
-        self.reading.as_ref().map(|_| self.history.current().path())
-    }
-
     pub fn preferences(&self) -> &crate::history::Preferences {
         &self.history.preferences
     }
@@ -1417,12 +1332,6 @@ impl Desktop {
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.flush();
-        #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
-        if host::is_window()
-            && let Some(session) = self.tray_session()
-        {
-            host::send_session(session);
-        }
     }
 }
 

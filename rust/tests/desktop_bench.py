@@ -150,7 +150,7 @@ def read_book(server, window, proc, book, scroll_steps):
     window.set_input_focus(X.RevertToParent, X.CurrentTime)
     xtest.fake_input(server, X.MotionNotify, x=1220, y=870)
     server.sync()
-    # WebKitGTK's sidebar scrollbar can still be fading after the chapter notice closes.
+    # Wait for the chapter notice to close before sampling CPU usage.
     sleep(max(0, opened + 3.3 - monotonic()))
     pids, post_open, _ = cpu_sample(proc, 1)
     sleep(max(0, opened + 6 - monotonic()))
@@ -179,7 +179,7 @@ def sample(server, binary, book, args):
                    XDG_DATA_HOME=home + "/data", XDG_CACHE_HOME=home + "/cache",
                    XDG_RUNTIME_DIR=home, GTK_A11Y="none", NO_AT_BRIDGE="1",
                    GDK_BACKEND="x11", WINIT_UNIX_BACKEND="x11", QT_QPA_PLATFORM="xcb",
-                   WEBKIT_DISABLE_DMABUF_RENDERER="1", XMODIFIERS="@im=none")
+                   XMODIFIERS="@im=none")
         stdin = {"inherit": None, "null": subprocess.DEVNULL, "pipe": subprocess.PIPE}[args.stdin]
         start = monotonic()
         proc = psutil.Popen([binary], env=env, cwd=home, stdin=stdin, stdout=sys.stderr)

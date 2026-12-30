@@ -12,15 +12,11 @@ pub mod search;
 pub mod theme;
 pub mod toolbar;
 pub mod tracking;
-#[cfg(all(target_os = "linux", feature = "x11"))]
-pub mod x11;
-
 pub const APPLICATION_TITLE: &str = "TXT 小说阅读器";
 
 pub use desktop::Desktop;
 pub use filename::display_name;
 pub use layout::{Anchor, block_starts, paragraph_ranges};
-use serde::Serialize;
 use std::{
     ops::Range,
     path::PathBuf,
@@ -76,11 +72,7 @@ impl Screen {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
-#[cfg_attr(
-    all(target_os = "linux", feature = "tray", feature = "x11"),
-    derive(serde::Deserialize)
-)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tab {
     #[default]
     Recent,
@@ -150,17 +142,16 @@ pub enum Action {
 }
 
 /// Display-only labels. Opening an item uses the original OS path in History.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct RecentFile {
     pub name: String,
     pub path: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct Screen {
     pub title: String,
     pub body: Arc<str>,
-    #[serde(skip)]
     pub visible: VisiblePage,
     pub indent: bool,
     pub headings: Arc<[usize]>,

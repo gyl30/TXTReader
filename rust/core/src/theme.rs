@@ -1,7 +1,7 @@
-//! Application chrome shared by the Rust frontends. Reading colors live in background.rs.
+//! Slint window colors and controls. Reading colors live in background.rs.
 mod chrome;
 mod system;
-pub use chrome::{CaptionButton, CaptionLayout, Edge, resize_edge};
+pub use chrome::{CaptionButton, CaptionLayout};
 use serde::{Deserialize, Serialize};
 pub use system::SystemTheme;
 
@@ -16,7 +16,7 @@ pub enum Theme {
 }
 
 /// Opaque sRGB colors encoded as 0xRRGGBB. Use accent_text over accent and text over selected.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub window: u32,
     pub base: u32,
@@ -201,7 +201,5 @@ mod tests {
             }
             assert!(end <= 660.);
         }
-        assert_eq!(resize_edge(2., 3., 660., 430.), Some(Edge::NorthWest));
-        assert_eq!(resize_edge(400., 18., 660., 430.), None);
     }
 }

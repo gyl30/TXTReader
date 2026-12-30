@@ -147,7 +147,6 @@ impl Document {
 
 enum OpenIntent {
     Open,
-    Redecode,
     ChangeRule,
 }
 
@@ -224,12 +223,6 @@ impl OpenRequest {
         }
     }
 
-    pub fn redecode(mut self, encoding: Option<&'static Encoding>) -> Self {
-        self.encoding = encoding;
-        self.intent = OpenIntent::Redecode;
-        self
-    }
-
     pub fn run<Index>(mut self, index: impl FnOnce(&str) -> Index) -> OpenResult<Index> {
         let result = Book::open(&self.path, &self.rule, self.encoding)
             .or_else(|err| match err {
@@ -254,12 +247,6 @@ impl OpenRequest {
 }
 
 impl<Index> OpenResult<Index> {
-    #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
-    pub(crate) fn matching_text(&self, path: &std::ffi::OsStr, digest: &str) -> Option<&str> {
-        let (document, hash, _) = self.result.as_ref().ok()?;
-        (self.request.path == path && hash == digest).then_some(&document.text)
-    }
-
     pub fn apply(
         result: Result<Self, &'static str>,
         history: &mut History,
@@ -279,8 +266,6 @@ impl<Index> OpenResult<Index> {
             } else if matches!(err, BookError::Read(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
                 history.remove_missing(&path, reading);
                 OpenFailure::KeepReading(message)
-            } else if matches!(intent, OpenIntent::Redecode) {
-                OpenFailure::KeepReading(message)
             } else {
                 OpenFailure::Welcome(message)
             }
@@ -294,7 +279,6 @@ impl<Index> OpenResult<Index> {
 
 struct PendingSearch {
     book: Arc<String>,
-    query: Arc<str>,
     result: OnceLock<Search>,
 }
 
@@ -309,11 +293,6 @@ impl Searches {
         self.pending.is_some()
     }
 
-    #[cfg(all(target_os = "linux", feature = "tray", feature = "x11"))]
-    pub(crate) fn pending_query(&self) -> Option<&str> {
-        self.pending.as_ref().map(|pending| pending.query.as_ref())
-    }
-
     fn cancel(&mut self) {
         self.pending = None;
         self.jobs.next = None;
@@ -326,11 +305,10 @@ impl Searches {
         }
         let pending = Arc::new(PendingSearch {
             book: book.text.clone(),
-            query: query.into(),
             result: OnceLock::new(),
         });
         let text = pending.book.clone();
-        let query = pending.query.clone();
+        let query = query.to_owned();
         let request = Arc::downgrade(&pending);
         self.pending = Some(pending);
         self.jobs.submit(move || {

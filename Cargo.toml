@@ -1,45 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["rust/core", "rust/ui/*"]
-default-members = [".", "rust/core"]
+members = ["rust/core", "rust/ui/slint"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
 publish = false
-
-[workspace.dependencies]
-txtreader-core = { path = "rust/core" }
-encoding_rs = "0.8"
-rfd = "0.18"
-serde = { version = "1", features = ["derive"] }
-
-[package]
-name = "txtreader"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-publish.workspace = true
-
-[[bin]]
-name = "txtreader"
-path = "rust/main.rs"
-
-[dependencies]
-txtreader-core = { workspace = true, features = ["toolbar-raster"] }
-encoding_rs.workspace = true
-eframe = { version = "0.35", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
-fontdb = "0.23"
-rfd.workspace = true
-
-[dev-dependencies]
-fastrand = "2"
-tempfile = "3"
-
-[lints.rust]
-unsafe_code = "forbid"
-
-[features]
-default = ["tray"]
-tray = ["txtreader-core/tray"]

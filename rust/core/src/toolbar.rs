@@ -9,7 +9,7 @@ pub const ICON_WIDTH: u32 = 28;
 pub const SEARCH_MIN: u32 = 80;
 pub const SEARCH_MAX: u32 = 150;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Tool {
     Open,
     Recent,
@@ -154,11 +154,6 @@ impl Tool {
             Next => icon!("next"),
         }
     }
-
-    pub fn colored_svg(self, scrolling: bool, color: u32) -> String {
-        self.svg(scrolling)
-            .replace("currentColor", &format!("#{:06x}", color & 0xffffff))
-    }
 }
 
 impl Screen {
@@ -202,7 +197,6 @@ pub fn search_width(width: u32) -> u32 {
     width.saturating_sub(fixed).clamp(SEARCH_MIN, SEARCH_MAX)
 }
 
-#[cfg(feature = "toolbar-raster")]
 impl Tool {
     /// Straight RGBA for toolkits with bitmap-only controls. Only compiled-in SVGs are parsed.
     pub fn rgba(self, scrolling: bool, color: u32, size: u32) -> Vec<u8> {
@@ -276,7 +270,6 @@ mod tests {
         assert!(!Tool::Next.enabled(true, false, false));
     }
 
-    #[cfg(feature = "toolbar-raster")]
     #[test]
     fn all_icons_render_and_have_distinct_shapes() {
         let mut icons = std::collections::HashSet::new();

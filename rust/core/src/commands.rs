@@ -1,16 +1,9 @@
-//! Shared labels and availability for actions rendered by different widget toolkits.
+//! Reader commands, labels and availability.
 use crate::{Action, Screen, Tab, background::PAPERS, theme::Theme};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-
-#[cfg(feature = "file-drop")]
-mod file_drop;
-#[cfg(feature = "file-drop")]
-pub use file_drop::dropped_uri;
-#[cfg(all(feature = "file-drop", any(windows, target_os = "macos")))]
-pub use file_drop::native_path as dropped_native_path;
 
 pub fn dropped_file(path: PathBuf) -> Result<PathBuf, Notice> {
     if path
@@ -86,31 +79,8 @@ impl Notice {
     }
 }
 
-pub struct Command {
-    pub label: &'static str,
-    pub shortcut: &'static str,
-    pub action: Action,
-}
-
-impl Command {
-    const fn tab(label: &'static str, shortcut: &'static str, tab: Tab) -> Self {
-        Self {
-            label,
-            shortcut,
-            action: Action::Tab(tab),
-        }
-    }
-}
-
 pub const EMPTY_BOOKMARKS: &str = "还没有书签\n在正文上点右键添加，或按 M";
-pub const NO_RESULTS: &str = "找到 0 个结果";
 pub const EMPTY_MATCHES: &str = "没有搜索结果\n按 / 搜索全文";
-
-pub const TABS: [Command; 3] = [
-    Command::tab("目录", "", Tab::Chapters),
-    Command::tab("书签", "'", Tab::Marks),
-    Command::tab("搜索", "", Tab::Matches),
-];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum JumpKey {
@@ -145,10 +115,6 @@ pub fn chapter_target(current: usize, delta: isize, count: usize) -> Option<usiz
         .filter(|&i| i < count && i != current)
 }
 
-pub fn clear_confirmation(count: usize) -> String {
-    format!("清空 {count} 条最近阅读记录？原文件、阅读进度和书签会保留。")
-}
-
 pub fn clear_label(count: usize, pending: bool) -> String {
     let verb = if pending {
         "确认清空"
@@ -169,9 +135,6 @@ pub fn mark_label(marked: bool) -> &'static str {
 impl Screen {
     pub fn clear_label(&self) -> String {
         clear_label(self.clear_count, self.clear_pending)
-    }
-    pub fn mark_label(&self) -> &'static str {
-        mark_label(self.marked)
     }
     pub fn paged(&self) -> bool {
         self.can_prev_group || self.can_next_group
@@ -195,17 +158,4 @@ impl Screen {
             _ => true,
         }
     }
-}
-
-pub fn keep_search_open(fullscreen: bool, query: &str) -> bool {
-    !fullscreen && !query.is_empty()
-}
-
-/// Holding down a toggle must not immediately undo it. Navigation still repeats.
-pub fn toggle_shortcut(key: &str, ctrl: bool) -> bool {
-    matches!((key, ctrl), ("f5" | "f11", false) | ("p" | "t", true))
-}
-
-pub fn window_shortcut(key: &str, ctrl: bool) -> bool {
-    toggle_shortcut(key, ctrl) || matches!((key, ctrl), ("o" | "r", true))
 }

@@ -78,9 +78,6 @@ impl Indicator {
         {
             return None;
         }
-        Self::connect(theme, send)
-    }
-    pub fn connect(theme: Theme, send: impl Fn(Event) + Send + 'static) -> Option<Self> {
         let available = Arc::new(AtomicBool::new(true));
         let item = Item {
             theme,
@@ -89,8 +86,7 @@ impl Indicator {
         };
         let (updates, receive) = mpsc::channel();
         let (ready, connected) = mpsc::sync_channel(1);
-        // ksni's blocking API enters a Tokio runtime. Dioxus callbacks can
-        // already be inside a runtime on the UI thread.
+        // Keep the blocking ksni runtime off the UI thread.
         std::thread::Builder::new()
             .name("reader-tray".into())
             .spawn(move || {
@@ -117,6 +113,3 @@ impl Indicator {
         let _ = self.updates.send(theme);
     }
 }
-
-#[cfg(feature = "x11")]
-pub mod host;
