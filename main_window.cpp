@@ -561,8 +561,13 @@ void main_window::apply_background()
 
 void main_window::populate_recent_files_menu()
 {
-    recent_files_menu_->clear();
     const QVariantList recent_files = settings_manager_->get_recent_files();
+    if (!recent_files_menu_->isEmpty() && recent_files == shown_recent_files_)
+    {
+        return;
+    }
+    shown_recent_files_ = recent_files;
+    recent_files_menu_->clear();
     if (recent_files.isEmpty())
     {
         recent_files_menu_->addAction("（无最近文件）")->setEnabled(false);

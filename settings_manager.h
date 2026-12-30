@@ -1,6 +1,7 @@
 #ifndef TXTREADER_SETTINGS_MANAGER_H
 #define TXTREADER_SETTINGS_MANAGER_H
 
+#include <memory>
 #include <optional>
 
 #include <QObject>
@@ -8,6 +9,7 @@
 #include <QColor>
 #include <QVariantList>
 #include <QSettings>
+#include <QThread>
 #include <QTimer>
 
 #include "novel_manager.h"
@@ -19,6 +21,7 @@ class settings_manager : public QObject
 
    public:
     explicit settings_manager(QObject* parent = nullptr);
+    ~settings_manager() override;
 
     // 进度按路径和内容各存一份：内容更新后靠路径找回，改名或移动后靠内容找回。
     void save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset);
@@ -67,14 +70,17 @@ class settings_manager : public QObject
     void background_changed();
 
    private:
+    QSettings& pending_settings();
+    void flush_pending();
     bool eventFilter(QObject* watched, QEvent* event) override;
     static QString upgrade_regex(const QString& regex);
     void split_legacy_theme();
     void load_defaults();
 
     QSettings settings_;
-    QSettings preferences_;
-    QTimer preference_sync_;
+    std::unique_ptr<QSettings> pending_;
+    QTimer sync_timer_;
+    QThread writer_;
     QFont view_font_;
     qreal line_spacing_;
     qreal letter_spacing_;

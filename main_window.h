@@ -145,6 +145,7 @@ class main_window : public QMainWindow
     QAction* toggle_list_action_;
     QAction* open_file_action_;
     QMenu* recent_files_menu_;
+    QVariantList shown_recent_files_;
     QLineEdit* search_input_;
     QAction* clear_search_action_;
     QAction* find_prev_action_;

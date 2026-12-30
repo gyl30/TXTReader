@@ -221,6 +221,36 @@ class test_reader : public QObject
 #endif
     }
 
+    void saving_progress_flushes_both_keys_and_keeps_the_last_move()
+    {
+        const auto path = write_book("saving.txt", 3, 10);
+        {
+            settings_manager settings;
+            settings.save_progress(path, "first", 23);
+            settings.save_progress(path, "first", 74);
+            QCOMPARE(settings.load_content_progress("first").value_or(-1), 74);
+#ifdef Q_OS_LINUX
+            const auto saved = [&]
+            {
+                QFile file(QSettings("TXTReader", "TXTReader").fileName());
+                if (!file.open(QIODevice::ReadOnly))
+                {
+                    return false;
+                }
+                const auto bytes = file.readAll();
+                return bytes.contains("last_text_offset=74") && bytes.contains("first=74");
+            };
+            QTRY_VERIFY(saved());
+#endif
+            settings.save_progress(path, "first", 105);
+            settings.set_auto_scroll_speed(76);
+        }
+        settings_manager restored;
+        QCOMPARE(restored.load_progress(path).text_offset, 105);
+        QCOMPARE(restored.load_content_progress("first").value_or(-1), 105);
+        QCOMPARE(restored.get_auto_scroll_speed(), 76);
+    }
+
     void restores_position_exactly_across_reopens_data()
     {
         QTest::addColumn<int>("sentences");
@@ -2019,6 +2049,23 @@ class test_reader : public QObject
         QCOMPARE(recent->actions().first()->text(), QString("recent.txt"));
         recent->actions().first()->trigger();
         QTRY_COMPARE(r.list->model()->rowCount(), 3);
+    }
+
+    void recent_menu_tracks_changes_from_another_reader()
+    {
+        reader r;
+        auto* menu = r.find_action("最近")->menu();
+        settings_manager other;
+        other.record_book_opened(write_book("original.txt", 2, 5), "original", 0);
+        menu->aboutToShow();
+        menu->aboutToShow();
+        QCOMPARE(menu->actions().first()->text(), QString("original.txt"));
+        other.record_book_opened(write_book("new.txt", 3, 5), "new", 0);
+        menu->aboutToShow();
+        QCOMPARE(menu->actions().first()->text(), QString("new.txt"));
+        other.clear_recent_files();
+        menu->aboutToShow();
+        QVERIFY(!menu->actions().first()->isEnabled());
     }
 
     void misread_file_name_is_repaired_for_display_only()

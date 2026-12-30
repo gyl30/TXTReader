@@ -47,28 +47,47 @@ static QFont default_font(qreal font_size)
     return font;
 }
 
-settings_manager::settings_manager(QObject* parent) : QObject(parent), settings_(kSelfName, kSelfName), preferences_(kSelfName, kSelfName)
+settings_manager::settings_manager(QObject* parent) : QObject(parent), settings_(kSelfName, kSelfName)
 {
     load_defaults();
-    preferences_.installEventFilter(this);
-    preference_sync_.setSingleShot(true);
-    preference_sync_.setInterval(150);
-    connect(&preference_sync_, &QTimer::timeout, &preferences_, &QSettings::sync);
+    sync_timer_.setSingleShot(true);
+    connect(&sync_timer_, &QTimer::timeout, this, &settings_manager::flush_pending);
+}
+
+settings_manager::~settings_manager()
+{
+    writer_.quit();
+    writer_.wait();
+}
+
+QSettings& settings_manager::pending_settings()
+{
+    if (!pending_)
+    {
+        pending_ = std::make_unique<QSettings>(kSelfName, kSelfName);
+        pending_->installEventFilter(this);
+        sync_timer_.start(150);
+    }
+    return *pending_;
 }
 
 bool settings_manager::eventFilter(QObject* watched, QEvent* event)
 {
-    // 两个实例共享同一份设置，setValue 后立即可读。只合并偏好的自动落盘请求，
-    // 不延后进度、书签或显式 sync。退出时 QSettings 析构仍会写回最后的修改。
-    if (watched == &preferences_ && event->type() == QEvent::UpdateRequest)
+    // QSettings 会自动投递写盘事件。同进程仍能立即读取 setValue 写入的值。
+    return (watched == pending_.get() && event->type() == QEvent::UpdateRequest) || QObject::eventFilter(watched, event);
+}
+
+void settings_manager::flush_pending()
+{
+    if (!writer_.isRunning())
     {
-        if (!preference_sync_.isActive())
-        {
-            preference_sync_.start();
-        }
-        return true;
+        writer_.start();
     }
-    return QObject::eventFilter(watched, event);
+    // QSettings 析构会同步尚未写入的修改。移交后界面不会再访问这一批。
+    auto* batch = pending_.release();
+    batch->removeEventFilter(this);
+    batch->moveToThread(&writer_);
+    batch->deleteLater();
 }
 
 static QString background_key(const QString& theme_id) { return QString("%1/%2").arg(kBackgroundGroup, theme_id); }
@@ -128,8 +147,9 @@ void settings_manager::save_progress(const QString& file_path, const QString& co
         return;
     }
 
-    settings_.setValue(progress_group(file_path) + '/' + kLastTextOffset, static_cast<qlonglong>(text_offset));
-    settings_.setValue(content_progress_key(content_id), static_cast<qlonglong>(text_offset));
+    auto& pending = pending_settings();
+    pending.setValue(progress_group(file_path) + '/' + kLastTextOffset, static_cast<qlonglong>(text_offset));
+    pending.setValue(content_progress_key(content_id), static_cast<qlonglong>(text_offset));
 
     last_saved_file_path_ = file_path;
     last_saved_content_id_ = content_id;
@@ -225,7 +245,7 @@ void settings_manager::record_book_opened(const QString& file_path, const QStrin
     const QString regex = upgrade_regex(stored_regex.toString());
     if (!stored_regex.isValid())
     {
-        settings_.setValue(kChapterRegex, regex);
+        pending_settings().setValue(kChapterRegex, regex);
     }
     file_info["regex"] = regex;
     file_info["contentId"] = content_id;
@@ -239,9 +259,13 @@ void settings_manager::record_book_opened(const QString& file_path, const QStrin
 
     if (recent_files != previous)
     {
-        settings_.setValue(kRecentFiles, recent_files);
+        pending_settings().setValue(kRecentFiles, recent_files);
     }
     save_progress(file_path, content_id, start_offset);
+    if (pending_)
+    {
+        sync_timer_.start(0);
+    }
 }
 
 QVariantList settings_manager::get_recent_files()
@@ -311,7 +335,7 @@ void settings_manager::set_font(const QFont& font)
     if (view_font_ != font)
     {
         view_font_ = font;
-        preferences_.setValue(kViewFont, view_font_);
+        pending_settings().setValue(kViewFont, view_font_);
         emit reading_style_changed();
     }
 }
@@ -322,7 +346,7 @@ void settings_manager::set_line_spacing(qreal spacing)
     if (line_spacing_ != spacing)
     {
         line_spacing_ = spacing;
-        preferences_.setValue(kLineSpacing, line_spacing_);
+        pending_settings().setValue(kLineSpacing, line_spacing_);
         emit reading_style_changed();
     }
 }
@@ -333,7 +357,7 @@ void settings_manager::set_letter_spacing(qreal spacing)
     if (letter_spacing_ != spacing)
     {
         letter_spacing_ = spacing;
-        preferences_.setValue(kLetterSpacing, letter_spacing_);
+        pending_settings().setValue(kLetterSpacing, letter_spacing_);
         emit reading_style_changed();
     }
 }
@@ -347,7 +371,7 @@ void settings_manager::set_theme_id(const QString& theme_id)
     if (theme_id_ != theme_id)
     {
         theme_id_ = theme_id;
-        preferences_.setValue(kTheme, theme_id);
+        pending_settings().setValue(kTheme, theme_id);
         emit theme_changed();
     }
 }
@@ -361,7 +385,7 @@ void settings_manager::set_background_id(const QString& background_id)
 {
     if (get_background_id() != background_id)
     {
-        preferences_.setValue(background_key(theme_id_), background_id);
+        pending_settings().setValue(background_key(theme_id_), background_id);
         emit background_changed();
     }
 }
@@ -373,7 +397,7 @@ int settings_manager::get_sidebar_width() const
 
 void settings_manager::set_sidebar_width(int width)
 {
-    preferences_.setValue(kSidebarWidth, width);
+    pending_settings().setValue(kSidebarWidth, width);
 }
 
 int settings_manager::get_auto_scroll_speed() const { return auto_scroll_speed_; }
@@ -384,7 +408,7 @@ void settings_manager::set_auto_scroll_speed(int speed)
     if (auto_scroll_speed_ != speed)
     {
         auto_scroll_speed_ = speed;
-        preferences_.setValue(kAutoScrollSpeed, auto_scroll_speed_);
+        pending_settings().setValue(kAutoScrollSpeed, auto_scroll_speed_);
         emit auto_scroll_speed_changed(auto_scroll_speed_);
     }
 }
