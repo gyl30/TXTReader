@@ -62,8 +62,15 @@ QScrollBar::add-line:vertical {
 }
 QScrollBar::sub-line:vertical { subcontrol-position: top; }
 QScrollBar::add-line:vertical { subcontrol-position: bottom; }
-QScrollBar::up-arrow:vertical { image: url(:/themes/xp_arrow_up.xpm); width: 9px; height: 6px; }
-QScrollBar::down-arrow:vertical { image: url(:/themes/xp_arrow_down.xpm); width: 9px; height: 6px; }
+/* 复用资源位图，避免每次切换调色板都为箭头生成新的 QIcon 缓存项。 */
+QScrollBar::up-arrow:vertical, QScrollBar::down-arrow:vertical {
+    background-position: center;
+    background-repeat: no-repeat;
+    width: 9px;
+    height: 6px;
+}
+QScrollBar::up-arrow:vertical { background-image: url(:/themes/xp_arrow_up.xpm); }
+QScrollBar::down-arrow:vertical { background-image: url(:/themes/xp_arrow_down.xpm); }
 
 #welcomeTitle { color: #1C4BA0; }
 #welcomeOpenButton, QPushButton {
