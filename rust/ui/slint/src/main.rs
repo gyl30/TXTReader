@@ -901,6 +901,11 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
                 .copied()
                 .unwrap_or(tracked.text.len());
             s.report_visible(tracked.source(end..end).start);
+            if model.borrow().needs_reflow() {
+                let _ = ui
+                    .as_weak()
+                    .upgrade_in_event_loop(|ui| ui.invoke_command(Command::Tick));
+            }
         }
         if !s.highlights.is_empty() || ui.get_tints().row_count() > 0 {
             tint_matches(ui, &highlights, active, s.line_height(), caret);
