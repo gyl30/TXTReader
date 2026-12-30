@@ -19,6 +19,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QScrollBar>
 #include <QSettings>
@@ -1738,6 +1739,31 @@ class test_reader : public QObject
             }
         }
         QCOMPARE(r.search_input->text(), QString("测试"));
+    }
+
+    void toolbar_tracks_application_font_without_a_theme_switch()
+    {
+        const auto original = QApplication::font();
+        const auto restore = qScopeGuard([original] { QApplication::setFont(original); });
+        QSettings("TXTReader", "TXTReader").setValue("theme", "xp");
+        reader r;
+        r.open_and_wait(write_book("font-update.txt", 3, 20));
+        auto* bar = r.window->findChild<QToolBar*>();
+        auto* next = bar->widgetForAction(r.find_action("下一个"));
+        r.search("竹林");
+        auto larger = original;
+        const int pixels = QFontInfo(original).pixelSize() + 5;
+        larger.setPixelSize(pixels);
+        QApplication::setFont(larger);
+        reader::settle();
+        QCOMPARE(QFontInfo(r.search_input->font()).pixelSize(), pixels);
+        QCOMPARE(QFontInfo(next->font()).pixelSize(), pixels);
+        QCOMPARE(r.search_input->text(), QString("竹林"));
+        r.window->resize(1, 1);
+        reader::settle();
+        QVERIFY(next->isVisible());
+        QVERIFY(bar->rect().contains(next->geometry()));
+        QVERIFY(!bar->findChild<QToolButton*>("qt_toolbar_ext_button")->isVisible());
     }
 
     void theme_switch_keeps_toolbar_button_geometry()
