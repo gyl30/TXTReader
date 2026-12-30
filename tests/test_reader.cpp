@@ -650,6 +650,22 @@ class test_reader : public QObject
         QVERIFY(view.viewport()->grab().toImage() != original);
     }
 
+    void next_chapter_is_prepared_when_scrolling_near_the_boundary()
+    {
+        reader r;
+        r.open_and_wait(write_book("near-end.txt", 5, 190));
+        emit r.window->chapter_selected(2);
+        r.settle();
+        QCOMPARE(r.view->last_displayed_chapter_index(), 2);
+        auto* bar = r.view->verticalScrollBar();
+        const auto end = bar->maximum();
+        QVERIFY(end > r.view->viewport()->height());
+        bar->setValue(end - r.view->viewport()->height() / 4);
+        QTRY_VERIFY(r.view->is_chapter_displayed(3));
+        QVERIFY(bar->maximum() > end);
+        QCOMPARE(r.view->reading_position().chapter_index, 2);
+    }
+
     void scrolls_through_whole_book_in_order_with_bounded_memory()
     {
         reader r;

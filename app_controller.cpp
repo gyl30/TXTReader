@@ -244,7 +244,6 @@ void app_controller::on_chapter_selected(int index)
 void app_controller::display_chapter(int chapter_index)
 {
     const auto content = app_state_->chapter(chapter_index);
-    const bool first_chapter = main_window_->last_displayed_chapter_index() < 0;
     if (chapter_index < main_window_->first_displayed_chapter_index())
     {
         main_window_->prepend_chapter_to_view(chapter_index, content);
@@ -256,7 +255,7 @@ void app_controller::display_chapter(int chapter_index)
     chapter_request_pending_ = false;
 
     settle_pending_target();
-    if (first_chapter || main_window_->needs_next_chapter())
+    if (main_window_->needs_next_chapter())
     {
         on_load_next_chapter();
     }
