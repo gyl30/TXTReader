@@ -110,6 +110,23 @@ impl Reading {
         self.anchor = anchor;
     }
 
+    fn restore(&mut self, record: &history::Record, layout: &Layout, prefs: &Preferences) {
+        // 原生换行和字符宽度估算可能不同。恢复原宽度后沿用实测的行首。
+        if let Some(line) = record.line
+            && line.columns == layout.columns
+        {
+            self.move_to_row(record.position);
+            if line.pixels > 0. {
+                let next = self.lines(layout).forward(self.position, 1);
+                if line.pixels < self.row_height(next, prefs) {
+                    self.pixels = line.pixels;
+                }
+            }
+        } else {
+            self.place(Anchor::Text(record.position), layout);
+        }
+    }
+
     fn step_match(&mut self, back: bool, partial: bool, layout: &Layout) {
         let count = self.search.hits.len() as isize;
         let current = self.pending_match.unwrap_or(self.search.selected as isize);
@@ -379,7 +396,7 @@ impl Desktop {
             anchor: Anchor::Text(record.position),
         };
         let layout = Layout::new(self.size, &self.history.preferences);
-        reading.place(reading.anchor, &layout);
+        reading.restore(record, &layout, &self.history.preferences);
         self.replace_reading(Some(reading));
         self.notice.clear();
         self.dirty = true;
@@ -606,7 +623,7 @@ impl Desktop {
             }),
             _ => None,
         };
-        let layout = Layout::new(self.size, &before);
+        let mut layout = Layout::new(self.size, &before);
         let prev_list = (self.tab, self.list_base);
         let prev_position = self
             .reading
@@ -755,19 +772,34 @@ impl Desktop {
             || before.fixed_width != self.history.preferences.fixed_width;
         let reflow = lines_changed || size.1 != self.size.1;
         if let Some(r) = &mut self.reading {
+            let record = self.history.current();
+            let prefs = &self.history.preferences;
             // A height change alone keeps native line starts and partial rows intact.
             if lines_changed || (reflow && !matches!(r.anchor, Anchor::Text(_))) {
-                let new_layout = Layout::new(self.size, &self.history.preferences);
-                if layout != new_layout {
+                let new_layout = Layout::new(self.size, prefs);
+                if size.0 != self.size.0
+                    && r.anchor == Anchor::Text(record.position)
+                    && record.line.is_some()
+                {
+                    r.restore(record, &new_layout, prefs);
+                } else if layout != new_layout {
                     r.place(r.anchor, &new_layout);
                 } else {
                     r.pixels = 0.;
                 }
+                layout = new_layout;
             }
-            let record = self.history.current_mut();
             let position = r.anchor.saved_position(r.position);
-            if record.position != position {
+            if position != record.position
+                || (!new_book && !reflow && previous_pixels != Some(r.pixels))
+            {
+                let record = self.history.current_mut();
                 record.position = position;
+                record.line = (r.position == position && (position != 0 || r.pixels != 0.))
+                    .then_some(history::SavedLine {
+                        columns: layout.columns,
+                        pixels: r.pixels,
+                    });
                 self.dirty = true;
             }
         }

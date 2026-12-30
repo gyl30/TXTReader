@@ -73,7 +73,7 @@ pub fn paragraph_ranges(
 #[derive(PartialEq, Eq)]
 pub struct Layout {
     pub rows: usize,
-    columns: usize,
+    pub columns: usize,
 }
 
 impl Layout {

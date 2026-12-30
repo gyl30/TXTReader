@@ -1673,7 +1673,7 @@ fn height_change_preserves_the_native_wrap_at_the_top() {
         format!("风从河面吹来。船尾灯亮。\n{}", "江上\n".repeat(20)),
     )
     .unwrap();
-    d.dispatch(Open(path));
+    d.dispatch(Open(path.clone()));
     d.dispatch(Resize {
         width: 900.,
         height: 300.,
@@ -1690,6 +1690,15 @@ fn height_change_preserves_the_native_wrap_at_the_top() {
     let taller = d.screen();
     assert!(taller.body.starts_with(&*page.body));
     assert!(taller.body.len() > page.body.len());
+
+    drop(d);
+    let mut reopened = session(dir.path());
+    reopened.dispatch(Open(path));
+    reopened.dispatch(Resize {
+        width: 900.,
+        height: 600.,
+    });
+    assert_eq!(reopened.screen().body, taller.body);
 }
 
 #[test]

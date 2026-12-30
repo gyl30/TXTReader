@@ -249,6 +249,12 @@ mod native_path {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SavedLine {
+    pub columns: usize,
+    pub pixels: f64,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Record {
     #[serde(with = "native_path")]
@@ -256,6 +262,8 @@ pub struct Record {
     #[serde(skip)]
     display_name: std::sync::OnceLock<String>,
     pub position: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) line: Option<SavedLine>,
     pub bookmarks: Vec<usize>,
     pub rule: String,
     pub encoding: Option<String>,
@@ -312,8 +320,15 @@ impl Record {
         self.bookmark_on_line(line)
     }
 
+    fn clear_reading_state(&mut self) {
+        self.position = 0;
+        self.line = None;
+        self.bookmarks.clear();
+    }
+
     fn has_state(&self) -> bool {
         self.position != 0
+            || self.line.is_some()
             || !self.bookmarks.is_empty()
             || !self.rule.is_empty()
             || self.encoding.is_some()
@@ -472,6 +487,7 @@ impl History {
                 Some((record, revision))
             });
         let mut position = 0;
+        let mut line = None;
         let mut bookmarks = Vec::new();
         if let Some((record, revision)) = previous {
             position = text.floor_char_boundary(
@@ -479,6 +495,9 @@ impl History {
                     .map(text, record.position)
                     .min(text.len().saturating_sub(1)),
             );
+            if record.digest == digest && position == record.position {
+                line = record.line;
+            }
             bookmarks.extend(
                 record
                     .bookmarks
@@ -513,6 +532,7 @@ impl History {
                 path,
                 display_name: Default::default(),
                 position,
+                line,
                 bookmarks,
                 rule,
                 encoding: None,
@@ -596,10 +616,10 @@ impl History {
             .chain(&self.recent[..former_index])
             .any(same)
         {
-            record.position = 0;
-            record.bookmarks.clear();
+            record.clear_reading_state();
         } else if let Some(next) = self.recent[former_index..].iter_mut().find(|r| same(r)) {
             next.position = std::mem::take(&mut record.position);
+            next.line = record.line.take();
             next.bookmarks = std::mem::take(&mut record.bookmarks);
         }
         if record.has_state() {
@@ -638,16 +658,16 @@ impl History {
             .map(|r| &r.digest)
             .collect::<std::collections::HashSet<_>>();
         for record in retired {
-            if !seen.insert(&record.digest) {
-                record.position = 0;
-                record.bookmarks.clear();
+            if seen.contains(&record.digest) {
+                record.clear_reading_state();
+            } else {
+                seen.insert(&record.digest);
             }
         }
         let archive = Arc::make_mut(&mut self.archive);
         for record in &mut *archive {
             if seen.contains(&record.digest) {
-                record.position = 0;
-                record.bookmarks.clear();
+                record.clear_reading_state();
             }
         }
         archive.extend(self.recent.drain(keep..).rev().filter(Record::has_state));
