@@ -13,7 +13,7 @@ use txtreader_core::{
 };
 
 slint::slint! {
-    import { Palette, LineEdit, ScrollView } from "std-widgets.slint";
+    import { Palette, LineEdit, ListView } from "std-widgets.slint";
 
     export struct Cursor { x:float, y:float }
     export struct Paragraph { content:string, start:int, top:float, heading:bool, bytes:int }
@@ -446,14 +446,18 @@ slint::slint! {
                         if root.sidebar:Rectangle {
                             background: root.loaded ? Skin.sidebar : Skin.base;
                             vertical-stretch:4;
-                            ScrollView{
-                                content-width: self.visible-width;
-                                VerticalLayout{
-                                    padding:4px;
-                                    spacing:2px;
-                                    if root.empty-hint!="":Text{text:root.empty-hint;wrap:word-wrap;color:Skin.text;}
-                                    for item[i] in root.items:Rectangle{
-                                        height:max(30px,item-label.preferred-height + 8px);
+                            if root.empty-hint!="":Text{
+                                x:4px;y:4px;width:parent.width - 8px;
+                                text:root.empty-hint;wrap:word-wrap;color:Skin.text;
+                            }
+                            ListView{
+                                y:4px;height:parent.height - 8px;
+                                content-width:self.visible-width;
+                                for item[i] in root.items:Rectangle{
+                                    width:parent.visible-width;
+                                    height:max(30px,item-label.preferred-height + 8px) + 2px;
+                                    Rectangle{
+                                        x:4px;y:0px;width:parent.width - 8px;height:parent.height - 2px;
                                         border-radius:3px;
                                         accessible-role:button;
                                         accessible-label:item;
@@ -491,7 +495,6 @@ slint::slint! {
                                             }
                                         }
                                     }
-                                    Rectangle{vertical-stretch:1;}
                                 }
                             }
                         }
