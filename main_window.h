@@ -14,6 +14,7 @@
 #include "tray_icon.h"
 
 class QAction;
+class QLabel;
 class QLineEdit;
 class QMenu;
 class QSplitter;
@@ -150,6 +151,7 @@ class main_window : public QMainWindow
     QMenu* recent_files_menu_;
     QVariantList shown_recent_files_;
     QLineEdit* search_input_;
+    QLabel* search_feedback_;
     QAction* clear_search_action_;
     QAction* find_prev_action_;
     QAction* find_next_action_;

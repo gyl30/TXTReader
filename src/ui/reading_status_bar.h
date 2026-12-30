@@ -26,6 +26,9 @@ class reading_status_bar : public QStatusBar
     void clear_search_notice();
     void clear_notice();
 
+   signals:
+    void search_feedback_changed(const QString& text);
+
    private:
     QLabel* chapter_label_;
     QLabel* search_label_;

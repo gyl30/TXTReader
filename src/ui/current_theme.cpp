@@ -57,6 +57,13 @@ QString window_bars_style_sheet(const app_theme& theme)
         QToolBar > QToolButton { background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 3px 0; }
         QToolBar > QToolButton:hover { background: @hover; }
         QToolBar > QToolButton::menu-indicator { image: none; }
+        #readingSidebar #searchResultList::item { padding-top: 5px; padding-bottom: 5px; }
+        #readingSplitter::handle { background: @line; }
+        #readingSplitter::handle:hover, #readingSplitter::handle:pressed { background: @accent; }
+        #searchFeedback {
+            color: @text; background: palette(base); border: 1px solid @line;
+            border-radius: 4px; padding: 4px 8px; margin: 0 12px 12px 0;
+        }
         #searchInput { margin: 2px 4px; padding: 0 6px; }
     )", theme);
 }
@@ -83,7 +90,6 @@ static QString build_style_sheet(const app_theme& theme)
         #readingSidebar QAbstractItemView::item, #welcomeRecentList::item { color: @text; padding: 6px; border-left: 3px solid transparent; }
         #readingSidebar QAbstractItemView::item:hover, #welcomeRecentList::item:hover { background: @hover; }
         #readingSidebar QAbstractItemView::item:selected, #welcomeRecentList::item:selected { background: @selected; border-left-color: @accent; }
-        #readingSplitter::handle { background: @line; }
 
         QScrollBar { background: transparent; margin: 0; }
         QScrollBar:vertical { width: 10px; }

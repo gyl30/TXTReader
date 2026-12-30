@@ -53,6 +53,10 @@ void reading_status_bar::set_search_position(int current, int total)
 
 void reading_status_bar::show_notice(const QString& text, int timeout, notice kind)
 {
+    if (kind == notice::search || notice_ == notice::search)
+    {
+        emit search_feedback_changed(kind == notice::search && timeout > 0 ? text : QString());
+    }
     notice_ = kind;
     chapter_label_->setText(text);
     notice_timer_->stop();
@@ -73,6 +77,10 @@ void reading_status_bar::clear_search_notice()
 void reading_status_bar::clear_notice()
 {
     notice_timer_->stop();
+    if (notice_ == notice::search)
+    {
+        emit search_feedback_changed({});
+    }
     notice_ = notice::none;
     chapter_label_->setText(chapter_);
 }

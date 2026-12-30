@@ -2892,14 +2892,7 @@ class test_reader : public QObject
         }
         reader r;
         r.open_and_wait(write_book("immediate-paint.txt", 3, 60));
-        auto* splitter = r.window->findChild<QSplitter*>();
-        const auto on_screen = [&]
-        {
-            QImage image = r.window->screen()->grabWindow(r.window->winId()).toImage().convertToFormat(QImage::Format_RGB888);
-            QPainter painter(&image);
-            painter.fillRect(QRect(splitter->handle(1)->mapTo(r.window, QPoint()), splitter->handle(1)->size()), Qt::black);    // 分隔条自身有动画
-            return image;
-        };
+        const auto on_screen = [&] { return r.window->screen()->grabWindow(r.window->winId()).toImage(); };
         QStringList actions = {"字体+", "字体-", "行距+", "行距-", "字距+", "字距-"};
         actions += QStringList(reading_backgrounds().size(), "切换背景");
         actions += QStringList(app_themes().size(), "切换主题");
@@ -3098,33 +3091,49 @@ class test_reader : public QObject
         }
     }
 
+    void splitter_stays_still_until_hovered()
+    {
+        QSettings("TXTReader", "TXTReader").setValue("theme", "xp");
+        reader r;
+        r.open_and_wait(write_book("splitter.txt", 3, 60));
+        auto* handle = r.window->findChild<QSplitter*>()->handle(1);
+        const auto edge = [handle] { return handle->grab().toImage(); };
+        const auto move_to = [&r](QWidget* widget)
+        {
+            QTest::mouseMove(r.window->windowHandle(), widget->mapTo(r.window, widget->rect().center()));
+        };
+        move_to(r.view);
+        const QImage idle = edge();
+        QTest::qWait(650);
+        QCOMPARE(edge(), idle);
+        move_to(handle);
+        QTRY_VERIFY(edge() != idle);
+        move_to(r.view);
+        QTRY_COMPARE(edge(), idle);
+    }
+
     // 不上屏的窗口仍算可见但不暴露，与切到其他工作区时相同
-    void animations_pause_while_the_window_is_not_exposed()
+    void dynamic_background_pauses_while_the_window_is_not_exposed()
     {
         reader r;
         r.open_and_wait(write_book("unexposed.txt", 3, 60));
         r.click_action("动态背景");
-        QSplitterHandle* handle = r.window->findChild<QSplitter*>()->handle(1);
-        const auto edge = [handle] { return handle->grab().toImage(); };
         const auto paper = [&r] { return r.view->viewport()->grab().toImage().pixelColor(4, 4); };
 
         r.window->hide();
         QTRY_VERIFY(!r.window->windowHandle()->isExposed());
         r.window->setAttribute(Qt::WA_DontShowOnScreen);
         r.window->show();
-        QVERIFY(handle->isVisible());
+        QVERIFY(r.view->isVisible());
         QVERIFY(!r.window->windowHandle()->isExposed());
-        const QImage still_edge = edge();
         const QColor still_paper = paper();
         QTest::qWait(2600);
-        QCOMPARE(edge(), still_edge);
         QCOMPARE(paper(), still_paper);
 
         r.window->hide();
         r.window->setAttribute(Qt::WA_DontShowOnScreen, false);
         r.window->show();
         QTRY_VERIFY(r.window->windowHandle()->isExposed());
-        QTRY_VERIFY(edge() != still_edge);
         QTRY_VERIFY(paper() != still_paper);
     }
 

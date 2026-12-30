@@ -6,13 +6,14 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileInfo>
+#include <QGridLayout>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
 #include <QScreen>
 #include <QScrollBar>
 #include <QSplitter>
-#include <QVBoxLayout>
 #include <QTimer>
 #include <QToolButton>
 #include <QWindow>
@@ -86,11 +87,19 @@ void main_window::setup_ui()
     setup_shortcuts();
     setup_tool_bar();
     auto* content = new QWidget();
-    auto* layout = new QVBoxLayout(content);
+    search_feedback_ = new QLabel(content);
+    search_feedback_->setObjectName("searchFeedback");
+    search_feedback_->setTextFormat(Qt::PlainText);
+    search_feedback_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    search_feedback_->hide();
+    auto* layout = new QGridLayout(content);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
-    layout->addWidget(tools_);
-    layout->addWidget(splitter_, 1);
+    layout->addWidget(tools_, 0, 0);
+    layout->addWidget(splitter_, 1, 0);
+    layout->addWidget(search_feedback_, 1, 0, Qt::AlignRight | Qt::AlignBottom);
+    search_feedback_->raise();
+    layout->setRowStretch(1, 1);
     setCentralWidget(content);
     setup_status_bar();
     on_app_state_search_results_changed();
@@ -219,6 +228,11 @@ void main_window::setup_status_bar()
 {
     status_bar_ = new reading_status_bar(this);
     setStatusBar(status_bar_);
+    connect(status_bar_, &reading_status_bar::search_feedback_changed, this, [this](const QString& text)
+    {
+        search_feedback_->setText(text);
+        search_feedback_->setVisible(isFullScreen() && !text.isEmpty());
+    });
 }
 
 void main_window::setup_timers()
@@ -355,6 +369,7 @@ void main_window::changeEvent(QEvent* event)
         const bool full_screen = isFullScreen();
         tools_->setVisible(!full_screen);
         status_bar_->setVisible(!full_screen);
+        search_feedback_->setVisible(full_screen && !search_feedback_->text().isEmpty());
         if (search_input_->hasFocus())
         {
             novel_view_->setFocus();
