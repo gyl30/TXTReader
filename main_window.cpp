@@ -287,7 +287,10 @@ void main_window::setup_connections()
             [this]()
             {
                 apply_reading_style();
-                paint_before_settings_sync();
+                if (isVisible())
+                {
+                    QCoreApplication::sendPostedEvents(this, QEvent::UpdateRequest);
+                }
             });
     connect(settings_manager_, &settings_manager::theme_changed, this, &main_window::apply_theme);
     connect(settings_manager_, &settings_manager::background_changed, this, &main_window::apply_background);
@@ -503,7 +506,7 @@ void main_window::switch_to_next_theme()
     const app_theme theme = next_in_cycle(app_themes(), settings_manager_->get_theme_id());
     settings_manager_->set_theme_id(theme.id);
     show_transient_status_message("主题：" + theme.name, kSwitchNoticeDuration);
-    paint_before_settings_sync();
+    present_appearance();
 }
 
 void main_window::switch_to_next_background()
@@ -511,30 +514,30 @@ void main_window::switch_to_next_background()
     const reading_background background = next_in_cycle(reading_backgrounds(), settings_manager_->get_background_id());
     settings_manager_->set_background_id(background.id);
     show_transient_status_message("背景：" + background.name, kSwitchNoticeDuration);
-    paint_before_settings_sync();
+    present_appearance();
 }
 
-// QSettings 排队的落盘会等待磁盘，且先于低优先级的绘制执行，所以先让这次操作的结果上屏。
-void main_window::paint_before_settings_sync()
+void main_window::present_appearance()
 {
     if (!isVisible())
     {
         return;
     }
-    // 只处理本窗口的布局，由内到外，不触及对话框等其他窗口。
-    const auto finish_layout = [this]()
+    // 只结算主窗口的布局。状态栏先按新样式确定高度，再由窗口分配剩余空间。
+    const auto finish_layout = [this]
     {
-        const QList<QWidget*> widgets = findChildren<QWidget*>();
-        for (auto it = widgets.crbegin(); it != widgets.crend(); ++it)
+        if (auto* title = menuWidget())
         {
-            if ((*it)->window() == this)
-            {
-                QCoreApplication::sendPostedEvents(*it, QEvent::LayoutRequest);
-            }
+            QCoreApplication::sendPostedEvents(title, QEvent::LayoutRequest);
         }
+        QCoreApplication::sendPostedEvents(sidebar_, QEvent::LayoutRequest);
+        QCoreApplication::sendPostedEvents(novel_view_, QEvent::LayoutRequest);
+        QCoreApplication::sendPostedEvents(splitter_, QEvent::LayoutRequest);
+        QCoreApplication::sendPostedEvents(tools_, QEvent::LayoutRequest);
+        QCoreApplication::sendPostedEvents(status_bar_, QEvent::LayoutRequest);
+        QCoreApplication::sendPostedEvents(centralWidget(), QEvent::LayoutRequest);
         QCoreApplication::sendPostedEvents(this, QEvent::LayoutRequest);
     };
-    // 状态栏先按新样式算出内容高度，再由窗口据此重新布局，需要两轮。
     finish_layout();
     status_bar_->updateGeometry();
     finish_layout();
