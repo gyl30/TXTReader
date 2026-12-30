@@ -1,6 +1,7 @@
 #include "text_loader.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <exception>
@@ -12,6 +13,7 @@
 #include <QFileInfo>
 #include <QSemaphore>
 #include <QStringDecoder>
+#include <QThread>
 #include <QThreadPool>
 #include <QtEndian>
 #include <boost/locale.hpp>
@@ -375,7 +377,6 @@ class utf8_decoder
         return text.isNull() ? kInvalid : consumed;
     }
 
-   private:
     // 块末不完整字符的长度。四个后续字节之前的字符必定已经结束。
     static qsizetype incomplete_tail(QByteArrayView data)
     {
@@ -389,6 +390,7 @@ class utf8_decoder
         return 0;
     }
 
+   private:
     static QString decode_lossy(QByteArrayView data, QString decoded)
     {
         QStringDecoder decoder(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless | QStringDecoder::Flag::ConvertInitialBom);
@@ -402,6 +404,57 @@ class utf8_decoder
     bool strict_;
     qsizetype offset_ = 0;
     qsizetype first_non_ascii_ = -1;
+};
+
+// 阅读线程按原顺序提交正文。两个解码任务可以同时运行，三个槽位限制在途数据量。
+class utf8_pipeline
+{
+   public:
+    utf8_pipeline() { pool_.setMaxThreadCount(2); }
+
+    qsizetype decode(QByteArrayView data, bool last, QString& text)
+    {
+        const auto count = data.size() - (last ? 0 : utf8_decoder::incomplete_tail(data));
+        auto input = data.first(count);
+        if (sent_ == 0 && input.startsWith("\xEF\xBB\xBF"))
+        {
+            input = input.sliced(3);
+        }
+        auto& part = blocks_[sent_ % blocks_.size()];
+        part.bytes.resize(input.size());
+        std::memcpy(part.bytes.data(), input.data(), size_t(input.size()));
+        pool_.start([&part]()
+        {
+            part.text.resize(0);
+            part.text = decode_valid_utf8(part.bytes, std::move(part.text));
+            part.ready.release();
+        });
+        ++sent_;
+
+        while (received_ < sent_ && (last || sent_ - received_ == blocks_.size()))
+        {
+            auto& next = blocks_[received_++ % blocks_.size()];
+            next.ready.acquire();
+            if (next.text.isNull())
+            {
+                return utf8_decoder::kInvalid;
+            }
+            text.append(QStringView(next.text));
+        }
+        return count;
+    }
+
+   private:
+    struct block
+    {
+        QByteArray bytes;
+        QString text;
+        QSemaphore ready;
+    };
+    std::array<block, 3> blocks_;
+    size_t sent_ = 0;
+    size_t received_ = 0;
+    QThreadPool pool_;    // 先等解码结束，再释放输入和输出缓冲区
 };
 
 enum class read_status
@@ -475,13 +528,28 @@ static std::optional<LoadedText> read_large_text(QFile& file, qsizetype size, co
     std::string name = detect_unicode(head, size);
     text_builder builder(std::move(previous), (code_unit_size(name) == 2 ? size / 2 : size) + 1, with_hash);    // 解码器要求多留一个字符
 
-    const auto decode_utf8 = [&](utf8_decoder& decoder)
+    const auto decode_utf8 = [&](auto& decoder)
     {
         return decode_blocks(file, size, cancelled, builder,
                              [&decoder](QByteArrayView data, bool last, QString& text) { return decoder.decode(data, last, text); });
     };
     if (name.empty() || name == "UTF-8")
     {
+        constexpr qsizetype parallel_threshold = 8 * 1024 * 1024;
+        if (size >= parallel_threshold && QThread::idealThreadCount() >= 4 && !head.contains('\0') &&
+            std::any_of(head.cbegin(), head.cend(), [](unsigned char c) { return c >= 0x80; }))
+        {
+            utf8_pipeline pipeline;
+            const auto status = decode_utf8(pipeline);
+            if (status == read_status::complete)
+            {
+                return builder.finish("UTF-8");
+            }
+            if (status == read_status::interrupted)
+            {
+                return {};
+            }
+        }
         utf8_decoder decoder(true);
         const auto status = decode_utf8(decoder);
         if (status == read_status::interrupted)

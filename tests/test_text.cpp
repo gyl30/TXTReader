@@ -265,6 +265,26 @@ class test_text : public QObject
         QCOMPARE(loaded.text, start + (middle == "\r\n" ? QStringLiteral("\n") : middle) + end);
     }
 
+    void large_utf8_keeps_order_boundaries_and_progress_identity()
+    {
+        const QString start = QStringLiteral("序") + QString(kBlockSize - 7, '=');
+        const QString text = start + QStringLiteral("🛶\r\n江面\uFEFF月色\r落日\n").repeated(350000);
+        const QByteArray bytes = "\xEF\xBB\xBF" + text.toUtf8();
+        QTemporaryDir directory;
+        const QString path = directory.filePath("utf8.txt");
+        QVERIFY(write_file(path, bytes));
+        const auto loaded = encoding::load_text_file(path, false, {}, true);
+        const auto expected = QString(text).replace("\r\n", "\n").replace('\r', '\n');
+        QCOMPARE(loaded.text, expected);
+        QVERIFY(loaded.hasher);
+        QCOMPARE(loaded.hasher->finish(loaded.text, false), encoding::text_hasher().finish(expected, false));
+        QVERIFY(encoding::load_text_file(path, false, loaded.text).unchanged);
+
+        const auto damaged = bytes + "\xF0\x9F";
+        QVERIFY(write_file(path, damaged));
+        QCOMPARE(encoding::load_text_file(path).text, encoding::decode_text(damaged).text);
+    }
+
     void preserves_mixed_text_across_multiple_utf8_blocks()
     {
         const QString latin(3 * 1024 * 1024, 'a');
