@@ -21,8 +21,9 @@ class reading_status_bar : public QStatusBar
     void set_search_position(int current, int total);
 
     // 暂时盖住章节名。timeout 为 0 时一直显示，直到下一条消息或 clear_notice。
-    void show_notice(const QString& text, int timeout);
-    void clear_persistent_notice();
+    enum class notice { none, general, search };
+    void show_notice(const QString& text, int timeout, notice kind = notice::general);
+    void clear_search_notice();
     void clear_notice();
 
    private:
@@ -31,7 +32,7 @@ class reading_status_bar : public QStatusBar
     QLabel* progress_label_;
     QTimer* notice_timer_;
     QString chapter_;
-    bool notice_visible_ = false;
+    notice notice_ = notice::none;
 };
 
 #endif    // TXTREADER_READING_STATUS_BAR_H

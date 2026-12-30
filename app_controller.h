@@ -81,7 +81,6 @@ class app_controller : public QObject
     quint64 load_request_id_ = 0;
     quint64 view_request_id_ = 0;    // 同一次"清空视图后连续加载"共用一个编号
     quint64 search_request_id_ = 0;
-    quint64 displayed_search_request_id_ = 0;
     bool search_complete_ = true;
     std::optional<qint64> pending_search_index_;
 

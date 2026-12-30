@@ -31,6 +31,7 @@ class main_window : public QMainWindow
     explicit main_window(app_state* app_state, settings_manager* settings_manager, QWidget* parent = nullptr);
 
     void set_status_message(const QString& chapter_text, const QString& progress_text);
+    void show_search_notice(const QString& message, int timeout = 0);
     void clear_search_notice();
     void show_transient_status_message(const QString& message, int timeout = 0);
     void clear_novel_view();

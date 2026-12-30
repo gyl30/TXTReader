@@ -390,6 +390,7 @@ void main_window::on_escape()
 {
     if (search_input_->hasFocus() || (isFullScreen() && tools_->isVisible()))
     {
+        search_input_->setText(app_state_->search_keyword());
         leave_search();
     }
     else if (isFullScreen())
@@ -640,7 +641,12 @@ void main_window::set_status_message(const QString& chapter_text, const QString&
     status_bar_->set_progress(progress_text);
 }
 
-void main_window::clear_search_notice() { status_bar_->clear_persistent_notice(); }
+void main_window::show_search_notice(const QString& message, int timeout)
+{
+    status_bar_->show_notice(message, timeout, reading_status_bar::notice::search);
+}
+
+void main_window::clear_search_notice() { status_bar_->clear_search_notice(); }
 
 void main_window::show_transient_status_message(const QString& message, int timeout) { status_bar_->show_notice(message, timeout); }
 

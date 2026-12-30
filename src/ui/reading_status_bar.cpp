@@ -33,7 +33,7 @@ reading_status_bar::reading_status_bar(QWidget* parent)
 void reading_status_bar::set_chapter(const QString& text)
 {
     chapter_ = text;
-    if (!notice_visible_)
+    if (notice_ == notice::none)
     {
         chapter_label_->setText(chapter_);
     }
@@ -51,9 +51,9 @@ void reading_status_bar::set_search_position(int current, int total)
     search_label_->setVisible(total > 0);
 }
 
-void reading_status_bar::show_notice(const QString& text, int timeout)
+void reading_status_bar::show_notice(const QString& text, int timeout, notice kind)
 {
-    notice_visible_ = true;
+    notice_ = kind;
     chapter_label_->setText(text);
     notice_timer_->stop();
     if (timeout > 0)
@@ -62,9 +62,9 @@ void reading_status_bar::show_notice(const QString& text, int timeout)
     }
 }
 
-void reading_status_bar::clear_persistent_notice()
+void reading_status_bar::clear_search_notice()
 {
-    if (!notice_timer_->isActive())
+    if (notice_ == notice::search)
     {
         clear_notice();
     }
@@ -73,6 +73,6 @@ void reading_status_bar::clear_persistent_notice()
 void reading_status_bar::clear_notice()
 {
     notice_timer_->stop();
-    notice_visible_ = false;
+    notice_ = notice::none;
     chapter_label_->setText(chapter_);
 }

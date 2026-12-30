@@ -326,18 +326,31 @@ void app_controller::on_application_quit()
 
 void app_controller::on_search_triggered(const QString& keyword)
 {
+    if (keyword == app_state_->search_keyword())
+    {
+        if (app_state_->total_search_results() > 0)
+        {
+            move_search_result(1);
+        }
+        else if (!keyword.isEmpty() && search_complete_)
+        {
+            main_window_->show_search_notice("找到 0 个结果", 3000);
+        }
+        return;
+    }
+
     pending_search_index_.reset();
-    search_complete_ = true;
+    search_complete_ = keyword.isEmpty();
     search_request_id_ = ++last_request_id_;
+    app_state_->set_search_results(keyword, {}, false);
     QMetaObject::invokeMethod(novel_manager_, [manager = novel_manager_, id = search_request_id_, keyword]() { manager->search(id, keyword); });
     if (keyword.isEmpty())
     {
-        app_state_->clear_search_results();
         main_window_->clear_search_notice();
         return;
     }
 
-    main_window_->show_transient_status_message(QString("正在搜索 “%1”...").arg(keyword));
+    main_window_->show_search_notice(QString("正在搜索 “%1”...").arg(keyword));
 }
 
 void app_controller::on_search_results_ready(quint64 request_id, const QString& keyword, const search_offsets& offsets, bool complete)
@@ -346,13 +359,12 @@ void app_controller::on_search_results_ready(quint64 request_id, const QString& 
     {
         return;
     }
-    const bool extended = displayed_search_request_id_ == request_id;
-    displayed_search_request_id_ = request_id;
+    const bool extended = app_state_->total_search_results() > 0;
     search_complete_ = complete;
     app_state_->set_search_results(keyword, offsets, extended);
     if (complete)
     {
-        main_window_->show_transient_status_message(QString("找到 %1 个结果").arg(offsets.size()), 3000);
+        main_window_->show_search_notice(QString("找到 %1 个结果").arg(offsets.size()), 3000);
     }
     if (!extended)
     {
