@@ -15,7 +15,7 @@ static constexpr std::size_t kMaxSnapshots = 16;
 static const QString kIndent = QStringLiteral("　　");
 
 // 较短的章节整章实测，更长的只实测视口附近，其余使用估算高度。
-static bool is_fully_measured(const reading_block& block) { return block.content.view().size() <= 2 * kBlockSize; }
+static bool is_fully_measured(const reading_block& block) { return block.content.view().size() <= kBlockSize; }
 
 std::vector<paragraph_layout>::const_iterator block_layout::at_y(qreal y) const
 {
@@ -71,7 +71,7 @@ void reading_layout::set_style(const reading_style& style, qreal width)
             initialize_height(block);
         }
     }
-    position_blocks();
+    index_heights();
 }
 
 // 缩放和调整窗口常在几种排版间往返，记下实测高度后，返回时不必重排视口外的章节。
@@ -249,60 +249,88 @@ void reading_layout::insert_chapter(int chapter_index, const txtreader::parser::
     {
         blocks_.append(std::move(chapter));
     }
-    position_blocks();
+    index_heights();
 }
 
 void reading_layout::trim_before(qreal top)
 {
-    qsizetype remove = 0;
-    for (qsizetype i = 1; i < blocks_.size() && blocks_[i].y < top; ++i)
+    if (blocks_.isEmpty() || top <= 0)
     {
-        if (blocks_[i].chapter_index != blocks_[i - 1].chapter_index)
-        {
-            remove = i;
-        }
+        return;
     }
-    if (remove > 0)
+    auto first = index_at(top);
+    if (first && block_top(first) >= top)
     {
-        blocks_.remove(0, remove);
-        position_blocks();
+        --first;
+    }
+    first = std::lower_bound(blocks_.cbegin(), blocks_.cbegin() + first, blocks_[first].chapter_index,
+                             [](const auto& block, int chapter) { return block.chapter_index < chapter; }) - blocks_.cbegin();
+    if (first > 0)
+    {
+        blocks_.remove(0, first);
+        index_heights();
     }
 }
 
 void reading_layout::trim_after(qreal bottom)
 {
-    while (!blocks_.isEmpty() && blocks_.last().y > bottom)
+    if (blocks_.isEmpty() || bottom >= height())
     {
-        const auto last = blocks_.last().chapter_index;
-        auto first = blocks_.size() - 1;
-        while (first > 0 && blocks_[first - 1].chapter_index == last)
+        return;
+    }
+    const auto last = index_at(bottom);
+    const auto end = std::upper_bound(blocks_.cbegin() + last, blocks_.cend(), blocks_[last].chapter_index,
+                                      [](int chapter, const auto& block) { return chapter < block.chapter_index; });
+    blocks_.resize(end - blocks_.cbegin());
+}
+
+qreal reading_layout::height() const { return block_top(blocks_.size()); }
+
+// 树状数组按块维护高度，视口内的估算值变成实测值时只更新其祖先。
+void reading_layout::index_heights()
+{
+    for (auto& block : blocks_)
+    {
+        block.cumulative = block.height;
+    }
+    for (qsizetype i = 0; i < blocks_.size(); ++i)
+    {
+        const auto parent = i | (i + 1);
+        if (parent < blocks_.size())
         {
-            --first;
+            blocks_[parent].cumulative += blocks_[i].cumulative;
         }
-        if (first == 0 || blocks_[first].y <= bottom)
-        {
-            return;
-        }
-        blocks_.resize(first);
     }
 }
 
-qreal reading_layout::height() const { return blocks_.isEmpty() ? 0 : blocks_.last().y + blocks_.last().height; }
-
-void reading_layout::position_blocks(qsizetype first)
+qreal reading_layout::block_top(qsizetype index) const
 {
-    qreal y = first == 0 ? 0 : blocks_[first].y;
-    for (auto it = blocks_.begin() + first, end = blocks_.end(); it != end; ++it)
+    qreal top = 0;
+    for (; index > 0; index &= index - 1)
     {
-        it->y = y;
-        y += it->height;
+        top += blocks_[index - 1].cumulative;
     }
+    return top;
 }
 
 qsizetype reading_layout::index_at(qreal y) const
 {
-    const auto it = std::upper_bound(blocks_.begin(), blocks_.end(), y, [](qreal value, const auto& block) { return value < block.y; });
-    return std::max<qsizetype>(0, it - blocks_.begin() - 1);
+    qsizetype step = 1;
+    while (step <= blocks_.size() / 2)
+    {
+        step *= 2;
+    }
+    qsizetype index = 0;
+    for (; step; step /= 2)
+    {
+        const auto next = index + step;
+        if (next < blocks_.size() && blocks_[next - 1].cumulative <= y)
+        {
+            y -= blocks_[next - 1].cumulative;
+            index = next;
+        }
+    }
+    return index;
 }
 
 QList<paragraph_text> reading_block::texts() const
@@ -378,15 +406,17 @@ void reading_layout::initialize_height(reading_block& block)
     block.measured = false;
     if (is_fully_measured(block))
     {
-        measure(block);
+        block.height = layout(block).height;
+        block.measured = true;
         return;
     }
     const auto lines = std::max<qsizetype>(block.paragraph_count, (block.end - block.start + chars_per_line_ - 1) / chars_per_line_);
     block.height = lines * line_height_ + (block.paragraph_count - int(block.continues)) * style_.font.pointSizeF();
 }
 
-bool reading_layout::measure(reading_block& block)
+bool reading_layout::measure(qsizetype index)
 {
+    auto& block = blocks_[index];
     if (block.measured)
     {
         return false;
@@ -394,7 +424,16 @@ bool reading_layout::measure(reading_block& block)
     const auto estimate = block.height;
     block.height = layout(block).height;
     block.measured = true;
-    return block.height != estimate;
+    const auto delta = block.height - estimate;
+    if (delta == 0)
+    {
+        return false;
+    }
+    for (auto i = index; i < blocks_.size(); i |= i + 1)
+    {
+        blocks_[i].cumulative += delta;
+    }
+    return true;
 }
 
 // 前后各预排一屏，实测高度替代估算时保持当前块在视口中的位置。
@@ -407,9 +446,9 @@ qreal reading_layout::prepare_viewport(qreal top, int height)
     const bool at_end = top > 0 && top + 0.5 >= this->height() - height;
     const auto index = at_end ? blocks_.size() - 1 : index_at(top);
     auto& anchor = blocks_[index];
-    qreal offset = top - anchor.y;
+    qreal offset = top - block_top(index);
     const qreal old_height = anchor.height;
-    const bool changed = measure(anchor);
+    const bool changed = measure(index);
     if (changed && old_height > 0)
     {
         offset *= anchor.height / old_height;
@@ -418,10 +457,10 @@ qreal reading_layout::prepare_viewport(qreal top, int height)
     {
         offset = anchor.height - height;
     }
-    return prepare_neighbors(index, offset, height, changed);
+    return prepare_neighbors(index, offset, height);
 }
 
-qreal reading_layout::prepare_neighbors(qsizetype index, qreal offset, int height, bool changed)
+qreal reading_layout::prepare_neighbors(qsizetype index, qreal offset, int height)
 {
     const auto& anchor = blocks_[index];
     qreal above = offset;
@@ -429,20 +468,16 @@ qreal reading_layout::prepare_neighbors(qsizetype index, qreal offset, int heigh
     while (first > 0 && above < height)
     {
         auto& previous = blocks_[--first];
-        changed |= measure(previous);
+        measure(first);
         above += previous.height;
     }
     qreal below = anchor.height - offset;
     for (auto i = index + 1; i < blocks_.size() && below < 2 * height; ++i)
     {
-        changed |= measure(blocks_[i]);
+        measure(i);
         below += blocks_[i].height;
     }
-    if (changed)
-    {
-        position_blocks(first);
-    }
-    return anchor.y + offset;
+    return block_top(index) + offset;
 }
 
 qreal reading_layout::line_top(const ChapterPosition& position, int viewport_height)
@@ -463,12 +498,12 @@ qreal reading_layout::line_top(const ChapterPosition& position, int viewport_hei
     }
     if (!it->paragraph_count)
     {
-        return it->y;
+        return block_top(it - blocks_.begin());
     }
-    const bool changed = measure(*it);
+    measure(it - blocks_.begin());
     const auto& para = layout(*it).at_offset(position.offset);
     const auto offset = std::clamp<qsizetype>(position.offset - para.source_offset, 0, para.text_layout->text().size() - para.indent_length);
     const auto line = para.text_layout->lineForTextPosition(int(offset) + para.indent_length);
     const qreal y = para.y + (offset && line.isValid() ? line.y() : 0);
-    return prepare_neighbors(it - blocks_.begin(), y, viewport_height, changed);
+    return prepare_neighbors(it - blocks_.begin(), y, viewport_height);
 }

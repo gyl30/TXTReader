@@ -178,13 +178,15 @@ TextLine novel_view::line_at(qreal y) const
     {
         return {};
     }
-    const auto& block = layout_.blocks()[layout_.index_at(y)];
+    const auto block_index = layout_.index_at(y);
+    const auto& block = layout_.blocks()[block_index];
+    const auto block_y = layout_.block_top(block_index);
     if (!block.paragraph_count)
     {
         return {{block.chapter_index, 0}, 0};
     }
-    const auto& para = *layout_.layout(block).at_y(y - block.y);
-    const auto line = line_at_y(*para.text_layout, y - block.y - para.y);
+    const auto& para = *layout_.layout(block).at_y(y - block_y);
+    const auto line = line_at_y(*para.text_layout, y - block_y - para.y);
     const int start = std::max(0, line.textStart() - para.indent_length);
     const int end = std::max(0, line.textStart() + line.textLength() - para.indent_length);
     return {{block.chapter_index, para.source_offset + start}, end - start};
@@ -218,19 +220,24 @@ void novel_view::paintEvent(QPaintEvent* event)
     const bool selection_visible = has_selection();
 
     const auto& blocks = layout_.blocks();
-    for (auto index = layout_.index_at(top); index < blocks.size() && blocks[index].y <= bottom; ++index)
+    for (auto index = layout_.index_at(top); index < blocks.size(); ++index)
     {
+        const auto block_y = layout_.block_top(index);
+        if (block_y > bottom)
+        {
+            break;
+        }
         const auto& block = blocks[index];
         if (!block.paragraph_count)
         {
             continue;
         }
         const auto& data = layout_.layout(block);
-        const auto first = data.at_y(top - block.y);
-        for (auto it = first; it != data.paragraphs.end() && block.y + it->y <= bottom; ++it)
+        const auto first = data.at_y(top - block_y);
+        for (auto it = first; it != data.paragraphs.end() && block_y + it->y <= bottom; ++it)
         {
             const auto& para = *it;
-            const qreal y = block.y + para.y;
+            const qreal y = block_y + para.y;
             const auto first_line = line_at_y(*para.text_layout, top - y);
             const auto last_line = line_at_y(*para.text_layout, bottom - y);
             const text_range visible{first_line.textStart(), last_line.textStart() + last_line.textLength()};
@@ -527,16 +534,18 @@ text_position novel_view::map_point_to_text_position(const QPoint& point, QRect&
     {
         return {first_displayed_chapter_index(), layout_.blocks().first().start, 0};
     }
-    const auto& block = layout_.blocks()[layout_.index_at(y)];
+    const auto block_index = layout_.index_at(y);
+    const auto& block = layout_.blocks()[block_index];
+    const auto block_y = layout_.block_top(block_index);
     if (!block.paragraph_count)
     {
         return {block.chapter_index, 0, 0};
     }
-    const auto& para = *layout_.layout(block).at_y(y - block.y);
-    const auto line = line_at_y(*para.text_layout, y - block.y - para.y);
-    const qreal line_y = block.y + para.y + line.y() - scroll_top();
+    const auto& para = *layout_.layout(block).at_y(y - block_y);
+    const auto line = line_at_y(*para.text_layout, y - block_y - para.y);
+    const qreal line_y = block_y + para.y + line.y() - scroll_top();
     row = QRectF(0, line_y, viewport()->width(), line.height()).toAlignedRect().adjusted(0, -2, 0, 2);
-    const int index = y >= block.y + para.y + line.y() + line.height() * style_.line_spacing && line.lineNumber() == para.text_layout->lineCount() - 1
+    const int index = y >= block_y + para.y + line.y() + line.height() * style_.line_spacing && line.lineNumber() == para.text_layout->lineCount() - 1
                           ? int(para.text_layout->text().size())
                           : line.xToCursor(point.x() - column_left_);
     return {block.chapter_index, para.source_offset, index};

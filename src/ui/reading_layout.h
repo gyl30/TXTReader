@@ -46,7 +46,7 @@ struct reading_block
     bool continuation = false;
     bool continues = false;
     bool measured = false;
-    qreal y = 0;
+    qreal cumulative = 0;
     qreal height = 0;
 
     [[nodiscard]] QList<paragraph_text> texts() const;
@@ -81,16 +81,17 @@ class reading_layout
 
     [[nodiscard]] const QList<reading_block>& blocks() const { return blocks_; }
     [[nodiscard]] qreal height() const;
+    [[nodiscard]] qreal block_top(qsizetype index) const;
     [[nodiscard]] qsizetype index_at(qreal y) const;
     [[nodiscard]] const block_layout& layout(const reading_block& block) const;
     [[nodiscard]] qreal line_top(const txtreader::parser::ChapterPosition& position, int viewport_height);
     [[nodiscard]] qreal prepare_viewport(qreal top, int height);
 
    private:
-    qreal prepare_neighbors(qsizetype index, qreal offset, int height, bool changed);
-    void position_blocks(qsizetype first = 0);
+    qreal prepare_neighbors(qsizetype index, qreal offset, int height);
+    void index_heights();
     void initialize_height(reading_block& block);
-    bool measure(reading_block& block);
+    bool measure(qsizetype index);
     void remember_heights();
     [[nodiscard]] std::vector<height_snapshot::record> take_heights();
 

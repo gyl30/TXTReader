@@ -810,6 +810,42 @@ class test_reader : public QObject
         }
     }
 
+    void measured_blocks_keep_positions_across_jumps_and_trimming()
+    {
+        reading_layout layout;
+        layout.set_style({}, 580);
+        const auto text = (kSentence + kSentence.repeated(3).trimmed() + '\n').repeated(950);
+        layout.insert_chapter(1, text, false, false);
+        layout.insert_chapter(2, text, false, false);
+        layout.insert_chapter(0, text, false, true);
+        const auto check_positions = [&]
+        {
+            qreal top = 0;
+            for (qsizetype i = 0; i < layout.blocks().size(); ++i)
+            {
+                const auto height = layout.blocks()[i].height;
+                QCOMPARE(layout.block_top(i), top);
+                QCOMPARE(layout.index_at(top + 0.5), i);
+                top += height;
+                QCOMPARE(layout.index_at(top - 0.5), i);
+            }
+            QCOMPARE(layout.height(), top);
+        };
+        for (int i = 0; i < 29; ++i)
+        {
+            const auto y = layout.line_top({i % 3, i * 7537 % text.size()}, 650);
+            QCOMPARE(layout.blocks()[layout.index_at(y)].chapter_index, i % 3);
+            check_positions();
+        }
+        layout.trim_before(layout.line_top({1, 28000}, 650));
+        QCOMPARE(layout.blocks().first().chapter_index, 1);
+        layout.trim_after(layout.line_top({1, 60000}, 650));
+        QCOMPARE(layout.blocks().last().chapter_index, 1);
+        check_positions();
+        layout.set_style({}, 741);
+        check_positions();
+    }
+
     void returning_to_an_earlier_layout_matches_a_fresh_one()
     {
         // 章节足够多，视口外的排版已被淘汰；第 2 章在两次缩放之间才加载。
