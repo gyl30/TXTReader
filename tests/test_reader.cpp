@@ -1989,6 +1989,47 @@ class test_reader : public QObject
         QCOMPARE(load_toolbar_icon("scroll", "stop", Qt::black).cacheKey(), icon.cacheKey());
     }
 
+    void escape_restores_submitted_search()
+    {
+        reader r;
+        r.open_and_wait(write_book("draft.txt", 3, 20, "暗号%1"));
+        r.search("暗号");
+        r.click_action("搜索");
+        r.search_input->setText("别的词");
+        QTest::keyClick(r.search_input, Qt::Key_Escape);
+        QCOMPARE(r.search_input->text(), QString("暗号"));
+        r.click_action("下一个");
+        QCOMPARE(sidebar_list(r, "searchResultList")->currentIndex().row(), 1);
+    }
+
+    void submitting_the_same_query_advances_without_reset()
+    {
+        reader r;
+        r.open_and_wait(write_book("repeat.txt", 3, 20, "暗号%1"));
+        r.search("暗号");
+        auto* results = sidebar_list(r, "searchResultList");
+        QTRY_COMPARE(results->model()->rowCount(), 3);
+        const QPersistentModelIndex first(results->currentIndex());
+        r.search("暗号");
+        QCOMPARE(results->currentIndex().row(), 1);
+        QVERIFY(first.isValid());
+    }
+
+    void replacing_search_disables_old_navigation_immediately()
+    {
+        reader r;
+        r.open_and_wait(write_book("replace.txt", 3, 20, "暗号%1"));
+        r.search("暗号");
+        auto* results = sidebar_list(r, "searchResultList");
+        QTRY_COMPARE(results->model()->rowCount(), 3);
+        emit r.window->search_triggered("暗号3");
+        QVERIFY(!r.find_action("下一个")->isEnabled());
+        QVERIFY(!r.find_action("上一个")->isEnabled());
+        QCOMPARE(results->model()->rowCount(), 0);
+        QTRY_COMPARE(results->model()->rowCount(), 1);
+        QVERIFY(r.find_action("下一个")->isEnabled());
+    }
+
     void clear_button_empties_search()
     {
         reader r;
@@ -1996,7 +2037,10 @@ class test_reader : public QObject
         QVERIFY(!r.search_input->actions().first()->isVisible());
         r.search("竹林");
         QVERIFY(r.search_input->actions().first()->isVisible());
+        auto* chapter = r.window->findChild<QLabel*>("statusChapter");
+        QTRY_COMPARE(chapter->text(), QString("找到 1 个结果"));
         r.search_input->actions().first()->trigger();
+        QCOMPARE(chapter->text(), QString("第1章 甲"));
         QVERIFY(r.search_input->text().isEmpty());
         QVERIFY(!r.search_input->actions().first()->isVisible());
     }
