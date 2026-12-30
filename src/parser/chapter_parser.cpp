@@ -60,7 +60,15 @@ bool is_former_default_chapter_regex(const QString& regex)
     return regex == legacy_default_chapter_regex() || regex == previous_default_chapter_regex();
 }
 
-static QRegularExpression compile(const QString& regex) { return QRegularExpression(regex, QRegularExpression::MultilineOption); }
+static const QRegularExpression& compile(const QString& regex)
+{
+    thread_local QRegularExpression pattern(QString(), QRegularExpression::MultilineOption);
+    if (pattern.pattern() != regex)
+    {
+        pattern.setPattern(regex);
+    }
+    return pattern;
+}
 
 QString chapter_regex_error(const QString& regex)
 {
@@ -68,7 +76,7 @@ QString chapter_regex_error(const QString& regex)
     {
         return QStringLiteral("正则表达式为空");
     }
-    const QRegularExpression compiled = compile(regex);
+    const auto& compiled = compile(regex);
     return compiled.isValid() ? QString() : compiled.errorString();
 }
 
@@ -306,46 +314,69 @@ static QList<ChapterInfo> merge_short_chapters(const QString& text, const QList<
         return chapters;
     }
 
-    QList<qsizetype> lengths;
-    QList<numbered_heading> numbered;
+    struct chapter_stats
+    {
+        qsizetype length;
+        std::optional<qint64> number;
+    };
+    QList<chapter_stats> stats;
+    stats.reserve(chapters.size());
+    bool ordered = true;
     qsizetype total = 0;
     qsizetype threshold = 0;
     for (qsizetype i = 0; i < chapters.size(); ++i)
     {
         const qsizetype limit = threshold == kMinChapterLength ? threshold : text.size();
         const qsizetype end = i + 1 < chapters.size() ? chapters[i + 1].offset : text.size();
-        lengths.append(body_length(text, chapters[i].offset, end, limit));
-        total += lengths.last();
+        stats.append({body_length(text, chapters[i].offset, end, limit), chapter_number(chapters[i].title)});
+        total += stats.last().length;
         threshold = std::min(kMinChapterLength, total / chapters.size() / kMinChapterFraction);
-        if (const auto number = chapter_number(chapters[i].title))
+        if (!stats.last().number || (i > 0 && stats[i - 1].number >= stats.last().number))
         {
-            numbered.append({chapters[i], *number});
+            ordered = false;
         }
+    }
+    if (threshold == 0)
+    {
+        return chapters;
     }
 
     QSet<qsizetype> in_sequence;
-    for (const numbered_heading& heading : longest_increasing(numbered))
+    if (!ordered)
     {
-        in_sequence.insert(heading.chapter.offset);
+        QList<numbered_heading> numbered;
+        for (qsizetype i = 0; i < chapters.size(); ++i)
+        {
+            if (const auto number = stats[i].number)
+            {
+                numbered.append({chapters[i], *number});
+            }
+        }
+        for (const numbered_heading& heading : longest_increasing(numbered))
+        {
+            in_sequence.insert(heading.chapter.offset);
+        }
     }
 
     QList<ChapterInfo> result;
+    qsizetype last = 0;
     qsizetype length = 0;    // result 最后一章目前的正文字数
     for (qsizetype i = 0; i < chapters.size(); ++i)
     {
         if (!result.isEmpty() && length < threshold)
         {
             const ChapterInfo& previous = result.last();
-            const bool same_number = chapter_number(previous.title) && chapter_number(previous.title) == chapter_number(chapters[i].title);
+            const bool same_number = stats[last].number && stats[last].number == stats[i].number;
             if (same_number || (in_sequence.contains(previous.offset) && !in_sequence.contains(chapters[i].offset)))
             {
-                length += lengths[i];
+                length += stats[i].length;
                 continue;
             }
             result.removeLast();
         }
         result.append(chapters[i]);
-        length = lengths[i];
+        last = i;
+        length = stats[i].length;
     }
     return result;
 }
@@ -387,25 +418,27 @@ static std::optional<glued_heading> find_glued_heading(QStringView text, qsizety
 static QList<ChapterInfo> fill_with_glued_headings(const QString& text, const QList<ChapterInfo>& chapters)
 {
     QList<numbered_heading> anchors;
+    qint64 lower = 0;
+    qsizetype start = 0;
     for (const ChapterInfo& chapter : chapters)
     {
         if (const auto number = chapter_number(chapter.title))
         {
-            anchors.append({chapter, *number});
+            if (anchors.isEmpty() && *number == lower + 1)
+            {
+                lower = *number;
+                start = chapter.offset;
+            }
+            else
+            {
+                anchors.append({chapter, *number});
+            }
         }
     }
 
-    qsizetype consecutive = 0;
-    while (consecutive < anchors.size() && anchors[consecutive].number == consecutive + 1)
-    {
-        ++consecutive;
-    }
-
     QList<ChapterInfo> result = chapters;
-    const qsizetype start = consecutive == 0 ? 0 : anchors[consecutive - 1].chapter.offset;
     auto glued = find_glued_heading(text, start);
-    qint64 lower = consecutive;
-    for (qsizetype i = consecutive; i <= anchors.size() && glued; ++i)
+    for (qsizetype i = 0; i <= anchors.size() && glued; ++i)
     {
         const bool has_next = i < anchors.size();
         const qsizetype end = has_next ? anchors[i].chapter.offset : text.size();
