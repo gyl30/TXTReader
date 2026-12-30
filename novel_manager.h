@@ -8,6 +8,7 @@
 #include <QObject>
 #include <QString>
 
+#include "src/encoding/text_loader.h"
 #include "search_offsets.h"
 #include "book_document.h"
 #include "src/parser/legacy_progress.h"
@@ -65,6 +66,7 @@ class novel_manager : public QObject
     qint64 file_size_ = -1;    // 上次成功打开前的大小，只用来判断是否值得提前解析
     QString chapter_regex_;
     document_ptr document_;
+    std::unique_ptr<txtreader::encoding::text_hasher> hasher_;
 };
 
 #endif    // TXTREADER_NOVEL_MANAGER_H

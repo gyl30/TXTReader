@@ -1282,6 +1282,39 @@ class test_reader : public QObject
         QVERIFY(!result.document);
     }
 
+    void updated_book_matches_a_fresh_load_after_repeated_appends_and_rewrites()
+    {
+        novel_manager manager;
+        novel_load_result loaded;
+        connect(&manager, &novel_manager::file_loaded, this, [&](quint64, const auto& result) { loaded = result; });
+        const QString body = kSentence.repeated(100000);
+        const auto rule = txtreader::parser::default_chapter_regex();
+        quint64 id = 0;
+        const auto verify = [&](const QString& text)
+        {
+            loaded = {};
+            const QString path = write_file("serial-update.txt", text.toUtf8());
+            manager.load_file(++id, path, rule, {});
+            QVERIFY(loaded.document);
+            QString normalized = text;
+            normalized.replace("\r\n", "\n").replace('\r', '\n');
+            QCOMPARE(loaded.document->text, normalized);
+            const auto raw = QByteArray::fromRawData(reinterpret_cast<const char*>(normalized.constData()), normalized.size() * sizeof(QChar));
+            QCOMPARE(loaded.document->content_id, QString::fromLatin1(QCryptographicHash::hash(raw, QCryptographicHash::Sha1).toHex()));
+        };
+        QString text = QStringLiteral("第1章 开始\n") + body;
+        verify(text);
+        verify(text);
+        text += QStringLiteral("\r\n第2章 月色🛶\r\n");
+        verify(text);
+        text += body;
+        verify(text);
+        text[10] = u'云';
+        verify(text);
+        verify(text.left(1000));
+        verify(text);
+    }
+
     void rule_change_rechecks_large_file()
     {
         const auto body = kSentence.toUtf8().repeated(60000);

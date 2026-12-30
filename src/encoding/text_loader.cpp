@@ -251,6 +251,7 @@ class text_builder
     void restart()
     {
         matched_ = 0;
+        change_ = text_change::replaced;
         committed_ = 0;
         after_cr_ = false;
         at_start_ = true;
@@ -303,6 +304,10 @@ class text_builder
         {
             return;
         }
+        if (QStringView(text_).startsWith(QStringView(previous_).sliced(matched_)))
+        {
+            change_ = text_change::appended;
+        }
         QString merged;
         if (previous_.isDetached())
         {
@@ -318,7 +323,7 @@ class text_builder
         text_ = std::move(merged);
         previous_.clear();
         committed_ = text_.size();
-        if (with_hash_)
+        if (with_hash_ && change_ != text_change::appended)
         {
             hasher_ = std::make_unique<text_hasher>();
             worker.advance(*hasher_, text_);
@@ -333,11 +338,11 @@ class text_builder
         }
         if (previous_.isEmpty())
         {
-            return {std::move(text_), std::move(encoding), {}, false, std::move(hasher_)};
+            return {std::move(text_), std::move(encoding), {}, change_, std::move(hasher_)};
         }
-        const bool unchanged = matched_ == previous_.size();
+        const auto change = matched_ == previous_.size() ? text_change::unchanged : text_change::replaced;
         previous_.truncate(matched_);
-        return {std::move(previous_), std::move(encoding), {}, unchanged};
+        return {std::move(previous_), std::move(encoding), {}, change};
     }
 
    private:
@@ -358,6 +363,7 @@ class text_builder
     std::unique_ptr<text_hasher> hasher_;    // 与旧正文比较时为空，通常不需要重算
     qsizetype capacity_;
     bool with_hash_;
+    text_change change_ = text_change::replaced;
     qsizetype matched_ = 0;
     qsizetype committed_ = 0;    // text_ 中已整理的长度，正文一致时 text_ 只是暂存区
     bool after_cr_ = false;
@@ -691,7 +697,10 @@ static LoadedText read_text(QFile& file, const std::atomic_bool& cancelled, QStr
     {
         return not_plain_text();
     }
-    loaded.unchanged = !previous.isEmpty() && loaded.text == previous;
+    if (!previous.isEmpty() && loaded.text.startsWith(previous))
+    {
+        loaded.change = loaded.text.size() == previous.size() ? text_change::unchanged : text_change::appended;
+    }
     return loaded;
 }
 

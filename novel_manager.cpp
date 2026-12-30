@@ -19,18 +19,12 @@
 #include "src/encoding/text_loader.h"
 #include "src/parser/chapter_parser.h"
 
+using txtreader::encoding::text_change;
+using txtreader::encoding::text_hasher;
+
 novel_manager::novel_manager(QObject* parent) : QObject(parent) {}
 
 novel_manager::~novel_manager() { LOG_INFO("novel_manager destroyed"); }
-
-static QString compute_content_id(const QString& text, std::unique_ptr<txtreader::encoding::text_hasher> hasher, const std::atomic_bool& cancelled)
-{
-    if (!hasher)
-    {
-        hasher = std::make_unique<txtreader::encoding::text_hasher>();
-    }
-    return QString::fromLatin1(hasher->finish(text, cancelled).toHex());
-}
 
 void novel_manager::load_file(quint64 request_id, const QString& file_path, const QString& chapter_regex, const saved_progress& progress,
                               const std::atomic_bool& cancelled)
@@ -54,6 +48,7 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
         }
     }
     document_.reset();
+    auto hasher = std::move(hasher_);
 
     // 大文件只改了规则时，核对文件的同时按新规则解析旧正文，文件有变就作废。大小已变的不必尝试，大小相同的仍要逐字核对。
     constexpr qsizetype min_parallel_size = 1024 * 1024;
@@ -65,7 +60,7 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
         reparsed = std::async(txtreader::parser::parse_chapters, prior_text, chapter_regex, std::cref(stale));
     }
     auto loaded = txtreader::encoding::load_text_file(file_path, cancelled, std::move(prior_text), true);
-    stale = cancelled || !loaded.unchanged;
+    stale = cancelled || loaded.change != text_change::unchanged;
     if (reparsed.valid())
     {
         auto status = std::future_status::timeout;
@@ -98,9 +93,17 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
     }
 
     std::future<QString> content_id;
-    if (!loaded.unchanged)
+    if (loaded.change != text_change::unchanged)
     {
-        content_id = std::async(compute_content_id, text, std::move(loaded.hasher), std::cref(cancelled));
+        if (loaded.change == text_change::replaced)
+        {
+            hasher = std::move(loaded.hasher);
+        }
+        if (!hasher)
+        {
+            hasher = std::make_unique<text_hasher>();
+        }
+        content_id = std::async([&hasher, &text, &cancelled] { return QString::fromLatin1(hasher->finish(text, cancelled).toHex()); });
     }
     if (chapters.isEmpty())
     {
@@ -121,6 +124,7 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
     {
         return;
     }
+    hasher_ = std::move(hasher);
     file_path_ = file_path;
     file_size_ = file_size;
     chapter_regex_ = chapter_regex;

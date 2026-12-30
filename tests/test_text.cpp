@@ -278,7 +278,7 @@ class test_text : public QObject
         QCOMPARE(loaded.text, expected);
         QVERIFY(loaded.hasher);
         QCOMPARE(loaded.hasher->finish(loaded.text, false), encoding::text_hasher().finish(expected, false));
-        QVERIFY(encoding::load_text_file(path, false, loaded.text).unchanged);
+        QVERIFY(encoding::load_text_file(path, false, loaded.text).change == encoding::text_change::unchanged);
 
         const auto damaged = bytes + "\xF0\x9F";
         QVERIFY(write_file(path, damaged));
@@ -295,7 +295,7 @@ class test_text : public QObject
         QVERIFY(write_file(path, bytes));
         const auto expected = QString::fromUtf8(prefix + "\n" + body);
         QCOMPARE(encoding::load_text_file(path).text, expected);
-        QVERIFY(encoding::load_text_file(path, false, expected).unchanged);
+        QVERIFY(encoding::load_text_file(path, false, expected).change == encoding::text_change::unchanged);
         bytes.append('\0');
         QVERIFY(write_file(path, bytes));
         QVERIFY(!encoding::load_text_file(path).error.isEmpty());
@@ -424,7 +424,7 @@ class test_text : public QObject
         QCOMPARE(text, encoding::decode_text(bytes).text);
 
         const auto reopened = encoding::load_text_file(path, false, text);
-        QVERIFY(reopened.unchanged);
+        QVERIFY(reopened.change == encoding::text_change::unchanged);
         QCOMPARE(reopened.text, text);
 
         // 相当于文件在开头、中间、末尾被改写，以及增长和截短。
@@ -436,7 +436,7 @@ class test_text : public QObject
         for (const auto& previous : outdated)
         {
             const auto loaded = encoding::load_text_file(path, false, previous);
-            QVERIFY(!loaded.unchanged);
+            QVERIFY(loaded.change != encoding::text_change::unchanged);
             QCOMPARE(loaded.encoding, reopened.encoding);
             QVERIFY(loaded.text == text);
         }
@@ -459,7 +459,7 @@ class test_text : public QObject
                     previous.detach();
                 }
                 const auto loaded = encoding::load_text_file(path, false, std::move(previous), true);
-                QVERIFY(!loaded.unchanged);
+                QCOMPARE(loaded.change, text.startsWith(original) ? encoding::text_change::appended : encoding::text_change::replaced);
                 QCOMPARE(loaded.text, text);
                 QCOMPARE((loaded.hasher ? loaded.hasher->finish(loaded.text, false) : encoding::text_hasher().finish(loaded.text, false)), id);
                 QCOMPARE(original.size(), kSentence.size() * 120000);
@@ -504,7 +504,7 @@ class test_text : public QObject
         {
             const auto loaded = encoding::load_text_file(path, false, previous, true);
             QVERIFY(loaded.text == text);
-            QCOMPARE(loaded.unchanged, previous == text);
+            QCOMPARE(loaded.change == encoding::text_change::unchanged, previous == text);
             // 旧正文不一致后又换编码重读时，也会从头计算。
             QVERIFY(loaded.hasher || !previous.isEmpty() || bytes.size() <= kBlockSize);
             if (loaded.hasher)
@@ -544,7 +544,7 @@ class test_text : public QObject
             const auto loaded = encoding::load_text_file(path, true, text);
             QVERIFY(loaded.text.isEmpty());
             QVERIFY(loaded.error.isEmpty());
-            QVERIFY(!loaded.unchanged);
+            QVERIFY(loaded.change != encoding::text_change::unchanged);
         }
     }
 
