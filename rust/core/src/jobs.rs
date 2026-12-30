@@ -116,22 +116,31 @@ fn progress_index(text: &str) -> Vec<(usize, usize)> {
     units
 }
 
-fn index_and_hash(text: &str) -> (Vec<(usize, usize)>, String) {
-    const PARALLEL_BYTES: usize = 4 * 1024 * 1024;
-    let digest = || blake3::hash(text.as_bytes()).to_hex().to_string();
-    if text.len() < PARALLEL_BYTES {
-        return (progress_index(text), digest());
+// 后台任务只借用正文。系统无法再创建线程时仍可在当前线程完成开书。
+fn alongside<T: Send, U>(
+    text: &str,
+    worker: impl Fn(&str) -> T + Sync,
+    local: impl FnOnce() -> U,
+) -> (T, U) {
+    if text.len() < 4 * 1024 * 1024 {
+        return (worker(text), local());
     }
     std::thread::scope(|scope| {
-        let worker = std::thread::Builder::new().spawn_scoped(scope, digest);
-        let units = progress_index(text);
-        let hash = match worker {
+        let task = std::thread::Builder::new().spawn_scoped(scope, || worker(text));
+        let value = local();
+        let result = match task {
             Ok(handle) => handle
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-            Err(_) => digest(),
+            Err(_) => worker(text),
         };
-        (units, hash)
+        (result, value)
+    })
+}
+
+fn index_and_hash(text: &str) -> (Vec<(usize, usize)>, String) {
+    alongside(text, progress_index, || {
+        blake3::hash(text.as_bytes()).to_hex().to_string()
     })
 }
 
@@ -262,23 +271,31 @@ impl OpenRequest {
         }
     }
 
+    fn chapters(&mut self, text: &str) -> Result<Vec<Chapter>, BookError> {
+        match Book::saved_chapters(text, &self.rule) {
+            Err(BookError::Rule(_) | BookError::TooManyChapters)
+                if !self.rule.is_empty() && !matches!(self.intent, OpenIntent::ChangeRule) =>
+            {
+                self.rule.clear();
+                Book::saved_chapters(text, "")
+            }
+            result => result,
+        }
+    }
+
     pub fn run<Index>(mut self, index: impl FnOnce(&str) -> Index) -> OpenResult<Index> {
-        let result = Book::open(&self.path, &self.rule, self.encoding)
-            .or_else(|err| match err {
-                BookError::Rule(_) | BookError::TooManyChapters
-                    if !self.rule.is_empty() && !matches!(self.intent, OpenIntent::ChangeRule) =>
-                {
-                    self.rule.clear();
-                    Book::open(&self.path, &self.rule, self.encoding)
-                }
-                _ => Err(err),
-            })
-            .map(|book| {
-                let text = book.text.as_str();
-                let index = index(text);
-                let (units, digest) = index_and_hash(text);
-                (Document::with_units(book, units), digest, index)
-            });
+        let result = Book::read_text(&self.path, self.encoding).and_then(|(text, encoding)| {
+            let ((units, digest), chapters) =
+                alongside(&text, index_and_hash, || self.chapters(&text));
+            let chapters = chapters?;
+            let index = index(&text);
+            let book = Book {
+                text,
+                encoding,
+                chapters,
+            };
+            Ok((Document::with_units(book, units), digest, index))
+        });
         OpenResult {
             request: self,
             result,
@@ -437,6 +454,26 @@ mod tests {
             Some(&(text.len(), text.encode_utf16().count()))
         );
         assert_eq!(units, progress_index(&text));
+    }
+
+    #[test]
+    fn invalid_saved_rule_falls_back_to_the_same_text_and_progress() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let text =
+            "第1章 夜航\n".to_owned() + &"江上明月🌙\n".repeat(300_000) + "第2章 渡口\n尾声。";
+        std::fs::write(file.path(), &text).unwrap();
+        let request = OpenRequest::with_rule(file.path().to_owned(), "[".into(), None);
+        let opened = request.run(str::len);
+        assert!(opened.request.rule.is_empty());
+        let (book, digest, bytes) = opened.result.unwrap();
+        assert_eq!(book.chapters.len(), 2);
+        assert_eq!(book.chapters[1].title, "第2章 渡口");
+        assert_eq!(bytes, text.len());
+        assert_eq!(digest, blake3::hash(text.as_bytes()).to_hex().as_str());
+        assert_eq!(
+            book.units.last(),
+            Some(&(bytes, text.encode_utf16().count()))
+        );
     }
 
     #[test]

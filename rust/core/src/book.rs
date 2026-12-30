@@ -81,6 +81,23 @@ impl Book {
         rule: &str,
         encoding: Option<&'static Encoding>,
     ) -> Result<Self, BookError> {
+        let (text, encoding) = Self::read_text(path, encoding)?;
+        let chapters = Self::saved_chapters(&text, rule)?;
+        Ok(Self {
+            text,
+            encoding,
+            chapters,
+        })
+    }
+
+    pub(crate) fn saved_chapters(text: &str, rule: &str) -> Result<Vec<Chapter>, BookError> {
+        index::collect_chapters(text, rule::Rule::Saved(rule))
+    }
+
+    pub(crate) fn read_text(
+        path: &Path,
+        encoding: Option<&'static Encoding>,
+    ) -> Result<(String, &'static str), BookError> {
         if !path.metadata()?.is_file() {
             return Err(BookError::Binary);
         }
@@ -102,12 +119,7 @@ impl Book {
             }
             text = text.replace("\r\n", "\n").replace('\r', "\n");
         }
-        let chapters = index::collect_chapters(&text, rule::Rule::Saved(rule))?;
-        Ok(Self {
-            text,
-            encoding,
-            chapters,
-        })
+        Ok((text, encoding))
     }
 }
 
