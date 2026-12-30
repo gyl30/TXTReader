@@ -113,6 +113,7 @@ cargo test --release --locked -p txtreader-core --lib desktop::tests::perf::high
 
 ```sh
 python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --rounds 5 --sizes 1 10 100 > samples.jsonl
+python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --open-only --sizes 100 128 --crlf
 python3 rust/tests/desktop_bench.py target/release/txtreader-slint \
     --startup-only --rounds 10 --stdin null > startup.jsonl
 ```
@@ -121,12 +122,15 @@ python3 rust/tests/desktop_bench.py target/release/txtreader-slint \
 
 默认生成 1、10、100 MB 的 UTF-8 中文样书，每章 10,000 字节。每个样本独立启动进程，使用空白配置和独立的缓存目录。每轮反转程序顺序。脚本将同一文件从欢迎页拖入每个程序，核对窗口标题和正文像素，再按 `j` 检查正文变化。每次尝试输出一行 JSON，失败行带有 `error`，任何失败都会让命令以非零状态退出。
 
+可用 `--sizes 128` 测试 128 MB（128,000,000 字节）。`--crlf` 将样书换行改为 CRLF，减少章末填充以保持文件大小不变。`--open-only` 在正文出现半秒后采样并退出，不能同时测量滚动或搜索。
+
 | 字段 | 含义 |
 | --- | --- |
 | `map_ms` | 从创建进程到主窗口映射的毫秒数。此时界面可能仍在绘制 |
 | `welcome_ms` | 从创建进程到首次检测到欢迎页工具栏的毫秒数，包含约 4 毫秒间隔的轮询和截图耗时 |
 | `welcome_mib` | 检测到工具栏 0.8 秒后，应用及其子进程的 RSS 之和，单位 MiB |
 | `open_ms` | 从释放鼠标到标题为书名且正文可见的毫秒数 |
+| `open_rss_mib`、`peak_rss_mib` | 仅在 `--open-only` 下记录主进程采样时的 RSS 和自启动以来的峰值 RSS（Linux `VmHWM`），单位 MiB |
 | `rss_mib` | 空闲时应用及其子进程的 RSS 之和，单位 MiB。共享页可能重复计数 |
 | `post_open_pct` | 正文出现 3.3 秒后采样约 1 秒的进程树 CPU 占用率，包含滚动条淡出等短时开销。与旧版脚本的 `idle_pct` 对应 |
 | `idle_pct` | 正文出现 6 秒后采样约 2 秒的进程树 CPU 占用率。两项 CPU 指标均以 100% 表示一颗逻辑核心 |

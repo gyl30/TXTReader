@@ -16,14 +16,18 @@ from Xlib.ext import xtest
 import desktop
 
 
-def novel(root, mb, search=False):
+def novel(root, mb, search=False, crlf=False):
     path = root / f"江上夜航-{mb}MB.txt"
+    newline = b"\r\n" if crlf else b"\n"
+    body = BODY.replace(b"\n", newline)
     with path.open("wb") as out:
         for chapter in range(1, 100 * mb + 1):
-            title = f"第{chapter}章 江上夜航\n".encode()
+            title = f"第{chapter}章 江上夜航".encode() + newline
             out.write(title)
-            text = BODY + b"moon" if search and chapter == 100 * mb else BODY
-            out.write(text.ljust(9999 - len(title)) + b"\n")
+            text = body + b"moon" if search and chapter == 100 * mb else body
+            out.write(text.ljust(10000 - len(title) - len(newline)) + newline)
+    if path.stat().st_size != mb * 1_000_000:
+        raise ValueError("样书大小不符合预期")
     return path
 
 
@@ -142,7 +146,7 @@ def welcome(window, proc, start):
                 welcome_mib=round(rss / 2**20, 1), processes=len(pids))
 
 
-def read_book(server, window, proc, book, scroll_steps):
+def read_book(server, window, proc, book, args):
     title = server.intern_atom("_NET_WM_NAME")
 
     def loaded():
@@ -172,6 +176,13 @@ def read_book(server, window, proc, book, scroll_steps):
     window.set_input_focus(X.RevertToParent, X.CurrentTime)
     xtest.fake_input(server, X.MotionNotify, x=1220, y=870)
     server.sync()
+    open_ms = round((opened - drop) * 1000, 1)
+    if args.open_only:
+        sleep(0.5)
+        status = Path(f"/proc/{proc.pid}/status").read_text().splitlines()
+        peak_kib = next(int(line.split()[1]) for line in status if line.startswith("VmHWM:"))
+        return dict(open_ms=open_ms, open_rss_mib=round(proc.memory_info().rss / 2**20, 1),
+                    peak_rss_mib=round(peak_kib / 1024, 1))
     # Wait for the chapter notice to close before sampling CPU usage.
     sleep(max(0, opened + 3.3 - monotonic()))
     pids, post_open, _ = cpu_sample(proc, 1)
@@ -180,12 +191,12 @@ def read_book(server, window, proc, book, scroll_steps):
     if pids != idle_pids:
         raise RuntimeError("两次 CPU 采样之间子进程发生变化")
     delays = []
-    for i in range(scroll_steps):
+    for i in range(args.scroll_steps):
         if i:
             sleep(0.13)
         delays.append(scroll_once(server, proc, window, "jk"[i % 2]))
     result = dict(
-        open_ms=round((opened - drop) * 1000, 1),
+        open_ms=open_ms,
         rss_mib=round(rss / 2**20, 1), processes=len(pids),
         post_open_pct=post_open, idle_pct=idle,
         scroll_ms=delays[0],
@@ -211,7 +222,7 @@ def sample(server, binary, book, args):
             if book is None:
                 result = welcome(window, proc, start)
             else:
-                result = read_book(server, window, proc, book, args.scroll_steps)
+                result = read_book(server, window, proc, book, args)
                 if args.search:
                     result["tail_ms"] = search_once(server, proc, window, "moon")
                     result["common_ms"] = search_once(server, proc, window, "00")
@@ -234,17 +245,19 @@ def main():
     parser.add_argument("--rounds", type=int, default=5)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--startup-only", action="store_true", help="只测窗口映射、欢迎页工具栏显示及内存")
-    mode.add_argument("--sizes", type=int, nargs="+", choices=(1, 10, 100), default=(1, 10, 100))
+    mode.add_argument("--sizes", type=int, nargs="+", choices=(1, 10, 100, 128), default=(1, 10, 100))
+    parser.add_argument("--open-only", action="store_true", help="只测窗口映射、开书和主进程内存")
+    parser.add_argument("--crlf", action="store_true", help="使用 CRLF 换行，保持样书字节数不变")
     parser.add_argument("--stdin", choices=("inherit", "null", "pipe"), default="inherit")
     parser.add_argument("--scroll-steps", type=int)
     parser.add_argument("--search", action="store_true", help="滚动后测量书尾词和常见词的首次高亮")
     args = parser.parse_args()
-    if args.startup_only and args.search:
-        parser.error("--startup-only 不能与 --search 同时使用")
+    if args.startup_only and (args.open_only or args.crlf):
+        parser.error("--startup-only 不能与 --open-only 或 --crlf 同时使用")
+    if (args.startup_only or args.open_only) and (args.search or args.scroll_steps is not None):
+        parser.error("单测启动或开书时不能同时测量搜索或滚动")
     if args.scroll_steps is None:
         args.scroll_steps = 1
-    elif args.startup_only:
-        parser.error("--startup-only 不能与 --scroll-steps 同时使用")
     elif args.scroll_steps < 1:
         parser.error("--scroll-steps 必须为正数")
     if args.rounds < 1:
@@ -269,11 +282,15 @@ def main():
     failed = 0
     server = display.Display()
     with tempfile.TemporaryDirectory() as root:
-        books = {0: None} if args.startup_only else {size: novel(Path(root), size, args.search) for size in args.sizes}
+        books = {0: None} if args.startup_only else {
+            size: novel(Path(root), size, args.search, args.crlf) for size in args.sizes
+        }
         for run in range(args.rounds):
             for size, book in books.items():
                 for binary in args.binaries:
                     row = dict(binary=binary.name, mb=size, run=run + 1, stdin=args.stdin)
+                    if args.crlf:
+                        row["crlf"] = True
                     try:
                         row.update(sample(server, binary.resolve(), book, args))
                     except Exception as exc:
