@@ -1523,6 +1523,27 @@ fn pixel_scroll_ignores_horizontal_or_invalid_input_and_bounds_large_deltas() {
 }
 
 #[test]
+fn reopening_restores_a_partially_scrolled_first_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = novel(dir.path());
+    for pixels in [35.5, 0.] {
+        let mut reader = session(dir.path());
+        reader.dispatch(Open(path.clone()));
+        reader.dispatch(Home);
+        reader.dispatch(ScrollPixels(pixels));
+        let page = reader.screen();
+        assert_eq!(reader.recent()[0].position, 0);
+        assert_eq!(page.scroll_y, pixels as f32);
+        drop(reader);
+
+        let mut reopened = session(dir.path());
+        reopened.dispatch(Open(path.clone()));
+        assert_eq!(reopened.screen().body, page.body);
+        assert_eq!(reopened.screen().scroll_y, page.scroll_y);
+    }
+}
+
+#[test]
 fn keyboard_scroll_counts_pixels_through_chapter_and_paragraph_space() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("夜航.txt");

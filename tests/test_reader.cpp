@@ -264,6 +264,7 @@ class test_reader : public QObject
         QFETCH(int, sentences);
         const QString path = write_book("restore.txt", 40, sentences);
         txtreader::parser::ChapterPosition left;
+        QImage page;
         {
             reader r;
             r.open_and_wait(path);
@@ -272,6 +273,7 @@ class test_reader : public QObject
             r.view->verticalScrollBar()->setValue(r.view->verticalScrollBar()->value() + 333);
             r.settle();
             left = r.view->reading_position();
+            page = r.view->viewport()->grab().toImage();
             emit r.window->save_progress_requested();
         }
         QVERIFY(left.chapter_index >= 20);
@@ -281,6 +283,7 @@ class test_reader : public QObject
             r.open_and_wait(path);
             QCOMPARE(r.view->reading_position().chapter_index, left.chapter_index);
             QCOMPARE(r.view->reading_position().offset, left.offset);
+            QCOMPARE(r.view->viewport()->grab().toImage(), page);
             emit r.window->save_progress_requested();
         }
     }
