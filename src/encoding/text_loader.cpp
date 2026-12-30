@@ -9,6 +9,11 @@
 #include <optional>
 #include <utility>
 
+#ifdef TXTREADER_HAS_OPENSSL
+#include <openssl/evp.h>
+#endif
+
+#include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
 #include <QSemaphore>
@@ -193,6 +198,78 @@ static QByteArray hash_block(const QString& text, qsizetype offset)
     return QByteArray::fromRawData(bytes.data(), std::min(kHashBlockSize, bytes.size()));
 }
 
+// 内容标识兼容已有阅读记录。只对快照取摘要，让原状态可继续处理追加章节。
+class text_hasher::digest
+{
+   public:
+    void add(const QByteArray& bytes)
+    {
+#ifdef TXTREADER_HAS_OPENSSL
+        if (context_)
+        {
+            if (EVP_DigestUpdate(context_.get(), bytes.constData(), bytes.size()) != 1)
+            {
+                failed_ = true;
+                context_.reset();
+            }
+            return;
+        }
+#endif
+        qt_.addData(bytes);
+    }
+
+    QByteArray result() const
+    {
+#ifdef TXTREADER_HAS_OPENSSL
+        if (failed_)
+        {
+            return {};
+        }
+        if (context_)
+        {
+            Context snapshot(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+            unsigned char bytes[EVP_MAX_MD_SIZE];
+            unsigned int size = 0;
+            if (snapshot && EVP_MD_CTX_copy_ex(snapshot.get(), context_.get()) == 1 && EVP_DigestFinal_ex(snapshot.get(), bytes, &size) == 1)
+            {
+                return QByteArray(reinterpret_cast<const char*>(bytes), size);
+            }
+            return {};
+        }
+#endif
+        return qt_.result();
+    }
+
+    void restart_with_qt()
+    {
+#ifdef TXTREADER_HAS_OPENSSL
+        context_.reset();
+        failed_ = false;
+#endif
+        qt_.reset();
+    }
+
+   private:
+#ifdef TXTREADER_HAS_OPENSSL
+    using Context = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
+    static Context start()
+    {
+        Context ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+        if (ctx && EVP_DigestInit_ex(ctx.get(), EVP_sha1(), nullptr) != 1)
+        {
+            ctx.reset();
+        }
+        return ctx;
+    }
+    Context context_ = start();
+    bool failed_ = false;
+#endif
+    QCryptographicHash qt_{QCryptographicHash::Sha1};
+};
+
+text_hasher::text_hasher() : hash_(std::make_unique<digest>()) {}
+text_hasher::~text_hasher() = default;
+
 // 每次解码只保留一块待计算的数据。退出解码循环时先等这一块完成，再交出或丢弃摘要。
 class text_hasher::worker
 {
@@ -211,7 +288,7 @@ class text_hasher::worker
         hasher.hashed_bytes_ += block.size();
         pool_.start([this, &hasher]()
         {
-            hasher.hash_.addData(chunk_);
+            hasher.hash_->add(chunk_);
             ready_.release();
         });
     }
@@ -224,16 +301,28 @@ class text_hasher::worker
 
 QByteArray text_hasher::finish(const QString& text, const std::atomic_bool& cancelled)
 {
-    for (QByteArray block = hash_block(text, hashed_bytes_); !block.isEmpty(); block = hash_block(text, hashed_bytes_))
+    const auto complete = [&]() -> QByteArray
     {
-        if (cancelled)
+        for (QByteArray block = hash_block(text, hashed_bytes_); !block.isEmpty(); block = hash_block(text, hashed_bytes_))
         {
-            return {};
+            if (cancelled)
+            {
+                return {};
+            }
+            hash_->add(block);
+            hashed_bytes_ += block.size();
         }
-        hash_.addData(block);
-        hashed_bytes_ += block.size();
+        return hash_->result();
+    };
+    const auto id = complete();
+    if (!id.isEmpty() || cancelled)
+    {
+        return id;
     }
-    return hash_.result();
+    // 加速库中途失败时，丢弃部分状态并重新计算整个正文。
+    hash_->restart_with_qt();
+    hashed_bytes_ = 0;
+    return complete();
 }
 
 static LoadedText not_plain_text() { return {{}, {}, QStringLiteral("请选择普通文本文件")}; }

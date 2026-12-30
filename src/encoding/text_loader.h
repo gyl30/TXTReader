@@ -6,7 +6,6 @@
 #include <string>
 
 #include <QByteArray>
-#include <QCryptographicHash>
 #include <QString>
 
 namespace txtreader
@@ -19,12 +18,15 @@ class text_hasher
 {
    public:
     class worker;
+    text_hasher();
+    ~text_hasher();
 
     // 算完剩余部分，取消时返回空。下一次调用前必须确认旧正文是新正文的完整前缀。
     QByteArray finish(const QString& text, const std::atomic_bool& cancelled);
 
    private:
-    QCryptographicHash hash_{QCryptographicHash::Sha1};
+    class digest;
+    std::unique_ptr<digest> hash_;
     qsizetype hashed_bytes_ = 0;
 };
 

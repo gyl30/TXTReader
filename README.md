@@ -30,7 +30,7 @@ cargo run --release --locked -- "小说.txt"
 
 C++ 版与 Rust 版都读取不超过 128 MiB 的本地普通文件。空白文本及解码后包含空字符的输入会提示错误。
 
-准备支持 C++17 的编译器、CMake、Qt 6（Widgets、Core、Svg 和 Test）、Boost.Locale 1.83 或更新版本、Iconv 和 uchardet。已有 CMake 构建不依赖 Rust。
+准备支持 C++17 的编译器、CMake、Qt 6（Widgets、Core、Svg 和 Test）、Boost.Locale 1.83 或更新版本、Iconv 和 uchardet。CMake 检测到 OpenSSL 1.1 或更高版本时，会使用 libcrypto 加速书籍内容标识的计算。未安装时使用 Qt，阅读记录兼容。C++ 构建不依赖 Rust。
 
 ```sh
 cmake -S . -B build -DTXTREADER_BUILD_TESTS=ON

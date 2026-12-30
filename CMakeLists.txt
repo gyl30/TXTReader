@@ -23,6 +23,7 @@ message(STATUS "Found Boost:    V${Boost_VERSION} (in ${Boost_DIR})")
 
 find_package(Iconv REQUIRED)
 find_package(ICU QUIET COMPONENTS uc)
+find_package(OpenSSL 1.1 QUIET COMPONENTS Crypto)
 
 find_package(uchardet REQUIRED)
 message(STATUS "Found uchardet: V${uchardet_VERSION} (in ${uchardet_DIR})")
@@ -53,6 +54,11 @@ target_link_libraries(encoding_detector
     uchardet::libuchardet
     ${Boost_LIBRARIES}
 )
+
+if(OpenSSL_FOUND)
+    target_link_libraries(encoding_detector PRIVATE OpenSSL::Crypto)
+    target_compile_definitions(encoding_detector PRIVATE TXTREADER_HAS_OPENSSL)
+endif()
 
 if(ICU_FOUND)
     target_link_libraries(encoding_detector PRIVATE ICU::uc)
