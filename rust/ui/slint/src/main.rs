@@ -952,7 +952,7 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     if ui.window().is_fullscreen() != s.fullscreen {
         ui.window().set_fullscreen(s.fullscreen);
     }
-    ui.set_ticking(s.scrolling || s.dynamic || model.borrow().busy());
+    ui.set_ticking(s.scrolling || s.dynamic || model.borrow().needs_timer());
 
     if theme_changed {
         #[cfg(all(feature = "tray", target_os = "linux"))]
@@ -1110,11 +1110,11 @@ fn main() -> Result<(), slint::PlatformError> {
             WindowAction::Maximize => window.set_maximized(!window.is_maximized()),
         }
     });
-    let state = Rc::new(RefCell::new(Desktop::new()));
     let weak = ui.as_weak();
-    state.borrow().on_theme_change(move || {
+    let desktop = Desktop::new(move || {
         let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_command(Command::Tick));
     });
+    let state = Rc::new(RefCell::new(desktop));
     ui.set_row_width(toolbar::TEXT_WIDTH as f32);
     #[cfg(all(feature = "tray", target_os = "linux"))]
     let tray = {

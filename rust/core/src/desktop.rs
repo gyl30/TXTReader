@@ -284,18 +284,21 @@ impl Default for Desktop {
 }
 
 impl Desktop {
-    pub fn new() -> Self {
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
         let mut desktop = Self::default();
+        desktop.on_wake(wake);
         if let Some(path) = std::env::args_os().nth(1) {
             desktop.dispatch(Action::Open(path.into()));
         }
         desktop
     }
 
-    /// Wake idle event loops when the system appearance changes.
-    pub fn on_theme_change(&self, wake: impl Fn() + Send + Sync + 'static) {
+    fn on_wake(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        let wake = Arc::new(wake);
+        self.opening.wake = Some(wake.clone());
+        self.searches.on_ready(wake.clone());
         if let Some(monitor) = &self.system_theme {
-            monitor.on_change(wake);
+            monitor.on_change(move || wake());
         }
     }
 
@@ -372,7 +375,7 @@ impl Desktop {
         self.clear_pending = false;
         self.prefix = None;
         self.scroll = None;
-        self.searches = Searches::default();
+        self.searches.cancel();
         self.tab = if reading.is_some() {
             Tab::Chapters
         } else {
@@ -1027,15 +1030,23 @@ impl Desktop {
     }
 
     fn pending_work(&self) -> bool {
-        self.opening.busy()
-            || self.searches.busy()
-            || self.needs_reflow()
-            || self.store.as_ref().is_some_and(history::Autosave::busy)
+        self.opening.busy() || self.searches.busy() || self.pending_layout_or_save()
+    }
+
+    fn pending_layout_or_save(&self) -> bool {
+        self.needs_reflow() || self.store.as_ref().is_some_and(history::Autosave::busy)
     }
 
     pub fn busy(&self) -> bool {
-        self.pending_work()
-            || self.feedback.is_some()
+        self.pending_work() || self.timer_pending()
+    }
+
+    pub fn needs_timer(&self) -> bool {
+        self.pending_layout_or_save() || self.timer_pending()
+    }
+
+    fn timer_pending(&self) -> bool {
+        self.feedback.is_some()
             || self.sidebar_save_at.is_some()
             || self
                 .system_theme

@@ -6,16 +6,17 @@ use crate::{
 use encoding_rs::Encoding;
 use std::{
     path::PathBuf,
-    sync::{Arc, OnceLock},
-    thread::JoinHandle,
+    sync::{Arc, OnceLock, mpsc},
 };
 
-type Task<T> = Box<dyn FnOnce() -> T + Send + Sync>;
+type Task<T> = Box<dyn FnOnce() -> T + Send>;
+pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// At most one worker and one replacement per operation. Superseded results
 /// never reach the view, even if a worker completes before its next poll.
 pub struct Latest<T> {
-    worker: Option<std::io::Result<JoinHandle<T>>>,
+    worker: Option<mpsc::Receiver<Result<T, &'static str>>>,
+    pub(crate) wake: Option<Wake>,
     next: Option<Task<T>>,
 }
 
@@ -23,6 +24,7 @@ impl<T> Default for Latest<T> {
     fn default() -> Self {
         Self {
             worker: None,
+            wake: None,
             next: None,
         }
     }
@@ -32,32 +34,43 @@ impl<T: Send + 'static> Latest<T> {
     pub fn busy(&self) -> bool {
         self.worker.is_some()
     }
-    pub fn submit(&mut self, job: impl FnOnce() -> T + Send + Sync + 'static) {
+    pub fn submit(&mut self, job: impl FnOnce() -> T + Send + 'static) {
         if self.busy() {
             self.next = Some(Box::new(job));
+            // A cancelled search may have finished while there was no query to poll.
+            self.poll();
         } else {
             self.start(Box::new(job));
         }
     }
 
     fn start(&mut self, job: Task<T>) {
-        self.worker = Some(std::thread::Builder::new().spawn(job));
+        let (tx, rx) = mpsc::channel();
+        self.worker = Some(rx);
+        let wake = self.wake.clone();
+        let started = std::thread::Builder::new().spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                .map_err(|_| "后台任务中断");
+            if tx.send(result).is_ok()
+                && let Some(wake) = wake
+            {
+                wake();
+            }
+        });
+        if started.is_err()
+            && let Some(wake) = &self.wake
+        {
+            wake();
+        }
     }
 
     pub fn poll(&mut self) -> Option<Result<T, &'static str>> {
-        if self
-            .worker
-            .as_ref()?
-            .as_ref()
-            .is_ok_and(|handle| !handle.is_finished())
-        {
-            return None;
-        }
-        let result = self
-            .worker
-            .take()?
-            .map_err(|_| "无法启动后台任务")
-            .and_then(|handle| handle.join().map_err(|_| "后台任务中断"));
+        let result = match self.worker.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Err("无法启动后台任务"),
+        };
+        self.worker = None;
         if let Some(job) = self.next.take() {
             self.start(job);
             return None;
@@ -293,7 +306,11 @@ impl Searches {
         self.pending.is_some()
     }
 
-    fn cancel(&mut self) {
+    pub(crate) fn on_ready(&mut self, wake: Wake) {
+        self.jobs.wake = Some(wake);
+    }
+
+    pub(crate) fn cancel(&mut self) {
         self.pending = None;
         self.jobs.next = None;
     }
@@ -359,6 +376,21 @@ mod tests {
             assert_eq!(book.percent(at), expected);
             assert_eq!(book.offset_at((expected / 100.) as f32), offset);
         }
+    }
+
+    #[test]
+    fn interrupted_job_wakes_the_reader_and_allows_retry() {
+        let (tx, rx) = mpsc::channel();
+        let mut jobs = Latest {
+            wake: Some(Arc::new(move || tx.send(()).unwrap())),
+            ..Default::default()
+        };
+        jobs.submit(|| panic!("interrupted"));
+        rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(jobs.poll(), Some(Err("后台任务中断")));
+        jobs.submit(|| 42);
+        rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(jobs.poll(), Some(Ok(42)));
     }
 
     #[test]

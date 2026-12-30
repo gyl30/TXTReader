@@ -54,6 +54,38 @@ fn novel(dir: &Path) -> PathBuf {
 }
 
 #[test]
+fn open_and_search_finish_without_periodic_ticks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("异步.txt");
+    std::fs::write(&path, "江水东流。\n".repeat(30000) + "最后一行").unwrap();
+    let mut d = session(dir.path());
+    let (tx, rx) = std::sync::mpsc::channel();
+    d.on_wake(move || tx.send(()).unwrap());
+    let wait = || rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+
+    d.0.dispatch(Open(novel(dir.path())));
+    d.0.dispatch(Open(path));
+    assert!(!d.needs_timer());
+    while !d.screen().loaded {
+        wait();
+        d.0.dispatch(Tick);
+    }
+    assert_eq!(d.screen().title, "异步");
+
+    d.0.dispatch(Search("流".into()));
+    d.0.dispatch(Search(String::new()));
+    wait();
+    d.0.dispatch(Tick);
+    assert!(d.screen().highlights.is_empty());
+    d.0.dispatch(Search("最后一行".into()));
+    wait();
+    d.0.dispatch(Tick);
+    let screen = d.screen();
+    assert_eq!(screen.search_label, "1 / 1");
+    assert_eq!(&screen.body[screen.highlights[0].clone()], "最后一行");
+}
+
+#[test]
 fn dropping_non_txt_keeps_the_book_and_does_not_restrict_manual_open() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());
