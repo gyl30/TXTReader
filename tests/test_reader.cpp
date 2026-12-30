@@ -3054,6 +3054,32 @@ class test_reader : public QObject
         }
     }
 
+    void scrolling_matches_a_full_repaint_in_both_directions()
+    {
+        if (QGuiApplication::platformName() != "offscreen")
+        {
+            QSKIP("需要 offscreen 平台读取已上屏的画面");
+        }
+        reader r;
+        r.open_and_wait(write_book("scroll-repaint.txt", 3, 200));
+        QWidget* viewport = r.view->viewport();
+        const auto image = [&]
+        {
+            const auto origin = viewport->mapTo(r.window, QPoint());
+            return r.window->screen()->grabWindow(r.window->winId(), origin.x(), origin.y(), viewport->width(), viewport->height()).toImage();
+        };
+        auto* bar = r.view->verticalScrollBar();
+        for (int y : {500, 501, 524, 607, 603, 577, 512, 0})
+        {
+            bar->setValue(y);
+            QCoreApplication::sendPostedEvents(r.window, QEvent::UpdateRequest);
+            const auto scrolled = image();
+            QVERIFY(!scrolled.isNull());
+            viewport->repaint();
+            QCOMPARE(image(), scrolled);
+        }
+    }
+
     void automatic_scrolling_with_dynamic_background_keeps_the_reading_position()
     {
         reader r;

@@ -52,11 +52,17 @@ void novel_view::set_reading_style(const reading_style& style)
     style_.font.setStyleName({});
     style_.font.setWeight(QFont::Light);
     style_.font.setLetterSpacing(QFont::AbsoluteSpacing, style.letter_spacing);
+    update_column();
     relayout_and_redraw();
 }
 
 void novel_view::set_background(const reading_background& background)
 {
+    if (background_.color == background.color && background_.text == background.text && background_.heading == background.heading &&
+        background_.highlight == background.highlight && background_.highlighted_text == background.highlighted_text)
+    {
+        return;
+    }
     background_ = background;
     viewport()->update();
 }
@@ -120,7 +126,6 @@ void novel_view::relayout_and_redraw()
 {
     const ChapterPosition anchor = reading_position();
     const qreal offset = scroll_top() - std::ceil(layout_.line_top(anchor, 0));
-    update_column();
     layout_.set_style(style_, column_width_);
     update_scrollbar(std::ceil(layout_.line_top(anchor, viewport()->height())) + offset);
     refresh_viewport();
@@ -209,8 +214,11 @@ void novel_view::paintEvent(QPaintEvent* event)
     QPainter painter(viewport());
     painter.setRenderHint(QPainter::TextAntialiasing);
     // 字形和高亮的边缘可能跨越不足一个像素的行界。
-    const QRect visible_rect = event->rect().adjusted(0, -2, 0, 2);
-    painter.fillRect(visible_rect, background_.color);
+    painter.fillRect(event->rect(), background_.color);
+    // 窗口边条会留下与视口等高的脏区。空白边距只需涂底色。
+    const int margin = qMax(0, int(column_left_) / 2);
+    const auto column = viewport()->rect().adjusted(margin, 0, -margin, 0);
+    const QRect visible_rect = event->region().intersected(column).boundingRect().adjusted(0, -2, 0, 2);
     const qreal scroll_y = scroll_top();
     const qreal top = scroll_y + visible_rect.top();
     const qreal bottom = scroll_y + visible_rect.bottom();

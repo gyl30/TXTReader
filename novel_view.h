@@ -36,7 +36,6 @@ class novel_view : public QAbstractScrollArea
     void clear_content();
     void prepend_chapter_content(int chapter_index, const txtreader::parser::ChapterText& content, bool has_heading);
     void append_chapter_content(int chapter_index, const txtreader::parser::ChapterText& content, bool has_heading);
-    void relayout_and_redraw();
 
     [[nodiscard]] bool is_chapter_displayed(int chapter_index) const;
     [[nodiscard]] int first_displayed_chapter_index() const;
@@ -73,6 +72,7 @@ class novel_view : public QAbstractScrollArea
 
    private:
     void update_column();
+    void relayout_and_redraw();
     void refresh_viewport();
     [[nodiscard]] txtreader::parser::TextLine line_at(qreal y) const;
     bool scroll_to(const txtreader::parser::ChapterPosition& position, qreal offset);
