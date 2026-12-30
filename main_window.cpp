@@ -361,6 +361,16 @@ void main_window::closeEvent(QCloseEvent* event)
     }
 }
 
+bool main_window::event(QEvent* event)
+{
+    if (event->type() == QEvent::ApplicationFontChange)
+    {
+        // Qt 先通知顶层窗口，再更新继承的字体。等传播结束后刷新样式表中的字体和布局。
+        QTimer::singleShot(0, this, &main_window::apply_theme);
+    }
+    return QMainWindow::event(event);
+}
+
 void main_window::changeEvent(QEvent* event)
 {
     if (event->type() == QEvent::WindowStateChange)

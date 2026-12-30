@@ -8,6 +8,7 @@
 #include <QLineEdit>
 #include <QRawFont>
 #include <QResizeEvent>
+#include <QTimer>
 
 #include "plain_text.h"
 #include "theme_icons.h"
@@ -160,7 +161,7 @@ bool reader_toolbar::event(QEvent* event)
     }
     if (text_width_ > 0 && (event->type() == QEvent::FontChange || event->type() == QEvent::ScreenChangeInternal))
     {
-        update_metrics();
+        QTimer::singleShot(0, this, &reader_toolbar::update_metrics);
     }
     return handled;
 }
