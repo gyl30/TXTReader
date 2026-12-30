@@ -165,22 +165,21 @@ void settings_manager::save_progress(const QString& file_path, const QString& co
     LOG_INFO("progress saved {} offset {}", file_path.toStdString(), text_offset);
 }
 
-saved_progress settings_manager::load_progress(const QString& file_path)
+static saved_progress read_progress(const QSettings& settings, const QString& file_path)
 {
-    settings_.sync();
     saved_progress progress;
     const QString prefix = progress_group(file_path) + '/';
-    if (settings_.contains(prefix + kLastTextOffset))
+    if (settings.contains(prefix + kLastTextOffset))
     {
-        progress.text_offset = static_cast<qsizetype>(settings_.value(prefix + kLastTextOffset).toLongLong());
+        progress.text_offset = static_cast<qsizetype>(settings.value(prefix + kLastTextOffset).toLongLong());
     }
-    else if (settings_.contains(prefix + kLastChapterIndex))
+    else if (settings.contains(prefix + kLastChapterIndex))
     {
         txtreader::parser::LegacyProgress legacy;
-        legacy.chapter_index = settings_.value(prefix + kLastChapterIndex).toInt();
-        legacy.ratio = settings_.value(prefix + kLastScrollRatio, 0.0).toDouble();
-        legacy.regex = settings_.value(kChapterRegex, txtreader::parser::legacy_default_chapter_regex()).toString();
-        const QVariantList recent_files = settings_.value(kRecentFiles).toList();
+        legacy.chapter_index = settings.value(prefix + kLastChapterIndex).toInt();
+        legacy.ratio = settings.value(prefix + kLastScrollRatio, 0.0).toDouble();
+        legacy.regex = settings.value(kChapterRegex, txtreader::parser::legacy_default_chapter_regex()).toString();
+        const QVariantList recent_files = settings.value(kRecentFiles).toList();
         for (const QVariant& recent : recent_files)
         {
             const QVariantMap file_info = recent.toMap();
@@ -307,17 +306,36 @@ void settings_manager::clear_recent_files()
     settings_.remove(kRecentFiles);
 }
 
-void settings_manager::set_chapter_regex(const QString& regex)
+static void store_chapter_regex(QSettings& settings, const QString& regex)
 {
-    const QVariant stored = settings_.value(kChapterRegex);
+    const QVariant stored = settings.value(kChapterRegex);
     if (!stored.isValid() && regex == txtreader::parser::default_chapter_regex())
     {
         return;
     }
     if (!stored.isValid() || stored.toString() != regex)
     {
-        settings_.setValue(kChapterRegex, regex);
+        settings.setValue(kChapterRegex, regex);
     }
+}
+
+void settings_manager::set_chapter_regex(const QString& regex) { store_chapter_regex(settings_, regex); }
+
+book_open_settings settings_manager::prepare_book_open(const QString& file_path, const std::optional<QString>& requested_regex)
+{
+    // 工作线程使用自己的实例同步其他窗口的修改，旧进度必须按改写前的规则解释。
+    QSettings settings(kSelfName, kSelfName);
+    settings.sync();
+    auto progress = read_progress(settings, file_path);
+    QString regex = requested_regex ? *requested_regex : upgrade_regex(settings.value(kChapterRegex).toString());
+    const auto error = txtreader::parser::chapter_regex_error(regex);
+    if (!error.isEmpty())
+    {
+        LOG_WARN("ignore invalid chapter regex {}: {}", regex.toStdString(), error.toStdString());
+        regex = txtreader::parser::default_chapter_regex();
+    }
+    store_chapter_regex(settings, regex);
+    return {progress, regex};
 }
 
 QString settings_manager::upgrade_regex(const QString& regex)

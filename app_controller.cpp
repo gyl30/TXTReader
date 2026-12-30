@@ -76,7 +76,7 @@ void app_controller::on_open_file_triggered()
     QString file_path = QFileDialog::getOpenFileName(main_window_, "打开小说", "", "Text Files (*.txt)");
     if (!file_path.isEmpty())
     {
-        load_new_file(file_path, settings_manager_->get_chapter_regex());
+        load_new_file(file_path);
     }
 }
 
@@ -100,19 +100,11 @@ void app_controller::on_clear_recent_files_triggered()
     LOG_INFO("recent files list cleared.");
 }
 
-void app_controller::load_new_file(const QString& file_path, const QString& regex)
+void app_controller::load_new_file(const QString& file_path, const std::optional<QString>& regex)
 {
     if (file_path.isEmpty())
     {
         return;
-    }
-
-    // 旧版本可能在配置里留下无效的正则
-    const QString regex_error = txtreader::parser::chapter_regex_error(regex);
-    const QString usable_regex = regex_error.isEmpty() ? regex : txtreader::parser::default_chapter_regex();
-    if (!regex_error.isEmpty())
-    {
-        LOG_WARN("ignore invalid chapter regex {}: {}", regex.toStdString(), regex_error.toStdString());
     }
 
     if (cancel_load_)
@@ -121,7 +113,6 @@ void app_controller::load_new_file(const QString& file_path, const QString& rege
     }
     cancel_load_ = std::make_shared<std::atomic_bool>(false);
     on_save_progress_requested();
-    const saved_progress progress = settings_manager_->load_progress(file_path);
 
     pending_search_index_.reset();
     load_request_id_ = view_request_id_ = search_request_id_ = ++last_request_id_;
@@ -130,11 +121,17 @@ void app_controller::load_new_file(const QString& file_path, const QString& rege
     app_state_->set_file_path(file_path);
     main_window_->set_status_message("正在解析章节...", "");
 
-    settings_manager_->set_chapter_regex(usable_regex);
-
-    QMetaObject::invokeMethod(novel_manager_,
-                              [manager = novel_manager_, id = load_request_id_, file_path, usable_regex, progress, cancel = cancel_load_]()
-                              { manager->load_file(id, file_path, usable_regex, progress, *cancel); });
+    QMetaObject::invokeMethod(
+        novel_manager_,
+        [manager = novel_manager_, id = load_request_id_, file_path, regex, cancel = cancel_load_]()
+        {
+            if (*cancel)
+            {
+                return;
+            }
+            const auto settings = settings_manager::prepare_book_open(file_path, regex);
+            manager->load_file(id, file_path, settings.chapter_regex, settings.progress, *cancel);
+        });
 }
 
 void app_controller::on_file_loaded(quint64 request_id, const novel_load_result& result)

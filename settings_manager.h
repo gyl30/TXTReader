@@ -16,6 +16,12 @@
 #include "novel_manager.h"
 #include "src/ui/reading_style.h"
 
+struct book_open_settings
+{
+    saved_progress progress;
+    QString chapter_regex;
+};
+
 class settings_manager : public QObject
 {
     Q_OBJECT
@@ -26,7 +32,7 @@ class settings_manager : public QObject
 
     // 进度按路径和内容各存一份：内容更新后靠路径找回，改名或移动后靠内容找回。
     void save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset);
-    saved_progress load_progress(const QString& file_path);
+    static book_open_settings prepare_book_open(const QString& file_path, const std::optional<QString>& requested_regex = {});
     std::optional<qsizetype> load_content_progress(const QString& content_id) const;
 
     // 与进度一样按路径和内容各存一份。

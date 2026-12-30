@@ -175,7 +175,7 @@ class test_reader : public QObject
 
         settings_manager restored;
         QCOMPARE(restored.get_auto_scroll_speed(), 42);
-        QCOMPARE(restored.load_progress(path).text_offset, 123);
+        QCOMPARE(settings_manager::prepare_book_open(path).progress.text_offset, 123);
         QCOMPARE(restored.load_content_progress("id").value_or(-1), 123);
         QCOMPARE(restored.load_bookmarks(path, "id"), QList<qsizetype>({15, 92}));
         QCOMPARE(restored.get_recent_files().first().toMap().value("filePath").toString(), path);
@@ -246,7 +246,7 @@ class test_reader : public QObject
             settings.set_auto_scroll_speed(76);
         }
         settings_manager restored;
-        QCOMPARE(restored.load_progress(path).text_offset, 105);
+        QCOMPARE(settings_manager::prepare_book_open(path).progress.text_offset, 105);
         QCOMPARE(restored.load_content_progress("first").value_or(-1), 105);
         QCOMPARE(restored.get_auto_scroll_speed(), 76);
     }
@@ -440,6 +440,21 @@ class test_reader : public QObject
         const QString moved = dir_.filePath("upgrade-moved.txt");
         QVERIFY(QFile::rename(path, moved));
         QCOMPARE(reopened_position(moved), left);
+    }
+
+    void opening_with_another_rule_preserves_the_legacy_progress_rule()
+    {
+        const auto path = write_book("legacy-rule.txt", 3, 20);
+        QSettings settings("TXTReader", "TXTReader");
+        settings.setValue("chapter_regex", "^旧章");
+        settings.setValue(QString::fromLatin1(path.toUtf8().toBase64(QByteArray::Base64UrlEncoding)) + "/last_chapter_index", 1);
+        const auto opening = settings_manager::prepare_book_open(path, QStringLiteral("^新章"));
+        QVERIFY(opening.progress.legacy.has_value());
+        QCOMPARE(opening.progress.legacy->regex, QString("^旧章"));
+        QCOMPARE(opening.chapter_regex, QString("^新章"));
+        QCOMPARE(settings.value("chapter_regex").toString(), opening.chapter_regex);
+        settings.setValue("chapter_regex", "[");
+        QCOMPARE(settings_manager::prepare_book_open(path).chapter_regex, txtreader::parser::default_chapter_regex());
     }
 
     void migrates_legacy_progress()
