@@ -113,12 +113,6 @@ impl Book {
         if text.trim().is_empty() {
             return Err(BookError::Empty);
         }
-        if memchr::memchr2(0, b'\r', text.as_bytes()).is_some() {
-            if text.contains('\0') {
-                return Err(BookError::Binary);
-            }
-            text = text.replace("\r\n", "\n").replace('\r', "\n");
-        }
         Ok((text, encoding))
     }
 }

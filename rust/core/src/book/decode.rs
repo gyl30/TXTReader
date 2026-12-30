@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::io::{Read, Seek};
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{
@@ -11,18 +11,19 @@ use super::{BookError, MAX_BYTES};
 const BLOCK: usize = 256 * 1024;
 
 pub(super) fn read(
-    file: impl Read,
+    file: impl Read + Seek,
     size: usize,
     forced: Option<&'static Encoding>,
 ) -> Result<(String, &'static str), BookError> {
     let mut input = file.take(MAX_BYTES + 1);
     let mut text = String::with_capacity(size);
     let mut block = Vec::new();
+    let mut normalized = false;
     if forced.is_none() && size >= BLOCK {
-        block.reserve_exact(BLOCK + 4);
+        block.reserve_exact(BLOCK + 5);
         loop {
             let n = input.by_ref().take(BLOCK as u64).read_to_end(&mut block)?;
-            if (text.len() + block.len()) as u64 > MAX_BYTES {
+            if input.limit() == 0 {
                 return Err(BookError::TooLarge);
             }
             if text.is_empty()
@@ -35,29 +36,63 @@ pub(super) fn read(
                 block.len()
             } else {
                 let tail = block.len() - 4;
-                block[tail..]
+                let end = block[tail..]
                     .iter()
                     .rposition(|b| b & 0xc0 != 0x80)
-                    .map_or(block.len(), |i| tail + i)
+                    .map_or(block.len(), |i| tail + i);
+                // CR 和随后的 LF 必须交给同一块处理。
+                end - usize::from(block[end - 1] == b'\r')
             };
             let Ok(part) = simdutf8::basic::from_utf8(&block[..end]) else {
                 break;
             };
-            text.push_str(part);
+            if memchr::memchr2(0, b'\r', part.as_bytes()).is_none() {
+                text.push_str(part);
+            } else if part.contains('\0') {
+                break;
+            } else {
+                append_lines(&mut text, part);
+                normalized = true;
+            }
             if n < BLOCK {
                 return Ok((text, UTF_8.name()));
             }
             block.drain(..end);
         }
     }
-    // 已验证的前缀仍是原始字节，其他编码可以沿用整本检测，无需重新读文件。
     let mut bytes = text.into_bytes();
-    bytes.extend_from_slice(&block);
+    if normalized {
+        // 后段无法按 UTF-8 解码时，编码检测需要原始字节，包括已合并的换行。
+        input.get_mut().rewind()?;
+        input.set_limit(MAX_BYTES + 1);
+        bytes.clear();
+    } else {
+        bytes.extend_from_slice(&block);
+    }
     input.read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(BookError::TooLarge);
     }
-    Ok(decode(bytes, forced))
+    let (mut text, encoding) = decode(bytes, forced);
+    if text.contains('\0') {
+        return Err(BookError::Binary);
+    }
+    if text.contains('\r') {
+        let mut normalized = String::with_capacity(text.len());
+        append_lines(&mut normalized, &text);
+        text = normalized;
+    }
+    Ok((text, encoding))
+}
+
+fn append_lines(out: &mut String, part: &str) {
+    let mut start = 0;
+    for end in memchr::memchr_iter(b'\r', part.as_bytes()) {
+        out.push_str(&part[start..end]);
+        out.push('\n');
+        start = end + 1 + usize::from(part.as_bytes().get(end + 1) == Some(&b'\n'));
+    }
+    out.push_str(&part[start..]);
 }
 
 fn decode(bytes: Vec<u8>, forced: Option<&'static Encoding>) -> (String, &'static str) {
@@ -287,6 +322,7 @@ fn convert(mut bytes: &[u8], enc: &'static Encoding) -> (String, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     #[test]
     fn read_keeps_multibyte_characters_across_blocks_and_at_eof() {
@@ -297,7 +333,8 @@ mod tests {
                 text.push(ch);
                 for suffix in ["", "下一行\n"] {
                     let input = format!("{text}{suffix}");
-                    let (actual, name) = read(input.as_bytes(), input.len(), None).unwrap();
+                    let (actual, name) =
+                        read(Cursor::new(input.as_bytes()), input.len(), None).unwrap();
                     assert_eq!(name, "UTF-8");
                     assert_eq!(actual, input);
                 }
@@ -306,24 +343,44 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_line_endings_at_block_boundaries() {
+        for split in 0..=5 {
+            let mut prefix = "正文".to_owned();
+            prefix.push_str(&"a".repeat(BLOCK - prefix.len() - split));
+            let input = format!("{prefix}\r\n\r🌊\r\r\n尾\r");
+            let (text, _) = read(Cursor::new(&input), input.len(), None).unwrap();
+            assert_eq!(text, format!("{prefix}\n\n🌊\n\n尾\n"));
+        }
+    }
+
+    #[test]
+    fn late_invalid_bytes_after_crlf_use_original_input() {
+        let mut bytes = "正文\r\n".repeat(BLOCK / 6).into_bytes();
+        bytes.extend_from_slice(&[0xc4, 0xe3, 0xba, 0xc3]);
+        let actual = read(Cursor::new(&bytes), bytes.len(), None).unwrap();
+        let (text, encoding) = decode(bytes, None);
+        assert_eq!(actual, (text.replace("\r\n", "\n"), encoding));
+    }
+
+    #[test]
     fn invalid_late_bytes_preserve_the_whole_input_for_detection() {
         let mut bytes = "汉".repeat(BLOCK / 3 + 1).into_bytes();
         bytes.extend_from_slice(&[0xc4, 0xe3, 0xba, 0xc3]);
         bytes.extend_from_slice(&vec![b'a'; BLOCK]);
-        let result = read(bytes.as_slice(), bytes.len(), None).unwrap();
+        let result = read(Cursor::new(bytes.as_slice()), bytes.len(), None).unwrap();
         assert_eq!(result, decode(bytes, None));
     }
 
     #[test]
     fn large_inputs_still_respect_encoding_hints() {
         let ascii = "hello ~{test~}\n".repeat(BLOCK / 10);
-        let (text, name) = read(ascii.as_bytes(), ascii.len(), None).unwrap();
+        let (text, name) = read(Cursor::new(ascii.as_bytes()), ascii.len(), None).unwrap();
         assert_eq!(name, "HZ-GB-2312");
         assert!(text.starts_with("hello 翦篝\n"));
-        let (text, _) = read(ascii.as_bytes(), ascii.len(), Some(UTF_8)).unwrap();
+        let (text, _) = read(Cursor::new(ascii.as_bytes()), ascii.len(), Some(UTF_8)).unwrap();
         assert_eq!(text, ascii);
         let signed = format!("\u{feff}{ascii}");
-        let (text, name) = read(signed.as_bytes(), signed.len(), None).unwrap();
+        let (text, name) = read(Cursor::new(signed.as_bytes()), signed.len(), None).unwrap();
         assert_eq!(name, "UTF-8");
         assert_eq!(text, ascii);
     }
