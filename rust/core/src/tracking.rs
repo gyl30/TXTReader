@@ -45,39 +45,47 @@ impl TrackedText {
         // A hair space is approximately 1/10 em. Carry the rounding error to
         // the next gap so fractional spacing also works at large font sizes.
         let advance = (10. * letter_spacing / font_size).clamp(0., 10.);
-        let mut result = Self::default();
-        let mut previous = false;
-        let mut carry = 0.5;
-        for (offset, cluster) in body.grapheme_indices(true) {
-            let visible = !cluster.chars().any(char::is_control);
-            if visible
-                && page.is_some_and(|s| {
-                    if offset == 0 {
-                        s.indent
-                    } else {
-                        body.as_bytes()[offset - 1] == b'\n'
-                    }
-                })
-                && !cluster.starts_with(char::is_whitespace)
+        let mut result = Self {
+            text: String::with_capacity(body.len()),
+            gaps: Vec::new(),
+        };
+        let mut start = 0;
+        for paragraph in body.split_inclusive('\n') {
+            if page.is_some_and(|s| start != 0 || s.indent)
+                && !paragraph.starts_with(|c: char| c.is_whitespace() || c.is_control())
             {
                 result.text.push_str("　　");
-                result.gaps.push((offset, result.text.len()));
+                result.gaps.push((start, result.text.len()));
             }
+            if advance == 0. {
+                result.text.push_str(paragraph);
+            } else {
+                result.append_spaced(paragraph, start, advance);
+            }
+            start += paragraph.len();
+        }
+        result
+    }
+
+    fn append_spaced(&mut self, paragraph: &str, start: usize, advance: f32) {
+        let mut previous = false;
+        let mut carry = 0.5;
+        for (offset, cluster) in paragraph.grapheme_indices(true) {
+            let visible = !cluster.chars().any(char::is_control);
             if previous && visible {
                 carry += advance;
                 let count = carry as usize;
                 carry -= count as f32;
                 if count > 0 {
-                    result.text.extend(std::iter::repeat_n('\u{200a}', count));
-                    result.gaps.push((offset, result.text.len()));
+                    self.text.extend(std::iter::repeat_n('\u{200a}', count));
+                    self.gaps.push((start + offset, self.text.len()));
                 }
             } else {
                 carry = 0.5;
             }
-            result.text.push_str(cluster);
+            self.text.push_str(cluster);
             previous = visible;
         }
-        result
     }
 
     pub fn display(&self, range: Range<usize>) -> Range<usize> {
