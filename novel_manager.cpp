@@ -7,6 +7,10 @@
 #include <memory>
 #include <utility>
 
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
+
 #include <QFileInfo>
 #include <QtAlgorithms>
 #include <QtEndian>
@@ -142,6 +146,44 @@ static QList<int> prefix_borders(QStringView keyword)
     return borders;
 }
 
+static constexpr qsizetype kSearchBlockSize = 64;
+
+static quint64 candidate_mask(const char16_t* heads, const char16_t* tails, int count, char16_t head, char16_t tail)
+{
+    quint64 candidates = 0;
+#if defined(__SSE2__) || defined(_M_X64)
+    if (count == kSearchBlockSize)
+    {
+        const auto match = [&](int i)
+        {
+            const auto first = _mm_cmpeq_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(heads + i)), _mm_set1_epi16(head));
+            if (heads == tails)
+            {
+                return first;
+            }
+            const auto last = _mm_cmpeq_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(tails + i)), _mm_set1_epi16(tail));
+            return _mm_and_si128(first, last);
+        };
+        for (int i = 0; i < kSearchBlockSize; i += 16)
+        {
+            const auto mask = _mm_packs_epi16(match(i), match(i + 8));
+            candidates |= quint64(_mm_movemask_epi8(mask)) << i;
+        }
+        return candidates;
+    }
+#endif
+    quint8 equal[kSearchBlockSize] = {};
+    for (int i = 0; i < count; ++i)
+    {
+        equal[i] = (heads[i] == head) & (tails[i] == tail);
+    }
+    for (int i = 0; i < kSearchBlockSize; i += 8)
+    {
+        candidates |= (qFromLittleEndian<quint64>(equal + i) * Q_UINT64_C(0x0102040810204080) >> 56) << i;
+    }
+    return candidates;
+}
+
 // 从 next_offset + matched 继续核对长词，直到命中、没有可延续的部分，或读到 end。
 void novel_manager::search_task::follow_long_match(QStringView text, qsizetype end)
 {
@@ -185,28 +227,25 @@ void novel_manager::search_task::find_matches(QStringView text, qsizetype end)
         }
     }
 
-    constexpr qsizetype block_size = 64;
     const QStringView word(keyword);
     const bool long_word = !borders.isEmpty();
     const qsizetype last = word.size() - 1;
     const char16_t head = word.front().unicode();
     const char16_t tail = word.back().unicode();
     const qsizetype scan_end = std::min(end, text.size() - last);
-    for (qsizetype begin = next_offset; begin < scan_end; begin = std::max(begin + block_size, next_offset))
+    for (qsizetype begin = next_offset; begin < scan_end; begin = std::max(begin + kSearchBlockSize, next_offset))
     {
         const char16_t* const heads = text.utf16() + begin;
         const char16_t* const tails = heads + last;
-        const int count = static_cast<int>(std::min(block_size, scan_end - begin));
-        quint8 equal[block_size] = {};
-        for (int i = 0; i < count; ++i)
+        const int count = static_cast<int>(std::min(kSearchBlockSize, scan_end - begin));
+        auto candidates = candidate_mask(heads, tails, count, head, tail);
+        if (last == 0)
         {
-            equal[i] = (heads[i] == head) & (tails[i] == tail);
-        }
-        quint64 candidates = 0;
-        for (int i = 0; i < block_size; i += 8)
-        {
-            // 乘法把 8 个 0/1 字节并成 8 位，第 n 位对应第 n 个字。
-            candidates |= (qFromLittleEndian<quint64>(equal + i) * Q_UINT64_C(0x0102040810204080) >> 56) << i;
+            for (; candidates != 0; candidates &= candidates - 1)
+            {
+                offsets.append(static_cast<int>(begin + qCountTrailingZeroBits(candidates)));
+            }
+            continue;
         }
         for (; candidates != 0; candidates &= candidates - 1)
         {
