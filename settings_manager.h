@@ -8,6 +8,7 @@
 #include <QColor>
 #include <QVariantList>
 #include <QSettings>
+#include <QTimer>
 
 #include "novel_manager.h"
 #include "src/ui/reading_style.h"
@@ -66,11 +67,14 @@ class settings_manager : public QObject
     void background_changed();
 
    private:
+    bool eventFilter(QObject* watched, QEvent* event) override;
     static QString upgrade_regex(const QString& regex);
     void split_legacy_theme();
     void load_defaults();
 
     QSettings settings_;
+    QSettings preferences_;
+    QTimer preference_sync_;
     QFont view_font_;
     qreal line_spacing_;
     qreal letter_spacing_;

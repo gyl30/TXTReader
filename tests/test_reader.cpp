@@ -181,6 +181,46 @@ class test_reader : public QObject
         QCOMPARE(restored.get_recent_files().first().toMap().value("filePath").toString(), path);
     }
 
+    void preferences_are_visible_immediately_and_saved_together()
+    {
+        settings_manager settings;
+        QSettings observer("TXTReader", "TXTReader");
+        settings.set_theme_id("dark");
+        settings.set_background_id("ink");
+        settings.set_auto_scroll_speed(41);
+        QCOMPARE(observer.value("theme").toString(), QString("dark"));
+        QCOMPARE(observer.value("background/dark").toString(), QString("ink"));
+        QCOMPARE(settings.get_background_id(), QString("ink"));
+
+#ifdef Q_OS_LINUX
+        // 直接读取文件，避免另一个 QSettings 实例看到同进程的内存副本。
+        const auto contents = [&]
+        {
+            QFile file(observer.fileName());
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::UpdateRequest);
+        QVERIFY(!contents().contains("auto_scroll_speed=41"));
+        settings.set_auto_scroll_speed(42);
+        QTRY_VERIFY(contents().contains("auto_scroll_speed=42"));
+
+        settings.set_auto_scroll_speed(43);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::UpdateRequest);
+        QVERIFY(!contents().contains("auto_scroll_speed=43"));
+        settings.save_bookmarks("book.txt", "id", {15, 92});
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::UpdateRequest);
+        QVERIFY(contents().contains("15 92"));
+
+        {
+            settings_manager closing;
+            closing.set_auto_scroll_speed(44);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::UpdateRequest);
+            QVERIFY(!contents().contains("auto_scroll_speed=44"));
+        }
+        QVERIFY(contents().contains("auto_scroll_speed=44"));
+#endif
+    }
+
     void restores_position_exactly_across_reopens_data()
     {
         QTest::addColumn<int>("sentences");
@@ -1762,6 +1802,26 @@ class test_reader : public QObject
             QCOMPARE(QApplication::windowIcon().cacheKey(), again.first());
             r.click_action("切换主题");
         }
+    }
+
+    void toolbar_icons_reuse_colors_without_mixing_states()
+    {
+        const auto icon = load_toolbar_icon("scroll", "stop", Qt::black);
+        const auto plain = load_toolbar_icon("scroll", {}, Qt::black);
+        const auto light = load_toolbar_icon("scroll", "stop", Qt::white);
+        QVERIFY(!icon.isNull());
+        for (const qreal ratio : {1.0, 1.5, 2.0, 3.0})
+        {
+            const QSize size(24, 18);
+            const auto normal = icon.pixmap(size, ratio, QIcon::Normal, QIcon::Off);
+            const auto checked = icon.pixmap(size, ratio, QIcon::Normal, QIcon::On);
+            QCOMPARE(normal.size(), QSize(18, 18) * ratio);
+            QCOMPARE(normal.devicePixelRatio(), ratio);
+            QCOMPARE(normal.toImage(), plain.pixmap(size, ratio, QIcon::Normal, QIcon::On).toImage());
+            QVERIFY(normal.toImage() != checked.toImage());
+            QVERIFY(normal.toImage() != light.pixmap(size, ratio).toImage());
+        }
+        QCOMPARE(load_toolbar_icon("scroll", "stop", Qt::black).cacheKey(), icon.cacheKey());
     }
 
     void clear_button_empties_search()

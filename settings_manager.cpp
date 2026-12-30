@@ -1,5 +1,6 @@
 #include "settings_manager.h"
 #include <algorithm>
+#include <QEvent>
 #include <QFontDatabase>
 #include <QFileInfo>
 #include <QtMath>
@@ -46,7 +47,29 @@ static QFont default_font(qreal font_size)
     return font;
 }
 
-settings_manager::settings_manager(QObject* parent) : QObject(parent), settings_(kSelfName, kSelfName) { load_defaults(); }
+settings_manager::settings_manager(QObject* parent) : QObject(parent), settings_(kSelfName, kSelfName), preferences_(kSelfName, kSelfName)
+{
+    load_defaults();
+    preferences_.installEventFilter(this);
+    preference_sync_.setSingleShot(true);
+    preference_sync_.setInterval(150);
+    connect(&preference_sync_, &QTimer::timeout, &preferences_, &QSettings::sync);
+}
+
+bool settings_manager::eventFilter(QObject* watched, QEvent* event)
+{
+    // 两个实例共享同一份设置，setValue 后立即可读。只合并偏好的自动落盘请求，
+    // 不延后进度、书签或显式 sync。退出时 QSettings 析构仍会写回最后的修改。
+    if (watched == &preferences_ && event->type() == QEvent::UpdateRequest)
+    {
+        if (!preference_sync_.isActive())
+        {
+            preference_sync_.start();
+        }
+        return true;
+    }
+    return QObject::eventFilter(watched, event);
+}
 
 static QString background_key(const QString& theme_id) { return QString("%1/%2").arg(kBackgroundGroup, theme_id); }
 
@@ -288,7 +311,7 @@ void settings_manager::set_font(const QFont& font)
     if (view_font_ != font)
     {
         view_font_ = font;
-        settings_.setValue(kViewFont, view_font_);
+        preferences_.setValue(kViewFont, view_font_);
         emit reading_style_changed();
     }
 }
@@ -299,7 +322,7 @@ void settings_manager::set_line_spacing(qreal spacing)
     if (line_spacing_ != spacing)
     {
         line_spacing_ = spacing;
-        settings_.setValue(kLineSpacing, line_spacing_);
+        preferences_.setValue(kLineSpacing, line_spacing_);
         emit reading_style_changed();
     }
 }
@@ -310,7 +333,7 @@ void settings_manager::set_letter_spacing(qreal spacing)
     if (letter_spacing_ != spacing)
     {
         letter_spacing_ = spacing;
-        settings_.setValue(kLetterSpacing, letter_spacing_);
+        preferences_.setValue(kLetterSpacing, letter_spacing_);
         emit reading_style_changed();
     }
 }
@@ -324,7 +347,7 @@ void settings_manager::set_theme_id(const QString& theme_id)
     if (theme_id_ != theme_id)
     {
         theme_id_ = theme_id;
-        settings_.setValue(kTheme, theme_id);
+        preferences_.setValue(kTheme, theme_id);
         emit theme_changed();
     }
 }
@@ -338,7 +361,7 @@ void settings_manager::set_background_id(const QString& background_id)
 {
     if (get_background_id() != background_id)
     {
-        settings_.setValue(background_key(theme_id_), background_id);
+        preferences_.setValue(background_key(theme_id_), background_id);
         emit background_changed();
     }
 }
@@ -350,7 +373,7 @@ int settings_manager::get_sidebar_width() const
 
 void settings_manager::set_sidebar_width(int width)
 {
-    settings_.setValue(kSidebarWidth, width);
+    preferences_.setValue(kSidebarWidth, width);
 }
 
 int settings_manager::get_auto_scroll_speed() const { return auto_scroll_speed_; }
@@ -361,7 +384,7 @@ void settings_manager::set_auto_scroll_speed(int speed)
     if (auto_scroll_speed_ != speed)
     {
         auto_scroll_speed_ = speed;
-        settings_.setValue(kAutoScrollSpeed, auto_scroll_speed_);
+        preferences_.setValue(kAutoScrollSpeed, auto_scroll_speed_);
         emit auto_scroll_speed_changed(auto_scroll_speed_);
     }
 }
