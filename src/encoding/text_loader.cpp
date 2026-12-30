@@ -18,6 +18,7 @@
 
 #include "../../log.h"
 #include "encoding_detector.h"
+#include "utf16.h"
 
 namespace txtreader
 {
@@ -432,12 +433,34 @@ static read_status decode_blocks(QFile& file, qsizetype size, const std::atomic_
     return !cancelled && file.atEnd() ? read_status::complete : read_status::interrupted;
 }
 
+static bool append_utf16(QByteArrayView data, bool little_endian, QString& text)
+{
+    const qsizetype begin = text.size();
+    const qsizetype units = data.size() / 2;
+    text.resize(begin + units);
+    auto* target = text.data() + begin;
+    if (little_endian)
+    {
+        qFromLittleEndian<quint16>(data.data(), units, target);
+    }
+    else
+    {
+        qFromBigEndian<quint16>(data.data(), units, target);
+    }
+    if (is_valid_utf16(QStringView(target, units)))
+    {
+        return true;
+    }
+    text.truncate(begin);
+    return false;
+}
+
 // 分块读取大文件，判断编码的顺序与 detect_encoding 相同。没有结果时由调用方处理取消和错误，或整份读取。
 static std::optional<LoadedText> read_large_text(QFile& file, qsizetype size, const std::atomic_bool& cancelled, QString previous, bool with_hash)
 {
     const QByteArray head = file.read(kDetectionHeadSize);
     std::string name = detect_unicode(head, size);
-    text_builder builder(std::move(previous), size + 1, with_hash);    // 解码器要求多留一个字符
+    text_builder builder(std::move(previous), (code_unit_size(name) == 2 ? size / 2 : size) + 1, with_hash);    // 解码器要求多留一个字符
 
     const auto decode_utf8 = [&](utf8_decoder& decoder)
     {
@@ -481,8 +504,17 @@ static std::optional<LoadedText> read_large_text(QFile& file, qsizetype size, co
         return builder.finish(std::move(name));
     }
     iconv_decoder decoder(name);
-    if (!decoder.is_valid() || decode_blocks(file, size, cancelled, builder, [&decoder](QByteArrayView data, bool, QString& text)
-                                             { return decoder.decode(data, text); }) != read_status::complete)
+    const bool utf16 = name == "UTF-16LE" || name == "UTF-16BE";
+    const auto decode = [&](QByteArrayView data, bool, QString& text)
+    {
+        if (utf16 && append_utf16(data, name == "UTF-16LE", text))
+        {
+            return data.size() - data.size() % 2;
+        }
+        // 代理对跨块或输入损坏时由 iconv 确定该保留或跳过多少字节。
+        return decoder.decode(data, text);
+    };
+    if (!decoder.is_valid() || decode_blocks(file, size, cancelled, builder, decode) != read_status::complete)
     {
         return {};
     }

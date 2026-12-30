@@ -7,6 +7,7 @@
 #include <QSet>
 
 #include "../../log.h"
+#include "../encoding/utf16.h"
 #include "legacy_progress.h"
 
 namespace txtreader
@@ -443,34 +444,6 @@ static QList<ChapterInfo> fill_with_glued_headings(const QString& text, const QL
     return result;
 }
 
-// 正则遇到不完整的代理对会放弃整个文本，默认规则保持一致。多数文本块没有代理项，不必逐字解码。
-static bool is_valid_utf16(QStringView text)
-{
-    constexpr qsizetype block_size = 4096;
-    for (qsizetype start = 0; start < text.size();)
-    {
-        auto block = text.mid(start, block_size);
-        bool has_surrogate = false;
-        for (const QChar ch : block)
-        {
-            has_surrogate |= ch.isSurrogate();
-        }
-        if (has_surrogate)
-        {
-            if (block.back().isHighSurrogate())
-            {
-                block = text.mid(start, block.size() + 1);
-            }
-            if (!block.isValidUtf16())
-            {
-                return false;
-            }
-        }
-        start += block.size();
-    }
-    return true;
-}
-
 QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex, const std::atomic_bool& cancelled)
 {
     QList<ChapterInfo> chapters;
@@ -491,7 +464,7 @@ QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex, con
 
     if (use_default)
     {
-        const qsizetype scan_end = is_valid_utf16(text) ? text.size() : 0;
+        const qsizetype scan_end = encoding::is_valid_utf16(text) ? text.size() : 0;
         qsizetype next_mark = text.indexOf(u'第');
         for (qsizetype pos = 0; pos < scan_end && !cancelled;)
         {

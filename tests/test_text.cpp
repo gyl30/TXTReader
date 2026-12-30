@@ -327,6 +327,7 @@ class test_text : public QObject
         QTest::newRow("big5 newline") << QByteArray() << QByteArray("BIG5") << QByteArray("\r\n");
         QTest::newRow("utf-16le surrogates") << QByteArray("\xFF\xFE") << QByteArray("UTF-16LE") << encode("🛶\r\n", "UTF-16LE");
         QTest::newRow("utf-16be surrogates") << QByteArray("\xFE\xFF") << QByteArray("UTF-16BE") << encode("🛶\r\n", "UTF-16BE");
+        QTest::newRow("utf-16be lone surrogate") << QByteArray("\xFE\xFF") << QByteArray("UTF-16BE") << QByteArray("\xD8\0\0\r", 4);
         QTest::newRow("utf-16le lone surrogate") << QByteArray("\xFF\xFE") << QByteArray("UTF-16LE") << QByteArray("\x00\xDC\r\0", 4);
     }
 
