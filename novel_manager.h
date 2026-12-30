@@ -9,7 +9,7 @@
 #include <QString>
 
 #include "search_offsets.h"
-#include "src/parser/chapter_info.h"
+#include "book_document.h"
 #include "src/parser/legacy_progress.h"
 
 struct saved_progress
@@ -21,9 +21,7 @@ struct saved_progress
 struct novel_load_result
 {
     QString error;    // 非空表示打开失败
-    QList<txtreader::parser::ChapterInfo> chapters;
-    QString content_id;    // 由正文算出，与文件名、位置、编码和换行格式无关
-    QString text;
+    document_ptr document;
     qsizetype start_offset = 0;
 };
 
@@ -38,12 +36,10 @@ class novel_manager : public QObject
 
     void load_file(quint64 request_id, const QString& file_path, const QString& chapter_regex, const saved_progress& progress,
                    const std::atomic_bool& cancelled = false);
-    void fetch_chapter(quint64 request_id, int chapter_index);
     void search(quint64 request_id, const QString& keyword);
 
    signals:
     void file_loaded(quint64 request_id, const novel_load_result& result);
-    void chapter_ready(quint64 request_id, int chapter_index, const txtreader::parser::ChapterText& content);
     void search_results_ready(quint64 request_id, const QString& keyword, const search_offsets& offsets, bool complete);
 
    private:
@@ -65,10 +61,8 @@ class novel_manager : public QObject
     quint64 search_request_id_ = 0;
     QString file_path_;
     qint64 file_size_ = -1;    // 上次成功打开前的大小，只用来判断是否值得提前解析
-    QString content_id_;
     QString chapter_regex_;
-    QString text_;
-    QList<txtreader::parser::ChapterInfo> chapters_;
+    document_ptr document_;
 };
 
 #endif    // TXTREADER_NOVEL_MANAGER_H

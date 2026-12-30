@@ -1147,25 +1147,26 @@ class test_reader : public QObject
     void cancelled_load_does_not_publish_an_error_or_replace_the_book()
     {
         novel_manager manager;
-        int replies = 0;
-        connect(&manager, &novel_manager::file_loaded, this, [&](quint64, const novel_load_result&) { ++replies; });
+        QList<novel_load_result> replies;
+        connect(&manager, &novel_manager::file_loaded, this, [&](quint64, const novel_load_result& result) { replies.append(result); });
         manager.load_file(1, write_book("loaded.txt", 2, 20), txtreader::parser::default_chapter_regex(), {});
         manager.load_file(2, dir_.filePath("missing.txt"), txtreader::parser::default_chapter_regex(), {}, true);
-        QCOMPARE(replies, 1);
-        bool ready = false;
-        connect(&manager, &novel_manager::chapter_ready, this, [&](quint64, int index, const txtreader::parser::ChapterText&) { ready = index == 1; });
-        manager.fetch_chapter(3, 1);
-        QVERIFY(ready);
+        QCOMPARE(replies.size(), 1);
+        QVERIFY(replies.first().document->chapter(1).view().startsWith(u"第2章"));
     }
 
     void chapter_snapshot_remains_valid_after_book_replacement()
     {
         novel_manager manager;
         std::optional<txtreader::parser::ChapterText> snapshot;
-        connect(&manager, &novel_manager::chapter_ready, this,
-                [&](quint64, int, const txtreader::parser::ChapterText& chapter) { snapshot = chapter; });
+        connect(&manager, &novel_manager::file_loaded, this, [&](quint64 id, const novel_load_result& result)
+        {
+            if (id == 1)
+            {
+                snapshot = result.document->chapter(1);
+            }
+        });
         manager.load_file(1, write_book("source.txt", 3, 60), txtreader::parser::default_chapter_regex(), {});
-        manager.fetch_chapter(2, 1);
         manager.load_file(3, write_book("replacement.txt", 1, 10), txtreader::parser::default_chapter_regex(), {});
         QVERIFY(snapshot);
         QCOMPARE(snapshot->view().toString(), QString("第2章 标题2\n") + kSentence.repeated(60));
@@ -1183,38 +1184,35 @@ class test_reader : public QObject
         connect(&manager, &novel_manager::file_loaded, this, [&](quint64, const novel_load_result& loaded) { result = loaded; });
         const QString rule = txtreader::parser::default_chapter_regex();
         manager.load_file(1, path, rule, {});
-        QCOMPARE(result.chapters.size(), 2);
-        const auto first = result.content_id;
+        QCOMPARE(result.document->chapters.size(), 2);
+        const auto first = result.document->content_id;
         manager.load_file(2, path, "^第1章.*", {});
-        QCOMPARE(result.content_id, first);
-        QCOMPARE(result.chapters.size(), 1);
+        QCOMPARE(result.document->content_id, first);
+        QCOMPARE(result.document->chapters.size(), 1);
         manager.load_file(3, path, rule, {});
-        QCOMPARE(result.chapters.size(), 2);
+        QCOMPARE(result.document->chapters.size(), 2);
 
         auto changed = original;
         changed.replace("终点", "改动");
         QCOMPARE(changed.size(), original.size());
         write_file(name, changed);
         manager.load_file(4, path, rule, {});
-        QVERIFY(result.content_id != first);
-        QCOMPARE(result.text, QString::fromUtf8(changed));
-        QCOMPARE(result.chapters.last().title, QStringLiteral("第2章 改动"));
+        QVERIFY(result.document->content_id != first);
+        QCOMPARE(result.document->text, QString::fromUtf8(changed));
+        QCOMPARE(result.document->chapters.last().title, QStringLiteral("第2章 改动"));
         changed.chop(body.size());
         write_file(name, changed);
         manager.load_file(5, path, rule, {});
-        QCOMPARE(result.text, QString::fromUtf8(changed));
+        QCOMPARE(result.document->text, QString::fromUtf8(changed));
         changed.replace("\n", "\r\n");
         write_file(name, changed);
-        const auto shortened = result.content_id;
+        const auto shortened = result.document->content_id;
         manager.load_file(6, path, rule, {});
-        QCOMPARE(result.content_id, shortened);
+        QCOMPARE(result.document->content_id, shortened);
         QVERIFY(QFile::remove(path));
         manager.load_file(7, path, rule, {});
         QVERIFY(!result.error.isEmpty());
-        QVERIFY(result.text.isEmpty());
-        QSignalSpy chapters(&manager, &novel_manager::chapter_ready);
-        manager.fetch_chapter(8, 0);
-        QCOMPARE(chapters.count(), 0);
+        QVERIFY(!result.document);
     }
 
     void rule_change_rechecks_large_file()
@@ -1246,21 +1244,21 @@ class test_reader : public QObject
             QVERIFY(file.setFileTime(modified, QFileDevice::FileModificationTime));
             file.close();
 
-            const saved_progress progress{before.text.size() - 10, {}};
+            const saved_progress progress{before.document->text.size() - 10, {}};
             reused.load_file(2, path, regex, progress);
             fresh.load_file(1, path, regex, progress);
             QVERIFY(actual.error.isEmpty());
-            QCOMPARE(actual.text, QString::fromUtf8(content));
-            QCOMPARE(actual.content_id, expected.content_id);
-            QCOMPARE(actual.content_id == before.content_id, content == original);
+            QCOMPARE(actual.document->text, QString::fromUtf8(content));
+            QCOMPARE(actual.document->content_id, expected.document->content_id);
+            QCOMPARE(actual.document->content_id == before.document->content_id, content == original);
             QCOMPARE(actual.start_offset, expected.start_offset);
-            QCOMPARE(actual.chapters.size(), expected.chapters.size());
-            for (qsizetype i = 0; i < actual.chapters.size(); ++i)
+            QCOMPARE(actual.document->chapters.size(), expected.document->chapters.size());
+            for (qsizetype i = 0; i < actual.document->chapters.size(); ++i)
             {
-                QCOMPARE(actual.chapters[i].title, expected.chapters[i].title);
-                QCOMPARE(actual.chapters[i].offset, expected.chapters[i].offset);
+                QCOMPARE(actual.document->chapters[i].title, expected.document->chapters[i].title);
+                QCOMPARE(actual.document->chapters[i].offset, expected.document->chapters[i].offset);
             }
-            QCOMPARE(before.text, QString::fromUtf8(original));    // 界面仍持有的旧正文不受影响
+            QCOMPARE(before.document->text, QString::fromUtf8(original));    // 界面仍持有的旧正文不受影响
         };
         auto rewritten = original;
         rewritten.replace("终点", "改动");
@@ -1293,8 +1291,8 @@ class test_reader : public QObject
         cancel.get();
         QCOMPARE(count, 1);
         manager.load_file(3, path, custom, {});
-        QCOMPARE(result.chapters.size(), 2);
-        QCOMPARE(result.chapters.last().title, QStringLiteral("第2章 终点"));
+        QCOMPARE(result.document->chapters.size(), 2);
+        QCOMPARE(result.document->chapters.last().title, QStringLiteral("第2章 终点"));
 
         // 同一个窗口里反复增长、改写和还原，每次都换规则。
         const QByteArray grown = original + "第2章 追加\n" + body;
@@ -1306,18 +1304,17 @@ class test_reader : public QObject
             regex = regex == rule ? custom : rule;
             write_file(name, content);
             manager.load_file(4, path, regex, {});
-            QCOMPARE(result.text, QString::fromUtf8(content));
-            const auto expected = txtreader::parser::parse_chapters(result.text, regex);
-            QCOMPARE(result.chapters.size(), expected.size());
-            QCOMPARE(result.chapters.last().title, expected.last().title);
-            QCOMPARE(result.chapters.last().offset, expected.last().offset);
+            QCOMPARE(result.document->text, QString::fromUtf8(content));
+            const auto expected = txtreader::parser::parse_chapters(result.document->text, regex);
+            QCOMPARE(result.document->chapters.size(), expected.size());
+            QCOMPARE(result.document->chapters.last().title, expected.last().title);
+            QCOMPARE(result.document->chapters.last().offset, expected.last().offset);
         }
 
         QVERIFY(QFile::remove(path));
         manager.load_file(4, path, rule, {});
         QVERIFY(!result.error.isEmpty());
-        QVERIFY(result.text.isEmpty());
-        QVERIFY(result.chapters.isEmpty());
+        QVERIFY(!result.document);
     }
 
     void latest_chapter_choice_wins()
@@ -2428,7 +2425,7 @@ class test_reader : public QObject
 
         novel_manager manager;
         QString text;
-        connect(&manager, &novel_manager::file_loaded, this, [&](quint64, const novel_load_result& result) { text = result.text; });
+        connect(&manager, &novel_manager::file_loaded, this, [&](quint64, const novel_load_result& result) { text = result.document->text; });
         manager.load_file(1, write_file("scan.txt", source.toUtf8()), txtreader::parser::default_chapter_regex(), {});
         QVERIFY(text.contains(source));
 
@@ -2520,15 +2517,13 @@ class test_reader : public QObject
     {
         novel_manager manager;
         const auto path = write_file("yield-search.txt", QByteArray("第1章 开头\n") + QByteArray(1024 * 1024, 'a') + "\n第2章 结尾\n终点\n");
+        document_ptr book;
+        connect(&manager, &novel_manager::file_loaded, this, [&](quint64, const novel_load_result& result) { book = result.document; });
         manager.load_file(1, path, txtreader::parser::default_chapter_regex(), {});
 
         bool first_batch = false;
         bool chapter_ready = false;
         bool replacement_ready = false;
-        connect(&manager,
-                &novel_manager::chapter_ready,
-                this,
-                [&](quint64, int index, const txtreader::parser::ChapterText& text) { chapter_ready = index == 1 && text.view().contains(u"终点"); });
         connect(&manager,
                 &novel_manager::search_results_ready,
                 this,
@@ -2551,7 +2546,7 @@ class test_reader : public QObject
             &manager,
             [&]
             {
-                manager.fetch_chapter(3, 1);
+                chapter_ready = book->chapter(1).view().contains(u"终点");
                 manager.search(4, "终点");
             },
             Qt::QueuedConnection);

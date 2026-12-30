@@ -54,7 +54,6 @@ class app_controller : public QObject
     void remove_bookmark(int index);
 
     void on_file_loaded(quint64 request_id, const novel_load_result& result);
-    void on_chapter_ready(quint64 request_id, int chapter_index, const txtreader::parser::ChapterText& content);
     void on_search_results_ready(quint64 request_id, const QString& keyword, const search_offsets& offsets, bool complete);
 
    private:
@@ -62,9 +61,10 @@ class app_controller : public QObject
     void load_new_file(const QString& file_path, const QString& regex);
     void go_to(const scroll_target& target);
     void go_to_text_offset(qsizetype text_offset);
-    void open_position(const scroll_target& target, const novel_load_result* opening = nullptr);
+    void open_position(const scroll_target& target);
     void settle_pending_target();
     void request_chapter(int chapter_index);
+    void display_chapter(int chapter_index);
     void update_bookmarks(const QList<qsizetype>& bookmarks);
     void move_search_result(int step);
     void navigate_to_search_result(int result_index);

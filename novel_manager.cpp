@@ -37,25 +37,26 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
     search_request_id_ = request_id;
     if (file_path != file_path_)
     {
-        text_.clear();
-        chapters_.clear();
+        document_.reset();
     }
-    file_path_.clear();
+    const auto previous = std::move(document_);
+    QString prior_text = previous ? previous->text : QString();
+    QList<txtreader::parser::ChapterInfo> chapters;
+    if (previous && chapter_regex == chapter_regex_)
+    {
+        chapters = previous->chapters;
+    }
 
     // 大文件只改了规则时，核对文件的同时按新规则解析旧正文，文件有变就作废。大小已变的不必尝试，大小相同的仍要逐字核对。
     constexpr qsizetype min_parallel_size = 1024 * 1024;
     const qint64 file_size = QFileInfo(file_path).size();
     std::atomic_bool stale = false;
     std::future<QList<txtreader::parser::ChapterInfo>> reparsed;
-    if (chapter_regex != chapter_regex_)
+    if (chapter_regex != chapter_regex_ && prior_text.size() >= min_parallel_size && file_size == file_size_)
     {
-        chapters_.clear();
-        if (text_.size() >= min_parallel_size && file_size == file_size_)
-        {
-            reparsed = std::async(txtreader::parser::parse_chapters, text_, chapter_regex, std::cref(stale));
-        }
+        reparsed = std::async(txtreader::parser::parse_chapters, prior_text, chapter_regex, std::cref(stale));
     }
-    auto loaded = txtreader::encoding::load_text_file(file_path, cancelled, std::move(text_), true);
+    auto loaded = txtreader::encoding::load_text_file(file_path, cancelled, std::move(prior_text), true);
     stale = cancelled || !loaded.unchanged;
     if (reparsed.valid())
     {
@@ -66,18 +67,18 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
         }
         if (status == std::future_status::ready)    // 线程不足时任务没有启动，由下面直接解析
         {
-            chapters_ = reparsed.get();
+            chapters = reparsed.get();
         }
     }
     if (stale)
     {
-        chapters_.clear();
+        chapters.clear();
     }
     if (cancelled)
     {
         return;
     }
-    text_ = std::move(loaded.text);
+    auto& text = loaded.text;
 
     novel_load_result result;
     if (!loaded.error.isEmpty())
@@ -91,27 +92,22 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
     std::future<QString> content_id;
     if (!loaded.unchanged)
     {
-        content_id = std::async(compute_content_id, text_, std::move(loaded.hasher), std::cref(cancelled));
+        content_id = std::async(compute_content_id, text, std::move(loaded.hasher), std::cref(cancelled));
     }
-    if (chapters_.isEmpty())
+    if (chapters.isEmpty())
     {
-        chapters_ = txtreader::parser::parse_chapters(text_, chapter_regex, cancelled);
+        chapters = txtreader::parser::parse_chapters(text, chapter_regex, cancelled);
     }
     if (cancelled)
     {
         return;
     }
-    LOG_INFO("loaded {} encoding {} chapters {}", file_path.toStdString(), loaded.encoding, chapters_.size());
+    LOG_INFO("loaded {} encoding {} chapters {}", file_path.toStdString(), loaded.encoding, chapters.size());
 
-    result.chapters = chapters_;
-    result.text = text_;
     result.start_offset =
-        progress.legacy ? txtreader::parser::legacy_progress_offset(text_, loaded.encoding, *progress.legacy) : progress.text_offset;
-    result.start_offset = std::clamp<qsizetype>(result.start_offset, 0, text_.size());
-    if (content_id.valid())
-    {
-        content_id_ = content_id.get();
-    }
+        progress.legacy ? txtreader::parser::legacy_progress_offset(text, loaded.encoding, *progress.legacy) : progress.text_offset;
+    result.start_offset = std::clamp<qsizetype>(result.start_offset, 0, text.size());
+    auto id = content_id.valid() ? content_id.get() : previous->content_id;
     if (cancelled)
     {
         return;
@@ -119,17 +115,9 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
     file_path_ = file_path;
     file_size_ = file_size;
     chapter_regex_ = chapter_regex;
-    result.content_id = content_id_;
+    document_ = std::make_shared<const book_document>(book_document{std::move(text), std::move(chapters), std::move(id)});
+    result.document = document_;
     emit file_loaded(request_id, result);
-}
-
-void novel_manager::fetch_chapter(quint64 request_id, int chapter_index)
-{
-    if (file_path_.isEmpty() || chapter_index < 0 || chapter_index >= chapters_.size())
-    {
-        return;
-    }
-    emit chapter_ready(request_id, chapter_index, txtreader::parser::ChapterText::from_book(text_, chapters_, chapter_index));
 }
 
 // 列出关键字每个前缀的最长相同首尾长度，核对失败时据此续接，不必回头重读正文（KMP）。
@@ -244,11 +232,11 @@ void novel_manager::search_task::find_matches(QStringView text, qsizetype end)
 void novel_manager::search(quint64 request_id, const QString& keyword)
 {
     search_request_id_ = request_id;
-    if (!keyword.isEmpty())
+    if (document_ && !keyword.isEmpty())
     {
         // 短词逐个核对的开销有限；长词在重复文字中会反复核对，改为续接核对。比全文还长的词不可能命中，不必建表。
         constexpr qsizetype max_short_size = 64;
-        const bool long_word = keyword.size() > max_short_size && keyword.size() <= text_.size();
+        const bool long_word = keyword.size() > max_short_size && keyword.size() <= document_->text.size();
         search_chunk({request_id, keyword, 0, {}, long_word ? prefix_borders(keyword) : QList<int>{}});
     }
 }
@@ -263,10 +251,10 @@ void novel_manager::search_chunk(search_task task)
     // 每轮只处理一段正文，跨段的短词额外读到末尾，长词留下已核对的长度，避免漏掉命中。
     constexpr qsizetype chunk_size = 128 * 1024;
     const bool first_batch = task.offsets.isEmpty();
-    task.find_matches(text_, task.next_offset + task.matched + chunk_size);
+    task.find_matches(document_->text, task.next_offset + task.matched + chunk_size);
 
     // 只发布首批和完整结果；轮次之间让工作线程处理章节加载、换书和取消。
-    const bool complete = task.next_offset + task.keyword.size() > text_.size();
+    const bool complete = task.next_offset + task.keyword.size() > document_->text.size();
     if (complete || (first_batch && !task.offsets.isEmpty()))
     {
         emit search_results_ready(task.request_id, task.keyword, task.offsets, complete);

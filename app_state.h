@@ -6,7 +6,7 @@
 #include <QString>
 
 #include "search_offsets.h"
-#include "src/parser/chapter_info.h"
+#include "book_document.h"
 
 class app_state : public QObject
 {
@@ -19,6 +19,7 @@ class app_state : public QObject
     const QString& content_id() const;
     const QList<txtreader::parser::ChapterInfo>& chapters() const;
     int total_chapters() const;
+    txtreader::parser::ChapterText chapter(int index) const;
     const QString& text() const;
     qsizetype text_length() const;
     qsizetype to_text_offset(const txtreader::parser::ChapterPosition& position) const;
@@ -34,8 +35,7 @@ class app_state : public QObject
    public slots:
     void clear();
     void set_file_path(const QString& file_path);
-    void set_content_id(const QString& content_id);
-    void set_chapters(const QList<txtreader::parser::ChapterInfo>& chapters, const QString& text);
+    void set_document(document_ptr document);
     void set_current_chapter_index(int index);
     void set_bookmarks(const QList<qsizetype>& bookmarks);
 
@@ -53,9 +53,7 @@ class app_state : public QObject
 
    private:
     QString file_path_;
-    QString content_id_;
-    QList<txtreader::parser::ChapterInfo> chapters_;
-    QString text_;    // 与 novel_manager 共享同一份数据，只读
+    document_ptr document_ = std::make_shared<const book_document>();
     int current_chapter_index_ = -1;
     QList<qsizetype> bookmarks_;
 

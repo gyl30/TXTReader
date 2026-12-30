@@ -66,7 +66,6 @@ void app_controller::setup_connections()
     connect(main_window_, &main_window::bookmark_selected, this, [this](int index) { go_to_text_offset(app_state_->bookmarks()[index]); });
 
     connect(novel_manager_, &novel_manager::file_loaded, this, &app_controller::on_file_loaded);
-    connect(novel_manager_, &novel_manager::chapter_ready, this, &app_controller::on_chapter_ready);
     connect(novel_manager_, &novel_manager::search_results_ready, this, &app_controller::on_search_results_ready);
 
     connect(worker_thread_, &QThread::finished, novel_manager_, &QObject::deleteLater);
@@ -150,24 +149,24 @@ void app_controller::on_file_loaded(quint64 request_id, const novel_load_result&
         main_window_->set_status_message("打开失败: " + result.error, "");
         return;
     }
-    if (result.chapters.isEmpty())
+    const auto& book = *result.document;
+    if (book.chapters.isEmpty())
     {
         main_window_->set_status_message("文件为空", "");
         return;
     }
 
     // 两份进度同时写入，但路径那份可能停在改名之前，所以内容那份优先。
-    const qsizetype saved_offset = settings_manager_->load_content_progress(result.content_id).value_or(result.start_offset);
-    const qsizetype start_offset = std::clamp<qsizetype>(saved_offset, 0, result.text.size());
+    const qsizetype saved_offset = settings_manager_->load_content_progress(book.content_id).value_or(result.start_offset);
+    const qsizetype start_offset = std::clamp<qsizetype>(saved_offset, 0, book.text.size());
 
-    settings_manager_->record_book_opened(app_state_->file_path(), result.content_id, start_offset);
-    app_state_->set_content_id(result.content_id);
-    app_state_->set_chapters(result.chapters, result.text);
-    QList<qsizetype> bookmarks = settings_manager_->load_bookmarks(app_state_->file_path(), result.content_id);
-    bookmarks.removeIf([&result](qsizetype offset) { return offset >= result.text.size(); });    // 文件变短后，有些书签的位置已不存在
+    settings_manager_->record_book_opened(app_state_->file_path(), book.content_id, start_offset);
+    app_state_->set_document(result.document);
+    QList<qsizetype> bookmarks = settings_manager_->load_bookmarks(app_state_->file_path(), book.content_id);
+    bookmarks.removeIf([&book](qsizetype offset) { return offset >= book.text.size(); });    // 文件变短后，有些书签的位置已不存在
     app_state_->set_bookmarks(bookmarks);
-    main_window_->show_transient_status_message(QString("找到 %1 个章节").arg(result.chapters.size()), 3000);
-    open_position({txtreader::parser::locate(result.chapters, start_offset), scroll_alignment::top}, &result);
+    main_window_->show_transient_status_message(QString("找到 %1 个章节").arg(book.chapters.size()), 3000);
+    open_position({txtreader::parser::locate(book.chapters, start_offset), scroll_alignment::top});
     // 只处理阅读窗口已经排队的绘制，让正文先于 QSettings 的磁盘同步呈现。
     QCoreApplication::sendPostedEvents(main_window_, QEvent::UpdateRequest);
 }
@@ -194,22 +193,14 @@ void app_controller::go_to_text_offset(qsizetype text_offset)
     }
 }
 
-void app_controller::open_position(const scroll_target& target, const novel_load_result* opening)
+void app_controller::open_position(const scroll_target& target)
 {
     on_save_progress_requested();
     view_request_id_ = ++last_request_id_;
     pending_target_ = target;
     main_window_->clear_novel_view();
     app_state_->set_current_chapter_index(target.position.chapter_index);
-    const int index = target.position.chapter_index;
-    if (opening)
-    {
-        on_chapter_ready(view_request_id_, index, txtreader::parser::ChapterText::from_book(opening->text, opening->chapters, index));
-    }
-    else
-    {
-        request_chapter(index);
-    }
+    display_chapter(target.position.chapter_index);
 }
 
 void app_controller::settle_pending_target()
@@ -234,25 +225,28 @@ void app_controller::settle_pending_target()
 void app_controller::request_chapter(int chapter_index)
 {
     chapter_request_pending_ = true;
-    QMetaObject::invokeMethod(novel_manager_,
-                              [manager = novel_manager_, id = view_request_id_, chapter_index]() { manager->fetch_chapter(id, chapter_index); });
+    // 一次只补一章，连续短章节不能递归填充整个视口。
+    QMetaObject::invokeMethod(this, [this, id = view_request_id_, chapter_index]()
+    {
+        if (id == view_request_id_)
+        {
+            display_chapter(chapter_index);
+        }
+    }, Qt::QueuedConnection);
 }
 
 void app_controller::on_chapter_selected(int index)
 {
-    if (index >= 0 && index != app_state_->current_chapter_index())
+    if (index >= 0 && index < app_state_->total_chapters() && index != app_state_->current_chapter_index())
     {
         pending_search_index_.reset();
         open_position({{index, 0}, scroll_alignment::top});
     }
 }
 
-void app_controller::on_chapter_ready(quint64 request_id, int chapter_index, const txtreader::parser::ChapterText& content)
+void app_controller::display_chapter(int chapter_index)
 {
-    if (request_id != view_request_id_)
-    {
-        return;
-    }
+    const auto content = app_state_->chapter(chapter_index);
     const bool first_chapter = main_window_->last_displayed_chapter_index() < 0;
     if (chapter_index < main_window_->first_displayed_chapter_index())
     {
