@@ -12,8 +12,8 @@ static HEADING: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static SPECIAL: LazyLock<Regex> = LazyLock::new(|| {
-    let special = r"(?:序章|楔子|引子|尾声|终章|后记|番外篇?[0-9０-９一二三四五六七八九十]{0,3})(?:[ \t　:：].{0,30})?$";
-    Regex::new(&format!(r"^[ \t　]*{special}")).expect("内置特殊标题规则有效")
+    Regex::new(r"^(?:序章|楔子|引子|尾声|终章|后记|番外篇?[0-9０-９一二三四五六七八九十]{0,3})(?:[ \t　:：].{0,30})?$")
+        .expect("内置特殊标题规则有效")
 });
 
 static CHAPTER_NO: LazyLock<Regex> =
@@ -122,6 +122,11 @@ fn custom_headings<'a>(text: &'a str, rule: Rule<'_>) -> Result<Vec<Heading<'a>>
     Ok(headings)
 }
 
+fn special_heading(line: &str) -> bool {
+    let title = line.trim_start_matches([' ', '\t', '　']);
+    title.starts_with(['序', '楔', '引', '尾', '终', '后', '番']) && SPECIAL.is_match(title)
+}
+
 fn automatic_headings(text: &str) -> Result<Vec<Heading<'_>>, BookError> {
     let mut headings = Vec::new();
     let mut glued = Vec::new();
@@ -129,7 +134,7 @@ fn automatic_headings(text: &str) -> Result<Vec<Heading<'_>>, BookError> {
     for line in text.split_inclusive('\n') {
         let body = line.trim_end_matches('\n');
         let numbered = body.contains('第') && (body.contains('章') || body.contains('回'));
-        if (numbered && HEADING.is_match(body)) || SPECIAL.is_match(body) {
+        if (numbered && HEADING.is_match(body)) || special_heading(body) {
             let title = body.trim();
             if !repeats_previous(text, headings.last(), offset, title) {
                 let number = CHAPTER_NO.captures(title).and_then(|c| parse_number(&c[1]));
@@ -228,6 +233,21 @@ fn merge_short(text: &str, headings: &mut Vec<Heading<'_>>) {
     if headings.len() < 2 {
         return;
     }
+    let body_chars = |start, end| {
+        text[start..end]
+            .split_once('\n')
+            .map_or("", |(_, body)| body)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+    };
+    // 只有下一章能触发合并。前面每章都已达到上限时，平均长度不会改变结果。
+    if headings.windows(2).all(|pair| {
+        body_chars(pair[0].offset, pair[1].offset)
+            .nth(MAX_THRESHOLD - 1)
+            .is_some()
+    }) {
+        return;
+    }
     let divisor = headings.len() * 4;
     let cap = MAX_THRESHOLD * divisor;
     let mut lengths = Vec::with_capacity(headings.len());
@@ -235,13 +255,10 @@ fn merge_short(text: &str, headings: &mut Vec<Heading<'_>>) {
     for (i, h) in headings.iter().enumerate() {
         let end = headings.get(i + 1).map_or(text.len(), |next| next.offset);
         let limit = cap.saturating_sub(total).max(MAX_THRESHOLD);
-        let length = text[h.offset..end].split_once('\n').map_or(0, |(_, body)| {
-            body.chars()
-                .filter(|c| !c.is_whitespace())
-                .take(limit)
-                .map(char::len_utf16)
-                .sum::<usize>()
-        });
+        let length = body_chars(h.offset, end)
+            .take(limit)
+            .map(char::len_utf16)
+            .sum::<usize>();
         total += length;
         lengths.push(length);
     }
