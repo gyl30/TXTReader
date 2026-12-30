@@ -2,76 +2,114 @@
 #define TXTREADER_SEARCH_OFFSETS_H
 
 #include <QList>
+#include <QtAlgorithms>
 #include <algorithm>
-#include <utility>
+#include <array>
+#include <limits>
+#include <variant>
 
 class search_offsets
 {
+    // 每页用同样的空间存 32 个相对位置，或覆盖连续 512 字的命中位图。
+    static constexpr int kWords = 8;
+    static constexpr int kPositionsPerWord = sizeof(quint64) / sizeof(quint16);
+    using positions = std::array<quint16, kWords * kPositionsPerWord>;
+    using bitmap = std::array<quint64, kWords>;
+
+    struct page
+    {
+        int base;
+        int first;
+        std::variant<positions, bitmap> data;
+
+        int at(int rank) const
+        {
+            if (const auto* values = std::get_if<positions>(&data))
+            {
+                return base + (*values)[rank];
+            }
+            int offset = base;
+            for (auto bits : std::get<bitmap>(data))
+            {
+                const int count = qPopulationCount(bits);
+                if (rank < count)
+                {
+                    while (rank-- > 0)
+                    {
+                        bits &= bits - 1;
+                    }
+                    return offset + qCountTrailingZeroBits(bits);
+                }
+                offset += 64;
+                rank -= count;
+            }
+            Q_UNREACHABLE();
+        }
+    };
+
    public:
-    bool isEmpty() const { return first_.isEmpty(); }
-    int size() const { return static_cast<int>(first_.size() + chunks_.size() * kChunkSize + low_.size()); }
+    bool isEmpty() const { return count_ == 0; }
+    int size() const { return count_; }
 
     void append(int offset)
     {
-        if (first_.size() < kDirectCount)
+        if (!pages_.isEmpty())
         {
-            first_.append(offset);
+            auto& p = pages_.last();
+            const int local = offset - p.base;
+            const int rank = count_ - p.first;
+            if (auto* values = std::get_if<positions>(&p.data); values && rank < int(values->size()) && local <= std::numeric_limits<quint16>::max())
+            {
+                (*values)[rank] = static_cast<quint16>(local);
+                ++count_;
+                return;
+            }
+        }
+        pages_.append(page{offset, count_, positions{}});
+        ++count_;
+    }
+
+    void append_mask(int begin, quint64 mask)
+    {
+        if (!mask)
+        {
             return;
         }
-
-        if (first_row_.size() <= (offset >> 16) || low_.size() % kPageSize == 0)
+        if (!pages_.isEmpty())
         {
-            update_index(offset >> 16);
+            auto& p = pages_.last();
+            // 跨搜索分块的匹配可能改变下一组 64 字的起点。
+            const int local = begin - p.base;
+            if (auto* bits = std::get_if<bitmap>(&p.data); bits && local < 64 * kWords && local % 64 == 0)
+            {
+                (*bits)[local / 64] = mask;
+                count_ += qPopulationCount(mask);
+                return;
+            }
         }
-        low_.append(static_cast<quint16>(offset));
+        const int hits = qPopulationCount(mask);
+        if (hits > kPositionsPerWord)
+        {
+            pages_.append(page{begin, count_, bitmap{mask}});
+            count_ += hits;
+            return;
+        }
+        for (; mask; mask &= mask - 1)
+        {
+            append(begin + qCountTrailingZeroBits(mask));
+        }
     }
 
     int operator[](int row) const
     {
-        if (row < kDirectCount)
-        {
-            return first_[row];
-        }
-
-        const int index = row - kDirectCount;
-        const int page = index / kPageSize;
-        const auto begin = first_row_.begin() + page_high_[page] + 1;
-        const auto end = page + 1 < page_high_.size() ? first_row_.begin() + page_high_[page + 1] + 1 : first_row_.end();
-        const int high = static_cast<int>(std::upper_bound(begin, end, row) - first_row_.begin()) - 1;
-        const int chunk = index / kChunkSize;
-        const auto& values = chunk < chunks_.size() ? chunks_[chunk] : low_;
-        return (high << 16) | values[index % kChunkSize];
+        const auto it = std::upper_bound(pages_.begin(), pages_.end(), row, [](int i, const page& p) { return i < p.first; });
+        const auto& p = *std::prev(it);
+        return p.at(row - p.first);
     }
 
    private:
-    // 新命中进入新的区间或新的一页时才需要更新索引，不内联以免拖慢逐个追加。
-    Q_NEVER_INLINE void update_index(int high)
-    {
-        while (first_row_.size() <= high)
-        {
-            first_row_.append(size());
-        }
-        if (low_.size() % kPageSize == 0)
-        {
-            page_high_.append(static_cast<quint16>(high));
-            if (low_.size() == kChunkSize)
-            {
-                chunks_.append(std::move(low_));
-                low_.reserve(kChunkSize);
-            }
-        }
-    }
-
-    static constexpr int kDirectCount = 4096;
-    static constexpr int kPageSize = 1024;
-    static constexpr int kChunkSize = 32 * kPageSize;
-    QList<int> first_;
-    // 后续命中只存低 16 位。按原文每 65536 个位置记录首个结果行，空区间共用下一行。
-    QList<int> first_row_;
-    QList<QList<quint16>> chunks_;
-    QList<quint16> low_;
-    // 每页首个命中的高 16 位，取值时只需在相邻两页的高位之间查找。
-    QList<quint16> page_high_;
+    QList<page> pages_;
+    int count_ = 0;
 };
 
 #endif    // TXTREADER_SEARCH_OFFSETS_H

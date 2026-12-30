@@ -237,20 +237,20 @@ void novel_manager::search_task::find_matches(QStringView text, qsizetype end)
     const char16_t head = word.front().unicode();
     const char16_t tail = word.back().unicode();
     const qsizetype scan_end = std::min(end, text.size() - last);
-    for (qsizetype begin = next_offset; begin < scan_end; begin = std::max(begin + kSearchBlockSize, next_offset))
+    for (qsizetype begin = next_offset; begin < scan_end;
+         begin = long_word ? std::max(begin + kSearchBlockSize, next_offset) : begin + kSearchBlockSize)
     {
         const char16_t* const heads = text.utf16() + begin;
         const char16_t* const tails = heads + last;
         const int count = static_cast<int>(std::min(kSearchBlockSize, scan_end - begin));
         auto candidates = candidate_mask(heads, tails, count, head, tail);
-        if (last == 0)
+        // 单字和首尾不同的双字词不会自重叠，候选位图就是完整命中。
+        if (last == 0 || (last == 1 && head != tail))
         {
-            for (; candidates != 0; candidates &= candidates - 1)
-            {
-                offsets.append(static_cast<int>(begin + qCountTrailingZeroBits(candidates)));
-            }
+            offsets.append_mask(static_cast<int>(begin), candidates);
             continue;
         }
+        quint64 matches = 0;
         for (; candidates != 0; candidates &= candidates - 1)
         {
             const qsizetype match = begin + qCountTrailingZeroBits(candidates);
@@ -269,9 +269,13 @@ void novel_manager::search_task::find_matches(QStringView text, qsizetype end)
             }
             else if (last < 2 || text.mid(match + 1, last - 1) == word.mid(1, last - 1))
             {
-                offsets.append(static_cast<int>(match));
+                matches |= quint64(1) << (match - begin);
                 next_offset = match + word.size();
             }
+        }
+        if (matches)
+        {
+            offsets.append_mask(static_cast<int>(begin), matches);
         }
     }
     next_offset = std::max(scan_end, next_offset);

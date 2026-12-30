@@ -2634,7 +2634,7 @@ class test_reader : public QObject
         manager.load_file(1, write_file("scan.txt", source.toUtf8()), txtreader::parser::default_chapter_regex(), {});
         QVERIFY(text.contains(source));
 
-        QStringList keywords{"的", "山", "的的", "的山的", "的山的山的", "𠮷", "点", "终点", "终点了", "龘", text, text + "的"};
+        QStringList keywords{"的", "山", "的山", "的的", "的山的", "的山的山的", "𠮷", "点", "终点", "终点了", "龘", text, text + "的"};
         for (const int offset : {0, 63, 64, 131070, 131071, 131072, 262143})
         {
             for (const int length : {1, 2, 3, 63, 64, 65, 200})
