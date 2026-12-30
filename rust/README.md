@@ -131,6 +131,9 @@ python3 rust/tests/desktop_bench.py target/release/txtreader-slint \
 | `post_open_pct` | 正文出现 3.3 秒后采样约 1 秒的进程树 CPU 占用率，包含滚动条淡出等短时开销。与旧版脚本的 `idle_pct` 对应 |
 | `idle_pct` | 正文出现 6 秒后采样约 2 秒的进程树 CPU 占用率。两项 CPU 指标均以 100% 表示一颗逻辑核心 |
 | `scroll_ms` | 从发送 `j` 到首次观察到正文像素变化的毫秒数，包含截图和约 4 毫秒轮询间隔 |
+| `tail_ms`、`common_ms` | 启用 `--search` 时，从按下回车到正文首次高亮的毫秒数，包含截图和约 4 毫秒轮询间隔 |
+
+`--search` 在滚动后依次搜索仅出现在末章末尾的 `moon` 和每章都出现的 `00`。脚本检查默认亮色主题的正文高亮色，耗时不包含输入关键词的时间，也不等待总数统计完成。此选项不能与 `--startup-only` 同用。
 
 `--stdin` 默认继承当前标准输入。传入 `--stdin null` 可模拟标准输入指向 `/dev/null` 的后台启动，`--stdin pipe` 模拟没有数据的打开管道。用 `--scroll-steps 12` 交替按 `j` 和 `k` 共 12 次。每次正文变化后等 130 毫秒再发下一键。`scroll_ms` 仍记录第一次响应，多次滚动时 `scroll_samples_ms` 包含所有响应耗时。
 

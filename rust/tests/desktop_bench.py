@@ -16,13 +16,14 @@ from Xlib.ext import xtest
 import desktop
 
 
-def novel(root, mb):
+def novel(root, mb, search=False):
     path = root / f"江上夜航-{mb}MB.txt"
     with path.open("wb") as out:
         for chapter in range(1, 100 * mb + 1):
             title = f"第{chapter}章 江上夜航\n".encode()
             out.write(title)
-            out.write(BODY.ljust(9999 - len(title)) + b"\n")
+            text = BODY + b"moon" if search and chapter == 100 * mb else BODY
+            out.write(text.ljust(9999 - len(title)) + b"\n")
     return path
 
 
@@ -87,6 +88,31 @@ def cpu_sample(proc, seconds):
     return pids, round(100 * (after - before) / elapsed, 2), rss
 
 
+def press(server, name):
+    key = server.keysym_to_keycode(XK.string_to_keysym(name))
+    sent = monotonic()
+    xtest.fake_input(server, X.KeyPress, key)
+    xtest.fake_input(server, X.KeyRelease, key)
+    server.flush()
+    return sent
+
+
+def search_once(server, proc, window, query):
+    def highlighted():
+        # 两版默认纸色下的当前命中均为 #7A5230，采样范围避开侧栏和输入框。
+        shot = window.get_image(290, 110, 700, 560, X.ZPixmap, 0xffffffff)
+        return shot.data.count(bytes((48, 82, 122))) > 125
+
+    for name in ("slash", "BackSpace", *query):
+        sleep(0.04)
+        press(server, name)
+    sleep(0.04)
+    wait_frame(proc, lambda: not highlighted(), 3, "上一次搜索高亮未消失")
+    sent = press(server, "Return")
+    wait_frame(proc, highlighted, 5, f"未显示 {query} 的正文高亮")
+    return round((monotonic() - sent) * 1000, 1)
+
+
 def scroll_once(server, proc, window, letter):
     original = body(window)
     if not readable(original):
@@ -96,11 +122,7 @@ def scroll_once(server, proc, window, letter):
         current = body(window)
         return readable(current) and sum(ImageChops.difference(original, current).histogram()[64:]) > 500
 
-    key = server.keysym_to_keycode(XK.string_to_keysym(letter))
-    sent = monotonic()
-    xtest.fake_input(server, X.KeyPress, key)
-    xtest.fake_input(server, X.KeyRelease, key)
-    server.flush()
+    sent = press(server, letter)
     wait_frame(proc, changed, 3, f"按 {letter} 后正文未滚动")
     return round((monotonic() - sent) * 1000, 1)
 
@@ -190,6 +212,9 @@ def sample(server, binary, book, args):
                 result = welcome(window, proc, start)
             else:
                 result = read_book(server, window, proc, book, args.scroll_steps)
+                if args.search:
+                    result["tail_ms"] = search_once(server, proc, window, "moon")
+                    result["common_ms"] = search_once(server, proc, window, "00")
             desktop.close_window(window.id)
             if proc.wait(timeout=10):
                 raise RuntimeError(f"退出失败 {proc.returncode}")
@@ -212,7 +237,10 @@ def main():
     mode.add_argument("--sizes", type=int, nargs="+", choices=(1, 10, 100), default=(1, 10, 100))
     parser.add_argument("--stdin", choices=("inherit", "null", "pipe"), default="inherit")
     parser.add_argument("--scroll-steps", type=int)
+    parser.add_argument("--search", action="store_true", help="滚动后测量书尾词和常见词的首次高亮")
     args = parser.parse_args()
+    if args.startup_only and args.search:
+        parser.error("--startup-only 不能与 --search 同时使用")
     if args.scroll_steps is None:
         args.scroll_steps = 1
     elif args.startup_only:
@@ -241,7 +269,7 @@ def main():
     failed = 0
     server = display.Display()
     with tempfile.TemporaryDirectory() as root:
-        books = {0: None} if args.startup_only else {size: novel(Path(root), size) for size in args.sizes}
+        books = {0: None} if args.startup_only else {size: novel(Path(root), size, args.search) for size in args.sizes}
         for run in range(args.rounds):
             for size, book in books.items():
                 for binary in args.binaries:
