@@ -426,6 +426,32 @@ class test_text : public QObject
         }
     }
 
+    void reopening_updated_utf8_preserves_snapshots_and_progress_identity()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("updated.txt");
+        const auto original = kSentence.repeated(120000);
+        for (const auto& text : {original + QStringLiteral("新章🛶\n"), QString(original).replace(0, 1, "改"), original.chopped(1000)})
+        {
+            QVERIFY(write_file(path, text.toUtf8()));
+            const auto id = encoding::text_hasher().finish(text, false);
+            for (bool shared : {false, true})
+            {
+                QString previous = original;
+                if (!shared)
+                {
+                    previous.detach();
+                }
+                const auto loaded = encoding::load_text_file(path, false, std::move(previous), true);
+                QVERIFY(!loaded.unchanged);
+                QCOMPARE(loaded.text, text);
+                QCOMPARE((loaded.hasher ? loaded.hasher->finish(loaded.text, false) : encoding::text_hasher().finish(loaded.text, false)), id);
+                QCOMPARE(original.size(), kSentence.size() * 120000);
+                QVERIFY(original.startsWith(kSentence));
+            }
+        }
+    }
+
     void hashes_text_while_loading_data()
     {
         QTest::addColumn<QByteArray>("bytes");

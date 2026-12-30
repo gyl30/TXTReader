@@ -300,13 +300,26 @@ class text_builder
         {
             return;
         }
-        // 旧正文通常与界面共享，先截短会多复制一次。
         QString merged;
-        merged.reserve(capacity_);
-        merged.append(QStringView(previous_).first(matched_)).append(text_);
+        if (previous_.isDetached())
+        {
+            merged = std::move(previous_);
+            merged.truncate(matched_);
+        }
+        else
+        {
+            merged.reserve(capacity_);
+            merged.append(QStringView(previous_).first(matched_));
+        }
+        merged.append(text_);
         text_ = std::move(merged);
         previous_.clear();
         committed_ = text_.size();
+        if (with_hash_)
+        {
+            hasher_ = std::make_unique<text_hasher>();
+            worker.advance(*hasher_, text_);
+        }
     }
 
     LoadedText finish(std::string encoding)

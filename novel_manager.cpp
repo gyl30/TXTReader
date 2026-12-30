@@ -37,17 +37,19 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
     }
     search_request_id_ = request_id;
     pending_keyword_.clear();
-    if (file_path != file_path_)
-    {
-        document_.reset();
-    }
-    const auto previous = std::move(document_);
-    QString prior_text = previous ? previous->text : QString();
+    QString previous_id;
+    QString prior_text;
     QList<txtreader::parser::ChapterInfo> chapters;
-    if (previous && chapter_regex == chapter_regex_)
+    if (document_ && file_path == file_path_)
     {
-        chapters = previous->chapters;
+        previous_id = document_->content_id;
+        prior_text = document_->text;
+        if (chapter_regex == chapter_regex_)
+        {
+            chapters = document_->chapters;
+        }
     }
+    document_.reset();
 
     // 大文件只改了规则时，核对文件的同时按新规则解析旧正文，文件有变就作废。大小已变的不必尝试，大小相同的仍要逐字核对。
     constexpr qsizetype min_parallel_size = 1024 * 1024;
@@ -110,7 +112,7 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
     result.start_offset =
         progress.legacy ? txtreader::parser::legacy_progress_offset(text, loaded.encoding, *progress.legacy) : progress.text_offset;
     result.start_offset = std::clamp<qsizetype>(result.start_offset, 0, text.size());
-    auto id = content_id.valid() ? content_id.get() : previous->content_id;
+    auto id = content_id.valid() ? content_id.get() : previous_id;
     if (cancelled)
     {
         return;
