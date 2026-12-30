@@ -23,6 +23,7 @@ struct scroll_target
 {
     txtreader::parser::ChapterPosition position;
     scroll_alignment alignment = scroll_alignment::top;
+    int line_inset = 0;
 };
 
 class app_controller : public QObject

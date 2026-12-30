@@ -157,13 +157,14 @@ void app_controller::on_file_loaded(quint64 request_id, const novel_load_result&
     const qsizetype saved_offset = settings_manager_->load_content_progress(book.content_id).value_or(result.start_offset);
     const qsizetype start_offset = std::clamp<qsizetype>(saved_offset, 0, book.text.size());
 
-    settings_manager_->record_book_opened(app_state_->file_path(), book.content_id, start_offset);
+    const int line_inset = settings_manager_->load_line_inset(book.content_id);
+    settings_manager_->record_book_opened(app_state_->file_path(), book.content_id, start_offset, line_inset);
     app_state_->set_document(result.document);
     QList<qsizetype> bookmarks = settings_manager_->load_bookmarks(app_state_->file_path(), book.content_id);
     bookmarks.removeIf([&book](qsizetype offset) { return offset >= book.text.size(); });    // 文件变短后，有些书签的位置已不存在
     app_state_->set_bookmarks(bookmarks);
     main_window_->show_transient_status_message(QString("找到 %1 个章节").arg(book.chapters.size()), 3000);
-    open_position({txtreader::parser::locate(book.chapters, start_offset), scroll_alignment::top});
+    open_position({txtreader::parser::locate(book.chapters, start_offset), scroll_alignment::top, line_inset});
     // 只处理阅读窗口已经排队的绘制，让正文先于 QSettings 的磁盘同步呈现。
     QCoreApplication::sendPostedEvents(main_window_, QEvent::UpdateRequest);
 }
@@ -207,8 +208,9 @@ void app_controller::settle_pending_target()
         return;
     }
     const scroll_target target = *pending_target_;
-    const bool reached =
-        target.alignment == scroll_alignment::top ? main_window_->scroll_to_top(target.position) : main_window_->scroll_to_center(target.position);
+    const bool reached = target.alignment == scroll_alignment::top
+                             ? main_window_->scroll_to_top(target.position, target.line_inset)
+                             : main_window_->scroll_to_center(target.position);
     if (reached || main_window_->last_displayed_chapter_index() + 1 >= app_state_->total_chapters())
     {
         pending_target_.reset();
@@ -308,13 +310,14 @@ void app_controller::on_regex_dialog_triggered()
 
 void app_controller::on_save_progress_requested()
 {
-    const auto position = main_window_->reading_position();
+    int line_inset = 0;
+    const auto position = main_window_->reading_position(&line_inset);
     // 还没滚动到位时，当前位置不是用户的阅读位置
     if (!position.is_valid() || pending_target_)
     {
         return;
     }
-    settings_manager_->save_progress(app_state_->file_path(), app_state_->content_id(), app_state_->to_text_offset(position));
+    settings_manager_->save_progress(app_state_->file_path(), app_state_->content_id(), app_state_->to_text_offset(position), line_inset);
 }
 
 void app_controller::on_application_quit()

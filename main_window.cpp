@@ -688,7 +688,10 @@ void main_window::prepend_chapter_to_view(int chapter_index, const txtreader::pa
     novel_view_->prepend_chapter_content(chapter_index, content, app_state_->chapters()[chapter_index].has_heading);
 }
 
-bool main_window::scroll_to_top(const txtreader::parser::ChapterPosition& position) { return novel_view_->scroll_to_top(position); }
+bool main_window::scroll_to_top(const txtreader::parser::ChapterPosition& position, int line_inset)
+{
+    return novel_view_->scroll_to_top(position, line_inset);
+}
 
 bool main_window::scroll_to_center(const txtreader::parser::ChapterPosition& position) { return novel_view_->scroll_to_center(position); }
 
@@ -705,7 +708,7 @@ bool main_window::is_chapter_displayed(int chapter_index) const { return novel_v
 
 bool main_window::needs_next_chapter() const { return novel_view_->needs_next_chapter(); }
 
-txtreader::parser::ChapterPosition main_window::reading_position() const { return novel_view_->reading_position(); }
+txtreader::parser::ChapterPosition main_window::reading_position(int* line_inset) const { return novel_view_->reading_position(line_inset); }
 
 void main_window::on_app_state_cleared()
 {

@@ -39,7 +39,7 @@ class main_window : public QMainWindow
     void append_chapter_to_view(int chapter_index, const txtreader::parser::ChapterText& content);
     void prepend_chapter_to_view(int chapter_index, const txtreader::parser::ChapterText& content);
 
-    bool scroll_to_top(const txtreader::parser::ChapterPosition& position);
+    bool scroll_to_top(const txtreader::parser::ChapterPosition& position, int line_inset = 0);
     bool scroll_to_center(const txtreader::parser::ChapterPosition& position);
     void set_search_highlight(const QString& keyword, const txtreader::parser::ChapterPosition& current_match);
 
@@ -47,7 +47,7 @@ class main_window : public QMainWindow
     int last_displayed_chapter_index() const;
     bool is_chapter_displayed(int chapter_index) const;
     bool needs_next_chapter() const;
-    txtreader::parser::ChapterPosition reading_position() const;
+    txtreader::parser::ChapterPosition reading_position(int* line_inset = nullptr) const;
 
    protected:
     void dragEnterEvent(QDragEnterEvent* event) override;

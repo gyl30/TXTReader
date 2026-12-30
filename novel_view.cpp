@@ -153,7 +153,7 @@ int novel_view::first_displayed_chapter_index() const { return layout_.blocks().
 
 int novel_view::last_displayed_chapter_index() const { return layout_.blocks().isEmpty() ? -1 : layout_.blocks().last().chapter_index; }
 
-ChapterPosition novel_view::reading_position() const { return top_line().start; }
+ChapterPosition novel_view::reading_position(int* line_inset) const { return line_at(scroll_top(), line_inset).start; }
 
 TextLine novel_view::top_line() const { return line_at(scroll_top()); }
 
@@ -177,8 +177,12 @@ static QTextLine line_at_y(const QTextLayout& layout, qreal y)
     return layout.lineAt(first);
 }
 
-TextLine novel_view::line_at(qreal y) const
+TextLine novel_view::line_at(qreal y, int* line_inset) const
 {
+    if (line_inset)
+    {
+        *line_inset = 0;
+    }
     if (layout_.blocks().isEmpty())
     {
         return {};
@@ -192,6 +196,10 @@ TextLine novel_view::line_at(qreal y) const
     }
     const auto& para = *layout_.layout(block).at_y(y - block_y);
     const auto line = line_at_y(*para.text_layout, y - block_y - para.y);
+    if (line_inset)
+    {
+        *line_inset = int(y - std::ceil(block_y + para.y + line.y()));
+    }
     const int start = std::max(0, line.textStart() - para.indent_length);
     const int end = std::max(0, line.textStart() + line.textLength() - para.indent_length);
     return {{block.chapter_index, para.source_offset + start}, end - start};
@@ -205,7 +213,18 @@ bool novel_view::scroll_to(const ChapterPosition& position, qreal offset)
     return reachable;
 }
 
-bool novel_view::scroll_to_top(const ChapterPosition& position) { return scroll_to(position, 0); }
+bool novel_view::scroll_to_top(const ChapterPosition& position, int line_inset)
+{
+    if (line_inset > 0)
+    {
+        const auto limit = QFontMetricsF(style_.font).height() * style_.line_spacing + style_.font.pointSizeF();
+        if (line_inset < limit)
+        {
+            return scroll_to(position, -line_inset);
+        }
+    }
+    return scroll_to(position, 0);
+}
 
 bool novel_view::scroll_to_center(const ChapterPosition& position) { return scroll_to(position, viewport()->height() / 2.0); }
 

@@ -40,13 +40,13 @@ class novel_view : public QAbstractScrollArea
     [[nodiscard]] bool is_chapter_displayed(int chapter_index) const;
     [[nodiscard]] int first_displayed_chapter_index() const;
     [[nodiscard]] int last_displayed_chapter_index() const;
-    [[nodiscard]] txtreader::parser::ChapterPosition reading_position() const;    // 屏幕顶部那一行的开头
+    [[nodiscard]] txtreader::parser::ChapterPosition reading_position(int* line_inset = nullptr) const;    // 屏幕顶部那一行的开头
     [[nodiscard]] txtreader::parser::TextLine top_line() const;
     [[nodiscard]] bool needs_next_chapter() const;
     [[nodiscard]] bool has_selected_text() const;
 
     // 目标章节必须已显示。内容不足以滚动到位时返回 false，加载后续章节后可重试。
-    bool scroll_to_top(const txtreader::parser::ChapterPosition& position);
+    bool scroll_to_top(const txtreader::parser::ChapterPosition& position, int line_inset = 0);
     bool scroll_to_center(const txtreader::parser::ChapterPosition& position);
     void scroll_by_lines(int lines);
     void scroll_by_pages(qreal pages);
@@ -74,7 +74,7 @@ class novel_view : public QAbstractScrollArea
     void update_column();
     void relayout_and_redraw();
     void refresh_viewport();
-    [[nodiscard]] txtreader::parser::TextLine line_at(qreal y) const;
+    [[nodiscard]] txtreader::parser::TextLine line_at(qreal y, int* line_inset = nullptr) const;
     bool scroll_to(const txtreader::parser::ChapterPosition& position, qreal offset);
     void scroll_by(int distance);
     [[nodiscard]] bool has_selection() const;

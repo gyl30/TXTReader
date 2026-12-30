@@ -146,9 +146,15 @@ static QString progress_group(const QString& file_path)
 
 static QString content_progress_key(const QString& content_id) { return QString("%1/%2").arg(kContentProgressGroup, content_id); }
 
-void settings_manager::save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset)
+// 行内偏移只适用于相同正文。内容更新后仅按路径恢复文字位置。
+static QString line_inset_key(const QString& content_id) { return QStringLiteral("line_inset/") + content_id; }
+
+int settings_manager::load_line_inset(const QString& content_id) const { return settings_.value(line_inset_key(content_id)).toInt(); }
+
+void settings_manager::save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset, int line_inset)
 {
-    const bool unchanged = file_path == last_saved_file_path_ && content_id == last_saved_content_id_ && text_offset == last_saved_text_offset_;
+    const bool unchanged = file_path == last_saved_file_path_ && content_id == last_saved_content_id_ &&
+                           text_offset == last_saved_text_offset_ && line_inset == last_saved_line_inset_;
     if (file_path.isEmpty() || content_id.isEmpty() || text_offset < 0 || unchanged)
     {
         return;
@@ -158,6 +164,8 @@ void settings_manager::save_progress(const QString& file_path, const QString& co
     pending.setValue(progress_group(file_path) + '/' + kLastTextOffset, static_cast<qlonglong>(text_offset));
     pending.setValue(content_progress_key(content_id), static_cast<qlonglong>(text_offset));
 
+    pending.setValue(line_inset_key(content_id), line_inset);
+    last_saved_line_inset_ = line_inset;
     last_saved_file_path_ = file_path;
     last_saved_content_id_ = content_id;
     last_saved_text_offset_ = text_offset;
@@ -233,7 +241,7 @@ QList<qsizetype> settings_manager::load_bookmarks(const QString& file_path, cons
     return bookmarks;
 }
 
-void settings_manager::record_book_opened(const QString& file_path, const QString& content_id, qsizetype start_offset)
+void settings_manager::record_book_opened(const QString& file_path, const QString& content_id, qsizetype start_offset, int line_inset)
 {
     const QVariantList previous = settings_.value(kRecentFiles).toList();
     QVariantList recent_files = previous;
@@ -267,7 +275,7 @@ void settings_manager::record_book_opened(const QString& file_path, const QStrin
     {
         pending_settings().setValue(kRecentFiles, recent_files);
     }
-    save_progress(file_path, content_id, start_offset);
+    save_progress(file_path, content_id, start_offset, line_inset);
     if (pending_)
     {
         sync_timer_.start(0);

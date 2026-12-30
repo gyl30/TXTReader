@@ -31,8 +31,9 @@ class settings_manager : public QObject
     ~settings_manager() override;
 
     // 进度按路径和内容各存一份：内容更新后靠路径找回，改名或移动后靠内容找回。
-    void save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset);
+    void save_progress(const QString& file_path, const QString& content_id, qsizetype text_offset, int line_inset = 0);
     static book_open_settings prepare_book_open(const QString& file_path, const std::optional<QString>& requested_regex = {});
+    int load_line_inset(const QString& content_id) const;
     std::optional<qsizetype> load_content_progress(const QString& content_id) const;
 
     // 与进度一样按路径和内容各存一份。
@@ -40,7 +41,7 @@ class settings_manager : public QObject
     QList<qsizetype> load_bookmarks(const QString& file_path, const QString& content_id) const;
 
     // 同时记录开书位置和最近文件，移除同一内容已失效的旧路径。
-    void record_book_opened(const QString& file_path, const QString& content_id, qsizetype start_offset);
+    void record_book_opened(const QString& file_path, const QString& content_id, qsizetype start_offset, int line_inset = 0);
     QVariantList get_recent_files();
     void remove_recent_file(const QString& file_path);
     void clear_recent_files();
@@ -99,6 +100,7 @@ class settings_manager : public QObject
     QString last_saved_file_path_;
     QString last_saved_content_id_;
     qsizetype last_saved_text_offset_ = -1;
+    int last_saved_line_inset_ = 0;
 };
 
 #endif    // TXTREADER_SETTINGS_MANAGER_H
