@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <chrono>
 #include <cstring>
 #include <exception>
 #include <functional>
@@ -11,7 +10,9 @@
 
 #include <QFile>
 #include <QFileInfo>
+#include <QSemaphore>
 #include <QStringDecoder>
+#include <QThreadPool>
 #include <QtEndian>
 #include <boost/locale.hpp>
 #include <iconv.h>
@@ -181,7 +182,7 @@ LoadedText decode_text(const QByteArray& data)
 static constexpr qsizetype kBlockSize = 512 * 1024;
 
 // 每段启动一次后台任务，不能太小。
-static constexpr qsizetype kHashBlockSize = 4 * 1024 * 1024;
+static constexpr qsizetype kHashBlockSize = 2 * 1024 * 1024;
 
 // 正文从 offset 起的一段原始数据，不复制。
 static QByteArray hash_block(const QString& text, qsizetype offset)
@@ -190,25 +191,37 @@ static QByteArray hash_block(const QString& text, qsizetype offset)
     return QByteArray::fromRawData(bytes.data(), std::min(kHashBlockSize, bytes.size()));
 }
 
-void text_hasher::advance(const QString& text)
+// 每次解码只保留一块待计算的数据。退出解码循环时先等这一块完成，再交出或丢弃摘要。
+class text_hasher::worker
 {
-    const QByteArray block = hash_block(text, hashed_bytes_);
-    if (block.size() < kHashBlockSize || (pending_.valid() && pending_.wait_for(std::chrono::seconds(0)) != std::future_status::ready))
+   public:
+    worker() { pool_.setMaxThreadCount(1); }
+
+    void advance(text_hasher& hasher, const QString& text)
     {
-        return;
+        const QByteArray block = hash_block(text, hasher.hashed_bytes_);
+        if (block.size() < kHashBlockSize || !ready_.tryAcquire())
+        {
+            return;
+        }
+        chunk_.resize(block.size());
+        std::memcpy(chunk_.data(), block.constData(), static_cast<size_t>(block.size()));
+        hasher.hashed_bytes_ += block.size();
+        pool_.start([this, &hasher]()
+        {
+            hasher.hash_.addData(chunk_);
+            ready_.release();
+        });
     }
-    chunk_.resize(block.size());
-    std::memcpy(chunk_.data(), block.constData(), static_cast<size_t>(block.size()));
-    hashed_bytes_ += block.size();
-    pending_ = std::async([this]() { hash_.addData(chunk_); });    // 线程不足时留到 finish 里执行
-}
+
+   private:
+    QByteArray chunk_;
+    QSemaphore ready_{1};
+    QThreadPool pool_;    // 最后声明，析构时先等任务结束
+};
 
 QByteArray text_hasher::finish(const QString& text, const std::atomic_bool& cancelled)
 {
-    if (pending_.valid())
-    {
-        pending_.get();
-    }
     for (QByteArray block = hash_block(text, hashed_bytes_); !block.isEmpty(); block = hash_block(text, hashed_bytes_))
     {
         if (cancelled)
@@ -230,10 +243,9 @@ class text_builder
     text_builder(QString previous, qsizetype capacity, bool with_hash)
         : previous_(std::move(previous)), capacity_(capacity), with_hash_(with_hash)
     {
-        restart();
     }
 
-    // 改用其他编码从头解码。
+    // 开始解码，或改用其他编码重新解码。
     void restart()
     {
         matched_ = 0;
@@ -253,7 +265,7 @@ class text_builder
     // 解码器把新的一块追加到这里，再调用 commit。
     QString& buffer() { return text_; }
 
-    void commit()
+    void commit(text_hasher::worker& worker)
     {
         if (text_.size() == committed_)
         {
@@ -278,7 +290,7 @@ class text_builder
             committed_ = text_.size();
             if (hasher_)
             {
-                hasher_->advance(text_);
+                worker.advance(*hasher_, text_);
             }
             return;
         }
@@ -409,6 +421,7 @@ static read_status decode_blocks(QFile& file, qsizetype size, const std::atomic_
         return read_status::interrupted;
     }
     builder.restart();
+    text_hasher::worker worker;
     QByteArray block(kBlockSize, Qt::Uninitialized);
     qsizetype carry = 0;
     qsizetype remaining = size;
@@ -426,7 +439,7 @@ static read_status decode_blocks(QFile& file, qsizetype size, const std::atomic_
         {
             return read_status::rejected;
         }
-        builder.commit();
+        builder.commit(worker);
         carry = data.size() - consumed;
         std::memmove(block.data(), data.data() + consumed, static_cast<size_t>(carry));
     }

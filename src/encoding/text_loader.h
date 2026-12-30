@@ -2,7 +2,6 @@
 #define TXTREADER_TEXT_LOADER_H
 
 #include <atomic>
-#include <future>
 #include <memory>
 #include <string>
 
@@ -19,16 +18,14 @@ namespace encoding
 class text_hasher
 {
    public:
-    // 已传入的正文不能再变，只能在末尾增长。攒够一段且上一段已算完才会启动，不等待。
-    void advance(const QString& text);
+    class worker;
+
     // 算完剩余部分，取消时返回空。只能调用一次。
     QByteArray finish(const QString& text, const std::atomic_bool& cancelled);
 
    private:
     QCryptographicHash hash_{QCryptographicHash::Sha1};
     qsizetype hashed_bytes_ = 0;
-    QByteArray chunk_;    // 后台只读这份副本，正文可以继续增长
-    std::future<void> pending_;    // 最后声明，析构时先等它结束
 };
 
 struct LoadedText
