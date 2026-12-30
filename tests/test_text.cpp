@@ -471,15 +471,18 @@ class test_text : public QObject
 
     void content_id_survives_repeated_reads_and_append()
     {
-        encoding::text_hasher hasher;
-        QString text = kSentence.repeated(50000);
-        for (const auto& suffix : {QString(), QStringLiteral("新章🌊"), kSentence.repeated(50000)})
+        const QString large = kSentence.repeated(50000);
+        for (QString text : {kSentence, large})
         {
-            text += suffix;
-            const auto raw = QByteArray::fromRawData(reinterpret_cast<const char*>(text.constData()), text.size() * qsizetype{sizeof(QChar)});
-            const auto expected = QCryptographicHash::hash(raw, QCryptographicHash::Sha1);
-            QCOMPARE(hasher.finish(text, false), expected);
-            QCOMPARE(hasher.finish(text, false), expected);
+            encoding::text_hasher hasher;
+            for (const auto& suffix : {QString(), large, QStringLiteral("新章🌊")})
+            {
+                text += suffix;
+                const auto raw = QByteArray::fromRawData(reinterpret_cast<const char*>(text.constData()), text.size() * qsizetype{sizeof(QChar)});
+                const auto expected = QCryptographicHash::hash(raw, QCryptographicHash::Sha1);
+                QCOMPARE(hasher.finish(text, false), expected);
+                QCOMPARE(hasher.finish(text, false), expected);
+            }
         }
     }
 

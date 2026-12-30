@@ -205,6 +205,15 @@ class text_hasher::digest
     void add(const QByteArray& bytes)
     {
 #ifdef TXTREADER_HAS_OPENSSL
+        // 小书直接用 Qt，追加章节时沿用首次选定的实现。
+        if (!started_)
+        {
+            started_ = true;
+            if (bytes.size() == kHashBlockSize)
+            {
+                context_ = start();
+            }
+        }
         if (context_)
         {
             if (EVP_DigestUpdate(context_.get(), bytes.constData(), bytes.size()) != 1)
@@ -261,7 +270,8 @@ class text_hasher::digest
         }
         return ctx;
     }
-    Context context_ = start();
+    Context context_{nullptr, EVP_MD_CTX_free};
+    bool started_ = false;
     bool failed_ = false;
 #endif
     QCryptographicHash qt_{QCryptographicHash::Sha1};
