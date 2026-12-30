@@ -9,6 +9,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
+#include <QScreen>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QVBoxLayout>
@@ -223,7 +224,7 @@ void main_window::setup_status_bar()
 void main_window::setup_timers()
 {
     auto_scroll_timer_ = new QTimer(this);
-    auto_scroll_timer_->setInterval(settings_manager_->get_auto_scroll_speed());
+    auto_scroll_timer_->setTimerType(Qt::PreciseTimer);
     auto_save_timer_ = new QTimer(this);
     auto_save_timer_->setInterval(8000);
     sidebar_save_timer_ = new QTimer(this);
@@ -290,15 +291,17 @@ void main_window::setup_connections()
             });
     connect(settings_manager_, &settings_manager::theme_changed, this, &main_window::apply_theme);
     connect(settings_manager_, &settings_manager::background_changed, this, &main_window::apply_background);
-    connect(settings_manager_, &settings_manager::auto_scroll_speed_changed, auto_scroll_timer_, qOverload<int>(&QTimer::setInterval));
+    connect(settings_manager_, &settings_manager::auto_scroll_speed_changed, this, &main_window::update_scroll_interval);
 }
 
 void main_window::showEvent(QShowEvent* event)
 {
     QMainWindow::showEvent(event);
+    update_scroll_interval();
     if (QWindow* handle = windowHandle())
     {
         handle->installEventFilter(this);
+        connect(handle, &QWindow::screenChanged, this, &main_window::update_scroll_interval, Qt::UniqueConnection);
     }
     update_reading_timers();
 }
@@ -427,6 +430,15 @@ void main_window::dropEvent(QDropEvent* event)
     event->acceptProposedAction();
 }
 
+void main_window::update_scroll_interval()
+{
+    const int ms_per_pixel = settings_manager_->get_auto_scroll_speed();
+    const qreal refresh = screen() ? screen()->refreshRate() : 60;
+    const qreal frame_ms = 1000.0 / (refresh > 0 ? refresh : 60);
+    scroll_step_ = std::max(1, int(frame_ms / ms_per_pixel));
+    auto_scroll_timer_->setInterval(scroll_step_ * ms_per_pixel);
+}
+
 void main_window::perform_auto_scroll()
 {
     QScrollBar* scrollBar = novel_view_->verticalScrollBar();
@@ -435,7 +447,7 @@ void main_window::perform_auto_scroll()
         scroll_action_->setChecked(false);
         return;
     }
-    scrollBar->setValue(scrollBar->value() + 1);
+    scrollBar->setValue(scrollBar->value() + scroll_step_);
 }
 
 void main_window::on_auto_scroll_toggled(bool enabled)

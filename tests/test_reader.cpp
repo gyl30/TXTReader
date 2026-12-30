@@ -1338,6 +1338,21 @@ class test_reader : public QObject
         QCOMPARE(QSettings("TXTReader", "TXTReader").value("chapter_regex").toString(), txtreader::parser::default_chapter_regex());
     }
 
+    void high_speed_scrolling_stops_without_moving_past_the_end()
+    {
+        QSettings("TXTReader", "TXTReader").setValue("auto_scroll_speed", 0);
+        QCOMPARE(settings_manager().get_auto_scroll_speed(), 3);
+        reader r;
+        r.open_and_wait(write_book("fast-scroll.txt", 1, 60));
+        auto* bar = r.view->verticalScrollBar();
+        QVERIFY(bar->maximum() > 1);
+        bar->setValue(bar->maximum() - 1);
+        auto* scroll = r.find_action("自动滚动");
+        scroll->trigger();
+        QTRY_VERIFY(!scroll->isChecked());
+        QCOMPARE(bar->value(), bar->maximum());
+    }
+
     void speed_buttons_apply_while_scrolling()
     {
         reader r;

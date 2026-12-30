@@ -62,11 +62,18 @@ settings_manager::~settings_manager()
 
 QSettings& settings_manager::pending_settings()
 {
+    constexpr int idle_ms = 150;
+    constexpr int max_wait_ms = 1000;
     if (!pending_)
     {
         pending_ = std::make_unique<QSettings>(kSelfName, kSelfName);
         pending_->installEventFilter(this);
-        sync_timer_.start(150);
+        batch_age_.start();
+        sync_timer_.start(idle_ms);
+    }
+    else if (sync_timer_.interval() > 0 && batch_age_.elapsed() < max_wait_ms - idle_ms)
+    {
+        sync_timer_.start();
     }
     return *pending_;
 }
@@ -128,7 +135,7 @@ void settings_manager::load_defaults()
     letter_spacing_ = settings_.value(kLetterSpacing, 1.5).toReal();
     max_chars_per_line_ = settings_.value(kMaxCharsPerLine, reading_style().max_chars_per_line).toInt();
     theme_id_ = find_app_theme(settings_.value(kTheme).toString()).id;
-    auto_scroll_speed_ = settings_.value(kAutoScrollSpeed, 60).toInt();
+    auto_scroll_speed_ = qMax(3, settings_.value(kAutoScrollSpeed, 60).toInt());
 }
 
 static QString progress_group(const QString& file_path)

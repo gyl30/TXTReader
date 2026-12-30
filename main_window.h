@@ -108,6 +108,7 @@ class main_window : public QMainWindow
     void setup_shortcuts();
     void setup_status_bar();
     void setup_timers();
+    void update_scroll_interval();
     void update_reading_timers();
     void setup_connections();
     QAction* add_window_action(const QString& text, const QKeySequence& shortcut);
@@ -133,6 +134,7 @@ class main_window : public QMainWindow
     QTimer* background_animation_timer_;
 
     QTimer* auto_scroll_timer_;
+    int scroll_step_ = 1;
     QTimer* auto_save_timer_;
     QTimer* sidebar_save_timer_;
 

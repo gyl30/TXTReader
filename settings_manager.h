@@ -9,6 +9,7 @@
 #include <QColor>
 #include <QVariantList>
 #include <QSettings>
+#include <QElapsedTimer>
 #include <QThread>
 #include <QTimer>
 
@@ -79,6 +80,7 @@ class settings_manager : public QObject
 
     QSettings settings_;
     std::unique_ptr<QSettings> pending_;
+    QElapsedTimer batch_age_;
     QTimer sync_timer_;
     QThread writer_;
     QFont view_font_;
