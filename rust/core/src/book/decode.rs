@@ -1,10 +1,66 @@
+use std::io::Read;
+
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{
     BIG5, DecoderResult, EUC_JP, EUC_KR, Encoding, GB18030, GBK, ISO_2022_JP, SHIFT_JIS, UTF_8,
     UTF_16BE, UTF_16LE,
 };
 
-pub(super) fn decode(bytes: Vec<u8>, forced: Option<&'static Encoding>) -> (String, &'static str) {
+use super::{BookError, MAX_BYTES};
+
+const BLOCK: usize = 256 * 1024;
+
+pub(super) fn read(
+    file: impl Read,
+    size: usize,
+    forced: Option<&'static Encoding>,
+) -> Result<(String, &'static str), BookError> {
+    let mut input = file.take(MAX_BYTES + 1);
+    let mut text = String::with_capacity(size);
+    let mut block = Vec::new();
+    if forced.is_none() && size >= BLOCK {
+        block.reserve_exact(BLOCK + 4);
+        loop {
+            let n = input.by_ref().take(BLOCK as u64).read_to_end(&mut block)?;
+            if (text.len() + block.len()) as u64 > MAX_BYTES {
+                return Err(BookError::TooLarge);
+            }
+            if text.is_empty()
+                && (block.is_ascii() || block.contains(&0) || Encoding::for_bom(&block).is_some())
+            {
+                break;
+            }
+            // 整块读满时，把最后一个字符留到下一块，避免切断 UTF-8 序列。
+            let end = if n < BLOCK {
+                block.len()
+            } else {
+                let tail = block.len() - 4;
+                block[tail..]
+                    .iter()
+                    .rposition(|b| b & 0xc0 != 0x80)
+                    .map_or(block.len(), |i| tail + i)
+            };
+            let Ok(part) = simdutf8::basic::from_utf8(&block[..end]) else {
+                break;
+            };
+            text.push_str(part);
+            if n < BLOCK {
+                return Ok((text, UTF_8.name()));
+            }
+            block.drain(..end);
+        }
+    }
+    // 已验证的前缀仍是原始字节，其他编码可以沿用整本检测，无需重新读文件。
+    let mut bytes = text.into_bytes();
+    bytes.extend_from_slice(&block);
+    input.read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(BookError::TooLarge);
+    }
+    Ok(decode(bytes, forced))
+}
+
+fn decode(bytes: Vec<u8>, forced: Option<&'static Encoding>) -> (String, &'static str) {
     if let Some(enc) = forced {
         return convert(&bytes, enc);
     }
@@ -225,5 +281,50 @@ fn convert(mut bytes: &[u8], enc: &'static Encoding) -> (String, &'static str) {
             }
             DecoderResult::Malformed(..) => continue,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_keeps_multibyte_characters_across_blocks_and_at_eof() {
+        for ch in ['é', '章', '🌊'] {
+            for split in 1..=ch.len_utf8() {
+                let mut text = "正文".to_owned();
+                text.push_str(&"x".repeat(BLOCK - split - text.len()));
+                text.push(ch);
+                for suffix in ["", "下一行\n"] {
+                    let input = format!("{text}{suffix}");
+                    let (actual, name) = read(input.as_bytes(), input.len(), None).unwrap();
+                    assert_eq!(name, "UTF-8");
+                    assert_eq!(actual, input);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_late_bytes_preserve_the_whole_input_for_detection() {
+        let mut bytes = "汉".repeat(BLOCK / 3 + 1).into_bytes();
+        bytes.extend_from_slice(&[0xc4, 0xe3, 0xba, 0xc3]);
+        bytes.extend_from_slice(&vec![b'a'; BLOCK]);
+        let result = read(bytes.as_slice(), bytes.len(), None).unwrap();
+        assert_eq!(result, decode(bytes, None));
+    }
+
+    #[test]
+    fn large_inputs_still_respect_encoding_hints() {
+        let ascii = "hello ~{test~}\n".repeat(BLOCK / 10);
+        let (text, name) = read(ascii.as_bytes(), ascii.len(), None).unwrap();
+        assert_eq!(name, "HZ-GB-2312");
+        assert!(text.starts_with("hello 翦篝\n"));
+        let (text, _) = read(ascii.as_bytes(), ascii.len(), Some(UTF_8)).unwrap();
+        assert_eq!(text, ascii);
+        let signed = format!("\u{feff}{ascii}");
+        let (text, name) = read(signed.as_bytes(), signed.len(), None).unwrap();
+        assert_eq!(name, "UTF-8");
+        assert_eq!(text, ascii);
     }
 }

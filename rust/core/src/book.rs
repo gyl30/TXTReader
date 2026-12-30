@@ -3,7 +3,7 @@ mod index;
 mod rule;
 pub use index::chapters;
 
-use std::{fs::File, io::Read, path::Path};
+use std::{fs::File, path::Path};
 
 use encoding_rs::Encoding;
 use thiserror::Error;
@@ -89,22 +89,17 @@ impl Book {
         if size > MAX_BYTES {
             return Err(BookError::TooLarge);
         }
-        let mut bytes = Vec::with_capacity(size as usize);
-        file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(BookError::TooLarge);
-        }
-        let (mut text, encoding) = decode::decode(bytes, encoding);
+        let (mut text, encoding) = decode::read(file, size as usize, encoding)?;
         if text.starts_with('\u{feff}') {
             text.remove(0);
         }
         if text.trim().is_empty() {
             return Err(BookError::Empty);
         }
-        if text.contains('\0') {
-            return Err(BookError::Binary);
-        }
-        if text.contains('\r') {
+        if memchr::memchr2(0, b'\r', text.as_bytes()).is_some() {
+            if text.contains('\0') {
+                return Err(BookError::Binary);
+            }
             text = text.replace("\r\n", "\n").replace('\r', "\n");
         }
         let chapters = index::collect_chapters(&text, rule::Rule::Saved(rule))?;
