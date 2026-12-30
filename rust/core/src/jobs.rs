@@ -99,16 +99,44 @@ fn utf16_units(block: &str) -> usize {
 
 impl From<Book> for Document {
     fn from(book: Book) -> Self {
-        let mut units = vec![(0, 0)];
-        let (mut start, mut total) = (0, 0);
-        while start < book.text.len() {
-            let end = book
-                .text
-                .floor_char_boundary((start + 4096).min(book.text.len()));
-            total += utf16_units(&book.text[start..end]);
-            units.push((end, total));
-            start = end;
-        }
+        let units = progress_index(&book.text);
+        Self::with_units(book, units)
+    }
+}
+
+fn progress_index(text: &str) -> Vec<(usize, usize)> {
+    let mut units = vec![(0, 0)];
+    let (mut start, mut total) = (0, 0);
+    while start < text.len() {
+        let end = text.floor_char_boundary((start + 4096).min(text.len()));
+        total += utf16_units(&text[start..end]);
+        units.push((end, total));
+        start = end;
+    }
+    units
+}
+
+fn index_and_hash(text: &str) -> (Vec<(usize, usize)>, String) {
+    const PARALLEL_BYTES: usize = 4 * 1024 * 1024;
+    let digest = || blake3::hash(text.as_bytes()).to_hex().to_string();
+    if text.len() < PARALLEL_BYTES {
+        return (progress_index(text), digest());
+    }
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new().spawn_scoped(scope, digest);
+        let units = progress_index(text);
+        let hash = match worker {
+            Ok(handle) => handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            Err(_) => digest(),
+        };
+        (units, hash)
+    })
+}
+
+impl Document {
+    fn with_units(book: Book, units: Vec<(usize, usize)>) -> Self {
         Self {
             text: Arc::new(book.text),
             chapters: book.chapters,
@@ -116,9 +144,7 @@ impl From<Book> for Document {
             units,
         }
     }
-}
 
-impl Document {
     pub fn chapter_at(&self, offset: usize) -> usize {
         self.chapters
             .partition_point(|c| c.offset <= offset)
@@ -248,9 +274,10 @@ impl OpenRequest {
                 _ => Err(err),
             })
             .map(|book| {
-                let digest = blake3::hash(book.text.as_bytes()).to_hex().to_string();
-                let index = index(&book.text);
-                (Document::from(book), digest, index)
+                let text = book.text.as_str();
+                let index = index(text);
+                let (units, digest) = index_and_hash(text);
+                (Document::with_units(book, units), digest, index)
             });
         OpenResult {
             request: self,
@@ -363,6 +390,18 @@ mod tests {
             chapters: Vec::new(),
             encoding: "UTF-8",
         })
+    }
+
+    #[test]
+    fn large_book_index_and_hash_match_the_normalized_text() {
+        let text = "江🌊\n".repeat(512 * 1024);
+        let (units, digest) = index_and_hash(&text);
+        assert_eq!(digest, blake3::hash(text.as_bytes()).to_hex().as_str());
+        assert_eq!(
+            units.last(),
+            Some(&(text.len(), text.encode_utf16().count()))
+        );
+        assert_eq!(units, progress_index(&text));
     }
 
     #[test]
