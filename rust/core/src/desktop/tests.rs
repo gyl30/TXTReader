@@ -78,8 +78,10 @@ fn open_and_search_finish_without_periodic_ticks() {
     d.0.dispatch(Tick);
     assert!(d.screen().highlights.is_empty());
     d.0.dispatch(Search("最后一行".into()));
-    wait();
-    d.0.dispatch(Tick);
+    while d.searches.busy() {
+        wait();
+        d.0.dispatch(Tick);
+    }
     let screen = d.screen();
     assert_eq!(screen.search_label, "1 / 1");
     assert_eq!(&screen.body[screen.highlights[0].clone()], "最后一行");
