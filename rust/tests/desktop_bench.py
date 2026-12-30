@@ -16,13 +16,26 @@ from Xlib.ext import xtest
 import desktop
 
 
-def novel(root, mb, search=False, crlf=False):
+MEMORY_QUERIES = {"sparse": "x", "dense": "a", "repeated": "aa"}
+
+
+def search_body(profile):
+    # 每章 12 个 x。高频单字和不重叠的 aa 在两份等长样书里都出现 2140 次。
+    group = "aabc" if profile == "repeated" else "a山"
+    line = (group * 19 + "灯\n").encode()
+    lead = (("xaa" if profile == "repeated" else "xa") + "山" * 18 + "\n").encode().ljust(80, b"\n")
+    return (lead + line * 9) * 12 + line * 4
+
+
+def novel(root, mb, search=False, crlf=False, profile=None):
     path = root / f"江上夜航-{mb}MB.txt"
     newline = b"\r\n" if crlf else b"\n"
-    body = BODY.replace(b"\n", newline)
+    body = search_body(profile) if profile else BODY.replace(b"\n", newline)
     with path.open("wb") as out:
         for chapter in range(1, 100 * mb + 1):
             title = f"第{chapter}章 江上夜航".encode() + newline
+            if profile:
+                title = title[:-1].ljust(39) + newline
             out.write(title)
             text = body + b"moon" if search and chapter == 100 * mb else body
             out.write(text.ljust(10000 - len(title) - len(newline)) + newline)
@@ -177,7 +190,7 @@ def read_book(server, window, proc, book, args):
     xtest.fake_input(server, X.MotionNotify, x=1220, y=870)
     server.sync()
     open_ms = round((opened - drop) * 1000, 1)
-    if args.open_only:
+    if args.open_only or args.search_memory:
         sleep(0.5)
         status = Path(f"/proc/{proc.pid}/status").read_text().splitlines()
         peak_kib = next(int(line.split()[1]) for line in status if line.startswith("VmHWM:"))
@@ -223,6 +236,14 @@ def sample(server, binary, book, args):
                 result = welcome(window, proc, start)
             else:
                 result = read_book(server, window, proc, book, args)
+                if args.search_memory:
+                    query = MEMORY_QUERIES[args.search_memory]
+                    before = proc.memory_info().rss
+                    first = search_once(server, proc, window, query)
+                    sleep(1)
+                    delta = proc.memory_info().rss - before
+                    result.update(search_profile=args.search_memory, first_highlight_ms=first,
+                                  search_rss_delta_1s_mib=round(delta / 2**20, 2))
                 if args.search:
                     result["tail_ms"] = search_once(server, proc, window, "moon")
                     result["common_ms"] = search_once(server, proc, window, "00")
@@ -251,7 +272,11 @@ def main():
     parser.add_argument("--stdin", choices=("inherit", "null", "pipe"), default="inherit")
     parser.add_argument("--scroll-steps", type=int)
     parser.add_argument("--search", action="store_true", help="滚动后测量书尾词和常见词的首次高亮")
+    parser.add_argument("--search-memory", choices=MEMORY_QUERIES,
+                        help="在独立进程中测量首次高亮一秒后的常驻内存增量")
     args = parser.parse_args()
+    if args.search_memory and (args.startup_only or args.open_only or args.crlf or args.search or args.scroll_steps is not None):
+        parser.error("--search-memory 使用独立样书和固定操作序列，只能单独测量")
     if args.startup_only and (args.open_only or args.crlf):
         parser.error("--startup-only 不能与 --open-only 或 --crlf 同时使用")
     if (args.startup_only or args.open_only) and (args.search or args.scroll_steps is not None):
@@ -283,7 +308,7 @@ def main():
     server = display.Display()
     with tempfile.TemporaryDirectory() as root:
         books = {0: None} if args.startup_only else {
-            size: novel(Path(root), size, args.search, args.crlf) for size in args.sizes
+            size: novel(Path(root), size, args.search, args.crlf, args.search_memory) for size in args.sizes
         }
         for run in range(args.rounds):
             for size, book in books.items():
