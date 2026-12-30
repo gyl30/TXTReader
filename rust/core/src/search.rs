@@ -230,6 +230,28 @@ mod tests {
     }
 
     #[test]
+    fn navigation_and_highlights_follow_changes_in_hit_density() {
+        let text =
+            "河".repeat(30_000) + "月" + &"江月".repeat(40_000) + &"山".repeat(30_000) + "月🌊月";
+        let search = Search::find(&text, "月");
+        let expected: Vec<_> = text.match_indices('月').map(|(i, _)| i).collect();
+        assert_eq!(search.hits.len(), expected.len());
+        for (i, &offset) in expected.iter().enumerate().rev() {
+            assert_eq!(search.hits.get(i), Some(offset));
+        }
+        for &start in expected.iter().step_by(127) {
+            let end = (start + 91).min(text.len());
+            let first = expected.partition_point(|&i| i < start);
+            assert!(
+                search
+                    .visible(start..end)
+                    .map(|(r, _)| r.start)
+                    .eq(expected[first..].iter().copied().take_while(|&i| i < end))
+            );
+        }
+    }
+
+    #[test]
     fn large_search_preserves_non_overlapping_utf8_matches() {
         let text = "月".repeat(21_847)
             + "🌊沿岸"

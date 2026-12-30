@@ -1,33 +1,64 @@
-// One bit per possible UTF-8 start byte. Skip empty regions entirely, and
-// retain the ordinal of the first hit so navigation never scans earlier text.
-const WORDS: usize = 8;
+const WORDS: usize = 16;
 const BITS: usize = u64::BITS as usize;
 const SPAN: usize = WORDS * BITS;
+const DENSE_BYTES_PER_HIT: usize = u16::BITS as usize;
+const CAPACITY: usize = SPAN / DENSE_BYTES_PER_HIT;
+
+// 相对位置和位图使用等长的数组。沿用搜索器对上一段命中密度的判断。
+#[derive(Clone)]
+enum Positions {
+    Sparse { values: [u16; CAPACITY], len: u8 },
+    Dense([u64; WORDS]),
+}
 
 #[derive(Clone)]
 struct Block {
     start: usize,
     first: usize,
-    words: [u64; WORDS],
+    positions: Positions,
 }
 
 impl Block {
-    fn offsets(&self) -> impl Iterator<Item = usize> + '_ {
-        self.words
-            .iter()
-            .enumerate()
-            .flat_map(move |(word, &bits)| {
-                let mut remaining = bits;
-                std::iter::from_fn(move || {
-                    if remaining == 0 {
-                        return None;
-                    }
-                    let bit = remaining.trailing_zeros() as usize;
-                    remaining &= remaining - 1;
-                    Some(self.start + word * BITS + bit)
-                })
-            })
+    fn push(&mut self, offset: usize) -> bool {
+        let local = offset - self.start;
+        match &mut self.positions {
+            Positions::Sparse { values, len }
+                if (*len as usize) < CAPACITY && local <= u16::MAX as usize =>
+            {
+                values[*len as usize] = local as u16;
+                *len += 1;
+            }
+            Positions::Dense(words) if local < SPAN => {
+                words[local / BITS] |= 1 << (local % BITS);
+            }
+            _ => return false,
+        }
+        true
     }
+
+    fn offsets(&self) -> impl Iterator<Item = usize> + '_ {
+        let (sparse, dense): (&[u16], &[u64]) = match &self.positions {
+            Positions::Sparse { values, len } => (&values[..*len as usize], &[]),
+            Positions::Dense(words) => (&[], words),
+        };
+        sparse
+            .iter()
+            .map(|&n| self.start + n as usize)
+            .chain(dense.iter().enumerate().flat_map(move |(word, &bits)| {
+                bits_set(bits).map(move |bit| self.start + word * BITS + bit)
+            }))
+    }
+}
+
+fn bits_set(mut bits: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        if bits == 0 {
+            return None;
+        }
+        let bit = bits.trailing_zeros() as usize;
+        bits &= bits - 1;
+        Some(bit)
+    })
 }
 
 #[derive(Clone, Default)]
@@ -43,7 +74,6 @@ impl Hits {
         mut keep_searching: impl FnMut(&Self, usize) -> bool,
     ) -> Option<Self> {
         const CHUNK: usize = 64 * 1024;
-        const DENSE_BYTES_PER_HIT: usize = 16;
         let mut hits = Self::default();
         if !keep_searching(&hits, text.len()) {
             return None;
@@ -60,7 +90,7 @@ impl Hits {
             let before = hits.len;
             let mut record = |offset: usize| {
                 let offset = start + offset;
-                hits.push(offset);
+                hits.push(offset, dense);
                 last_end = offset + query.len();
             };
             let chunk = &text[start..end];
@@ -81,18 +111,29 @@ impl Hits {
         Some(hits)
     }
 
-    fn push(&mut self, offset: usize) {
-        if self.blocks.last().is_none_or(|b| offset - b.start >= SPAN) {
-            self.blocks.push(Block {
-                start: offset,
-                first: self.len,
-                words: [0; WORDS],
-            });
-        }
-        let block = self.blocks.last_mut().unwrap();
-        let local = offset - block.start;
-        block.words[local / BITS] |= 1 << (local % BITS);
+    fn push(&mut self, offset: usize, dense: bool) {
+        let row = self.len;
         self.len += 1;
+        if let Some(block) = self.blocks.last_mut()
+            && block.push(offset)
+        {
+            return;
+        }
+        let positions = if dense {
+            let mut words = [0; WORDS];
+            words[0] = 1;
+            Positions::Dense(words)
+        } else {
+            Positions::Sparse {
+                values: [0; CAPACITY],
+                len: 1,
+            }
+        };
+        self.blocks.push(Block {
+            start: offset,
+            first: row,
+            positions,
+        });
     }
 
     pub fn len(&self) -> usize {
@@ -109,11 +150,30 @@ impl Hits {
         }
         let end = self.blocks.partition_point(|b| b.first <= index);
         let block = &self.blocks[end - 1];
-        block.offsets().nth(index - block.first)
+        let rank = index - block.first;
+        match &block.positions {
+            Positions::Sparse { values, .. } => Some(block.start + values[rank] as usize),
+            Positions::Dense(words) => {
+                let mut remaining = rank;
+                for (word, &bits) in words.iter().enumerate() {
+                    let count = bits.count_ones() as usize;
+                    if remaining < count {
+                        return bits_set(bits)
+                            .nth(remaining)
+                            .map(|bit| block.start + word * BITS + bit);
+                    }
+                    remaining -= count;
+                }
+                None
+            }
+        }
     }
 
     pub(super) fn iter_from(&self, offset: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
-        let first = self.blocks.partition_point(|b| b.start + SPAN <= offset);
+        let first = self
+            .blocks
+            .partition_point(|b| b.start <= offset)
+            .saturating_sub(1);
         self.blocks[first..]
             .iter()
             .flat_map(|block| (block.first..).zip(block.offsets()))
