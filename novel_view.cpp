@@ -124,8 +124,8 @@ void novel_view::append_chapter_content(int chapter_index, const txtreader::pars
 
 void novel_view::relayout_and_redraw()
 {
-    const ChapterPosition anchor = reading_position();
-    const qreal offset = scroll_top() - std::ceil(layout_.top_for_position(anchor, 0));
+    int offset = 0;
+    const ChapterPosition anchor = reading_position(&offset);
     layout_.set_style(style_, column_width_);
     update_scrollbar(std::ceil(layout_.top_for_position(anchor, viewport()->height())) + offset);
     refresh_viewport();
