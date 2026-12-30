@@ -466,6 +466,7 @@ QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex, con
     {
         const qsizetype scan_end = encoding::is_valid_utf16(text) ? text.size() : 0;
         qsizetype next_mark = text.indexOf(u'第');
+        const bool has_numbered_mark = next_mark >= 0;
         for (qsizetype pos = 0; pos < scan_end && !cancelled;)
         {
             if (text[pos] == u'\n')
@@ -490,7 +491,11 @@ QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex, con
         }
         if (scan_end > 0 && !cancelled)
         {
-            chapters = fill_with_glued_headings(text, merge_short_chapters(text, chapters));
+            chapters = merge_short_chapters(text, chapters);
+            if (has_numbered_mark)
+            {
+                chapters = fill_with_glued_headings(text, chapters);
+            }
         }
     }
     else if (const auto pattern = compile(regex); pattern.isValid())    // 自定义规则完全按用户写的来
