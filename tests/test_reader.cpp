@@ -1617,6 +1617,38 @@ class test_reader : public QObject
         QVERIFY(r.search_input->isVisible());
     }
 
+    void search_field_stays_in_place_while_editing()
+    {
+        reader r;
+        r.open_and_wait(write_book("field.txt", 3, 20, "暗号%1"));
+        auto* bar = r.window->findChild<QToolBar*>();
+        auto* previous = bar->widgetForAction(r.find_action("上一个"));
+        for (const int width : {1, 1800})
+        {
+            r.window->resize(width, 540);
+            reader::settle();
+            const QRect field = r.search_input->geometry();
+            const QRect button = previous->geometry();
+            QVERIFY(field.width() >= 120);
+            r.search("暗号");
+            QCOMPARE(r.search_input->geometry(), field);
+            QCOMPARE(previous->geometry(), button);
+            const auto* count = bar->findChild<QLabel*>("toolbarSearchCount");
+            QVERIFY(count && count->isVisible());
+            QTRY_COMPARE(count->text(), QString("1/3"));
+            r.click_action("下一个");
+            QCOMPARE(count->text(), QString("2/3"));
+            const auto long_word = QString("一段很长的搜索内容").repeated(4);
+            r.search_input->setText(long_word);
+            QVERIFY(r.search_input->toolTip().contains(long_word));
+            r.search_input->clear();
+            reader::settle();
+            QVERIFY(count->text().isEmpty());
+            QCOMPARE(r.search_input->geometry(), field);
+            QCOMPARE(previous->geometry(), button);
+        }
+    }
+
     void toolbar_switches_all_commands_together()
     {
         reader r;
