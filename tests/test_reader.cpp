@@ -3328,6 +3328,46 @@ class test_reader : public QObject
         }
     }
 
+    void full_screen_search_feedback_does_not_move_the_page()
+    {
+        reader r;
+        r.open_and_wait(write_book("feedback.txt", 3, 30));
+        r.click_action("目录");
+        r.click_action("全屏");
+        QTRY_VERIFY(r.window->isFullScreen());
+        reader::settle();
+        const QRect before = r.view->geometry();
+        r.click_action("搜索");
+        r.search("没有这个词");
+        auto* feedback = r.window->findChild<QLabel*>("searchFeedback");
+        QVERIFY(feedback && feedback->isVisible());
+        QCOMPARE(feedback->text(), QString("找到 0 个结果"));
+        QCOMPARE(r.view->geometry(), before);
+        QVERIFY(!r.window->findChild<QToolBar*>()->isVisible());
+        QVERIFY(!sidebar_list(r, "searchResultList")->isVisible());
+        QTRY_VERIFY(!feedback->isVisible());
+        QVERIFY(r.window->isFullScreen());
+    }
+
+    void search_rows_keep_their_height_across_themes()
+    {
+        reader r;
+        r.open_and_wait(write_book("row-height.txt", 10, 30));
+        r.search("竹林");
+        auto* results = sidebar_list(r, "searchResultList");
+        QTRY_VERIFY(results->model()->rowCount() > 0);
+        const auto first = results->model()->index(0, 0);
+        const int height = results->visualRect(first).height();
+        QVERIFY(height >= results->fontMetrics().height() + 8);
+        for (int i = 0; i < app_themes().size(); ++i)
+        {
+            r.click_action("切换主题");
+            reader::settle();
+            QCOMPARE(results->visualRect(first).height(), height);
+            QCOMPARE(results->indexAt(QPoint(4, height)).row(), 1);
+        }
+    }
+
     void full_screen_hides_chrome_and_search_brings_it_back()
     {
         reader r;
