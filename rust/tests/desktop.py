@@ -554,6 +554,16 @@ def run_reader(binary, root, check_tray, scenario):
             wait_for(lambda: not bookmarks(), "选中可见书签时无法删除")
             close_window(wid)
         assert proc.wait(timeout=6) == 0
+        if scenario == "title":
+            assert json.loads(path.read_text())["recent"], "重启前没有最近阅读记录"
+            with tempfile.TemporaryFile() as log:
+                proc = subprocess.Popen([binary], stderr=log)
+                wid = wait_for(window, "重启后没有找到阅读窗口")
+                wait_for_title(wid, "TXT 小说阅读器")
+                close_window(wid)
+                assert proc.wait(timeout=6) == 0
+                log.seek(0)
+                assert b"long callback/instantiation chain" not in log.read(), "最近阅读列表反复创建控件"
         if scenario == "undo":
             assert not bookmarks(), "在输入框撤销时误恢复了书签"
         if scenario == "rule":

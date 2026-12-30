@@ -451,7 +451,7 @@ slint::slint! {
                                 text:root.empty-hint;wrap:word-wrap;color:Skin.text;
                             }
                             ListView{
-                                y:4px;height:parent.height - 8px;
+                                y:4px;height:max(1px, parent.height - 8px);
                                 content-width:self.visible-width;
                                 for item[i] in root.items:Rectangle{
                                     width:parent.visible-width;
