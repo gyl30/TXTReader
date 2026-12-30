@@ -135,7 +135,10 @@ class toolbar_icon_engine final : public QIconEngine
         {
             pixmap = pixmap.scaled(side, side, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
         }
-        sources_.insert(key, new QPixmap(pixmap));
+        // 常用尺寸保留八张。高倍缩放时按实际像素折算，限制每个图标占用的空间。
+        constexpr int pixels_per_slot = 64 * 64;
+        const int cost = (side * side + pixels_per_slot - 1) / pixels_per_slot;
+        sources_.insert(key, new QPixmap(pixmap), cost);
         return pixmap;
     }
 

@@ -1878,7 +1878,7 @@ class test_reader : public QObject
         const auto plain = load_toolbar_icon("scroll", {}, Qt::black);
         const auto light = load_toolbar_icon("scroll", "stop", Qt::white);
         QVERIFY(!icon.isNull());
-        for (const qreal ratio : {1.0, 1.5, 2.0, 3.0})
+        for (const qreal ratio : {1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 1.0})
         {
             const QSize size(24, 18);
             const auto normal = icon.pixmap(size, ratio, QIcon::Normal, QIcon::Off);
