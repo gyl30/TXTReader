@@ -193,6 +193,8 @@ slint::slint! {
         in property <bool> sidebar;
         in property <bool> fullscreen;
         in property <bool> ticking;
+        in property <int> scroll-interval;
+        property <length> physical-pixel: 1phx;
         init => { Palette.color-scheme = Skin.dark ? ColorScheme.dark : ColorScheme.light; }
         property <bool> theme-dark: Skin.dark;
         changed theme-dark => { Palette.color-scheme = Skin.dark ? ColorScheme.dark : ColorScheme.light; }
@@ -295,7 +297,11 @@ slint::slint! {
             edit.text=root.query;
             keys.focus();
         }
-        Timer {running:root.ticking;interval:root.scrolling ? 24ms : 100ms;triggered=>{root.command(Command.tick);}}
+        Timer {
+            running:root.ticking;
+            interval:root.scrolling ? clamp(root.scroll-interval * (root.physical-pixel / 1px) * 1ms, 24ms, 100ms) : 100ms;
+            triggered=>{root.command(Command.tick);}
+        }
         keys:=FocusScope {
             key-pressed(e)=>{
                 if e.repeat && (e.text==Key.F5 || e.text==Key.F11 || (e.modifiers.control && (e.text=="p" || e.text=="t"))) {return accept;}
@@ -959,6 +965,9 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     ui.set_fullscreen(s.fullscreen);
     if ui.window().is_fullscreen() != s.fullscreen {
         ui.window().set_fullscreen(s.fullscreen);
+    }
+    if s.scrolling {
+        ui.set_scroll_interval(model.borrow().preferences().scroll_interval_ms());
     }
     ui.set_ticking(s.scrolling || s.dynamic || model.borrow().needs_timer());
 
