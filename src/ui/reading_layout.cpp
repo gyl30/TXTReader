@@ -40,6 +40,10 @@ void reading_layout::clear()
 void reading_layout::set_style(const reading_style& style, qreal width)
 {
     remember_heights();
+    // 调整窗口时只留最近的四个分块供回切，避免每个中间宽度各占一份精排结果。
+    const auto capacity = cache_.maxCost();
+    cache_.setMaxCost(4);
+    cache_.setMaxCost(capacity);
     style_ = style;
     width_ = width;
     heading_font_ = style.font;
@@ -48,7 +52,6 @@ void reading_layout::set_style(const reading_style& style, qreal width)
     line_height_ = metrics.height() * style.line_spacing;
     chars_per_line_ = std::max(1, int(width / std::max(1.0, metrics.horizontalAdvance("国"))));
 
-    cache_.clear();
     const auto known = take_heights();
     auto record = known.begin();
     for (auto& block : blocks_)
@@ -75,17 +78,17 @@ void reading_layout::set_style(const reading_style& style, qreal width)
 // 字体相同而屏幕或字库变化时行高会变，因此行高也参与匹配。
 void reading_layout::remember_heights()
 {
-    height_snapshot snapshot{style_.font, line_height_, style_.line_spacing, width_, {}};
+    if (blocks_.isEmpty())
+    {
+        return;
+    }
+    height_snapshot snapshot{style_.font, line_height_, style_.line_spacing, width_, layout_id_, {}};
     for (const auto& block : blocks_)
     {
         if (is_fully_measured(block))
         {
             snapshot.records.push_back({block.chapter_index, block.start, block.height});
         }
-    }
-    if (snapshot.records.empty())
-    {
-        return;
     }
     if (snapshots_.size() == kMaxSnapshots)
     {
@@ -106,8 +109,10 @@ std::vector<height_snapshot::record> reading_layout::take_heights()
         });
     if (it == snapshots_.end())
     {
+        layout_id_ = next_layout_id_++;
         return {};
     }
+    layout_id_ = it->layout_id;
     auto records = std::move(it->records);
     snapshots_.erase(it);
     return records;
@@ -328,7 +333,7 @@ QList<paragraph_text> reading_block::texts() const
 
 const block_layout& reading_layout::layout(const reading_block& block) const
 {
-    const auto key = qMakePair(block.chapter_index, block.start);
+    const auto key = qMakePair(layout_id_, block_key{block.chapter_index, block.start});
     if (const auto* cached = cache_.object(key))
     {
         return *cached;

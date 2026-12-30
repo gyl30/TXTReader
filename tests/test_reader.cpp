@@ -612,6 +612,29 @@ class test_reader : public QObject
         QVERIFY(qAbs(after.offset - before.offset) < 60);
     }
 
+    void returning_to_a_layout_preserves_text_and_reopening_replaces_it()
+    {
+        novel_view view;
+        view.resize(780, 380);
+        view.show();
+        auto style = settings_manager().get_reading_style();
+        view.set_reading_style(style);
+        view.append_chapter_content(0, kSentence.repeated(1200), false);
+        const auto original = view.viewport()->grab().toImage();
+        view.resize(930, 380);
+        view.resize(780, 380);
+        QCOMPARE(view.viewport()->grab().toImage(), original);
+        auto wider = style;
+        wider.font.setPointSizeF(style.font.pointSizeF() + 6);
+        view.set_reading_style(wider);
+        QVERIFY(view.viewport()->grab().toImage() != original);
+        view.set_reading_style(style);
+        QCOMPARE(view.viewport()->grab().toImage(), original);
+        view.clear_content();
+        view.append_chapter_content(0, QStringLiteral("另一本书。").repeated(12000), false);
+        QVERIFY(view.viewport()->grab().toImage() != original);
+    }
+
     void scrolls_through_whole_book_in_order_with_bounded_memory()
     {
         reader r;

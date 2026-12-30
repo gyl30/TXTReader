@@ -66,6 +66,7 @@ struct height_snapshot
     qreal line_height;
     qreal line_spacing;
     qreal width;
+    quint64 layout_id;
     std::vector<record> records;
 };
 
@@ -94,7 +95,10 @@ class reading_layout
     [[nodiscard]] std::vector<height_snapshot::record> take_heights();
 
     QList<reading_block> blocks_;
-    mutable QCache<QPair<int, qsizetype>, block_layout> cache_{16};
+    using block_key = QPair<int, qsizetype>;
+    mutable QCache<QPair<quint64, block_key>, block_layout> cache_{16};
+    quint64 layout_id_ = 0;
+    quint64 next_layout_id_ = 1;
     std::vector<height_snapshot> snapshots_;
     reading_style style_;
     QFont heading_font_;
