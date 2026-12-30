@@ -127,7 +127,10 @@ void set_current_theme(const app_theme& theme, theme_style_scope scope)
 {
     init_theme_resources();
     stored_theme() = theme;
-    QApplication::setPalette(theme.palette());
+    if (scope == theme_style_scope::application)
+    {
+        QApplication::setPalette(theme.palette());
+    }
     // 每次更换应用样式表都会重新处理所有控件，因此只设置一次最终值。
     qApp->setStyleSheet(scope == theme_style_scope::application ? build_style_sheet(theme) : QString());
 }

@@ -235,7 +235,18 @@ void title_bar::refresh()
     }
 
     icon_->setVisible(style.show_icon && maximize_ != nullptr);
-    icon_->setPixmap(window()->windowIcon().pixmap(kIconSize));
+    if (!icon_->isHidden())
+    {
+        const QIcon icon = window()->windowIcon();
+        const auto key = qMakePair(icon.cacheKey(), devicePixelRatioF());
+        auto* pixmap = title_icons_.object(key);
+        if (!pixmap)
+        {
+            pixmap = new QPixmap(icon.pixmap(QSize(kIconSize, kIconSize), devicePixelRatioF()));
+            title_icons_.insert(key, pixmap);
+        }
+        icon_->setPixmap(*pixmap);
+    }
     title_->setIndent(icon_->isHidden() ? 0 : 4);
     title_->setText(window()->windowTitle());
     if (maximize_ != nullptr)

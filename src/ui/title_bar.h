@@ -1,6 +1,7 @@
 #ifndef TXTREADER_TITLE_BAR_H
 #define TXTREADER_TITLE_BAR_H
 
+#include <QCache>
 #include <QList>
 #include <QPoint>
 #include <QWidget>
@@ -39,6 +40,7 @@ class title_bar : public QWidget
     void arrange(QHBoxLayout& row);
 
     QLabel* icon_;
+    QCache<QPair<qint64, qreal>, QPixmap> title_icons_{4};
     QLabel* title_;
     QList<window_button*> buttons_;    // 最小化、最大化、关闭
     window_button_style arranged_buttons_ = window_button_style::symbols;
