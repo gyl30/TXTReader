@@ -96,7 +96,8 @@ void novel_manager::load_file(quint64 request_id, const QString& file_path, cons
     }
     if (chapters.isEmpty())
     {
-        chapters = txtreader::parser::parse_chapters(text, chapter_regex, cancelled);
+        const auto parse = loaded.encoding == "UTF-8" ? txtreader::parser::index_decoded_text : txtreader::parser::parse_chapters;
+        chapters = parse(text, chapter_regex, cancelled);
     }
     if (cancelled)
     {

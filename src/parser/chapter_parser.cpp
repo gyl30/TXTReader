@@ -446,6 +446,15 @@ static QList<ChapterInfo> fill_with_glued_headings(const QString& text, const QL
 
 QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex, const std::atomic_bool& cancelled)
 {
+    if (regex == default_chapter_regex() && !cancelled && !encoding::is_valid_utf16(text))
+    {
+        return {{QStringLiteral("[全文]"), 0, false}};
+    }
+    return index_decoded_text(text, regex, cancelled);
+}
+
+QList<ChapterInfo> index_decoded_text(const QString& text, const QString& regex, const std::atomic_bool& cancelled)
+{
     QList<ChapterInfo> chapters;
     if (text.isEmpty() || cancelled)
     {
@@ -464,14 +473,18 @@ QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex, con
 
     if (use_default)
     {
-        const qsizetype scan_end = encoding::is_valid_utf16(text) ? text.size() : 0;
         qsizetype next_mark = text.indexOf(u'第');
         const bool has_numbered_mark = next_mark >= 0;
-        for (qsizetype pos = 0; pos < scan_end && !cancelled;)
+        for (qsizetype pos = 0; pos < text.size() && !cancelled;)
         {
             if (text[pos] == u'\n')
             {
                 ++pos;
+                continue;
+            }
+            if (pos + 1 < text.size() && text[pos + 1] == u'\n')
+            {
+                pos += 2;
                 continue;
             }
             const auto newline = text.indexOf(u'\n', pos);
@@ -489,7 +502,7 @@ QList<ChapterInfo> parse_chapters(const QString& text, const QString& regex, con
             }
             pos = end + 1;
         }
-        if (scan_end > 0 && !cancelled)
+        if (!cancelled)
         {
             chapters = merge_short_chapters(text, chapters);
             if (has_numbered_mark)
