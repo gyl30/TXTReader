@@ -465,7 +465,7 @@ void main_window::update_scroll_interval()
     const int ms_per_pixel = settings_manager_->get_auto_scroll_speed();
     const qreal refresh = screen() ? screen()->refreshRate() : 60;
     const qreal frame_ms = 1000.0 / (refresh > 0 ? refresh : 60);
-    scroll_step_ = std::max(1, int(frame_ms / ms_per_pixel));
+    scroll_step_ = std::max(1, qRound(frame_ms / ms_per_pixel));
     auto_scroll_timer_->setInterval(scroll_step_ * ms_per_pixel);
 }
 

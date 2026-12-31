@@ -103,6 +103,18 @@ class reader
         return nullptr;
     }
 
+    [[nodiscard]] QTimer* running_scroll_timer() const
+    {
+        for (QTimer* timer : window->findChildren<QTimer*>())
+        {
+            if (timer->isActive() && timer->interval() <= 100)
+            {
+                return timer;
+            }
+        }
+        return nullptr;
+    }
+
     void click_action(const QString& text) const
     {
         QAction* action = find_action(text);
@@ -1454,20 +1466,33 @@ class test_reader : public QObject
         QCOMPARE(bar->value(), bar->maximum());
     }
 
+    void fast_scrolling_groups_pixels_near_the_display_refresh_interval()
+    {
+        constexpr int ms_per_pixel = 9;
+        QSettings("TXTReader", "TXTReader").setValue("auto_scroll_speed", ms_per_pixel);
+        reader r;
+        r.open_and_wait(write_book("scroll-cadence.txt", 3, 60));
+        auto* bar = r.view->verticalScrollBar();
+        const int start = bar->value();
+        r.click_action("自动滚动");
+        QTimer* timer = r.running_scroll_timer();
+        QVERIFY(timer);
+        QVERIFY(QMetaObject::invokeMethod(timer, "timeout"));
+        const int distance = bar->value() - start;
+        QVERIFY(distance > 0);
+        const qreal refresh = r.window->screen()->refreshRate();
+        const qreal frame = 1000.0 / (refresh > 0 ? refresh : 60);
+        QVERIFY(qAbs(distance * ms_per_pixel - qMax(frame, qreal(ms_per_pixel))) <= ms_per_pixel / 2.0);
+        QCOMPARE(timer->interval(), distance * ms_per_pixel);
+    }
+
     void speed_buttons_apply_while_scrolling()
     {
         reader r;
         const auto running_interval = [&]()
         {
-            for (QTimer* timer : r.window->findChildren<QTimer*>())
-            {
-                // 其余定时器的间隔都远大于自动滚动
-                if (timer->isActive() && timer->interval() <= 100)
-                {
-                    return timer->interval();
-                }
-            }
-            return -1;
+            const auto* timer = r.running_scroll_timer();
+            return timer ? timer->interval() : -1;
         };
         r.open_and_wait(write_book("speed.txt", 5, 60));
         r.click_action("自动滚动");
@@ -3192,12 +3217,17 @@ class test_reader : public QObject
         bar->setValue(600);
         r.settle();
         viewport->installEventFilter(&painted);
-        for (int delta : {1, 1, -1, 9})
+        for (int delta : {1, 1, -1, 9, 2, -2, 4, -4})
         {
             painted.pixels = 0;
             bar->setValue(bar->value() + delta);
             QTRY_VERIFY(painted.pixels > 0);
-            QVERIFY(painted.pixels < viewport->width() * viewport->height() / 4);
+            // Qt 只能搬移整数个物理像素，非整数位移的绘制结果由下一项测试核对。
+            const qreal pixels = delta * viewport->devicePixelRatioF();
+            if (qFuzzyCompare(pixels, qreal(qRound(pixels))))
+            {
+                QVERIFY(painted.pixels < viewport->width() * viewport->height() / 4);
+            }
         }
     }
 
@@ -3216,7 +3246,7 @@ class test_reader : public QObject
             return r.window->screen()->grabWindow(r.window->winId(), origin.x(), origin.y(), viewport->width(), viewport->height()).toImage();
         };
         auto* bar = r.view->verticalScrollBar();
-        for (int y : {500, 501, 524, 607, 603, 577, 512, 0})
+        for (int y : {500, 501, 502, 501, 510, 512, 510, 514, 510, 524, 607, 603, 577, 512, 0})
         {
             bar->setValue(y);
             QCoreApplication::sendPostedEvents(r.window, QEvent::UpdateRequest);
