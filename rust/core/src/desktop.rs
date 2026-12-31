@@ -290,6 +290,7 @@ pub struct Desktop {
     size: (f32, f32),
     fullscreen: bool,
     scroll: Option<Instant>,
+    suspended: bool,
     notice: String,
     feedback: Option<Notice>,
     paper_cycle: background::PaperCycle,
@@ -350,6 +351,7 @@ impl Desktop {
             size: (620., 540.),
             fullscreen: false,
             scroll: None,
+            suspended: false,
             paper_cycle: background::PaperCycle::default(),
             prefix: None,
             dirty: false,
@@ -577,6 +579,18 @@ impl Desktop {
         ) && let Some(action) = tool.action()
         {
             self.dispatch(action);
+        }
+    }
+
+    pub fn set_suspended(&mut self, suspended: bool) {
+        if self.suspended == suspended {
+            return;
+        }
+        self.suspended = suspended;
+        if suspended {
+            self.flush();
+        } else if let Some(last) = &mut self.scroll {
+            *last = Instant::now();
         }
     }
 
@@ -982,7 +996,7 @@ impl Desktop {
                 };
                 return;
             }
-            Tick => {
+            Tick if !self.suspended => {
                 let Some(last) = &mut self.scroll else { return };
                 let end = visible_end.unwrap_or_else(|| r.page_end(&layout));
                 if end == text.len() {

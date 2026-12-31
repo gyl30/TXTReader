@@ -193,6 +193,12 @@ slint::slint! {
         in property <bool> sidebar;
         in property <bool> fullscreen;
         in property <bool> ticking;
+        in property <bool> dynamic;
+        in property <bool> tray-hidden;
+        in property <bool> wm-minimized;
+        property <bool> suspended: self.minimized || self.wm-minimized || self.tray-hidden;
+        callback suspend(bool);
+        changed suspended => { root.suspend(root.suspended); }
         in property <int> scroll-interval;
         property <length> physical-pixel: 1phx;
         init => { Palette.color-scheme = Skin.dark ? ColorScheme.dark : ColorScheme.light; }
@@ -298,8 +304,10 @@ slint::slint! {
             keys.focus();
         }
         Timer {
-            running:root.ticking;
-            interval:root.scrolling ? clamp(root.scroll-interval * (root.physical-pixel / 1px) * 1ms, 24ms, 100ms) : 100ms;
+            running:root.ticking || (!root.suspended && (root.scrolling || root.dynamic));
+            interval: !root.suspended && root.scrolling
+                ? clamp(root.scroll-interval * (root.physical-pixel / 1px) * 1ms, 24ms, 100ms)
+                : root.ticking ? 100ms : 1200ms;
             triggered=>{root.command(Command.tick);}
         }
         keys:=FocusScope {
@@ -969,7 +977,8 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     if s.scrolling {
         ui.set_scroll_interval(model.borrow().preferences().scroll_interval_ms());
     }
-    ui.set_ticking(s.scrolling || s.dynamic || model.borrow().needs_timer());
+    ui.set_dynamic(s.dynamic);
+    ui.set_ticking(model.borrow().needs_timer());
 
     if theme_changed {
         #[cfg(all(feature = "tray", target_os = "linux"))]
@@ -1132,6 +1141,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = weak.upgrade_in_event_loop(|ui| ui.invoke_command(Command::Tick));
     });
     let state = Rc::new(RefCell::new(desktop));
+    let model = state.clone();
+    ui.on_suspend(move |suspended| model.borrow_mut().set_suspended(suspended));
     ui.set_row_width(toolbar::TEXT_WIDTH as f32);
     #[cfg(all(feature = "tray", target_os = "linux"))]
     let tray = {
@@ -1143,20 +1154,25 @@ fn main() -> Result<(), slint::PlatformError> {
                     let _ = slint::quit_event_loop();
                 }
                 Event::Toggle if ui.window().is_visible() => {
-                    let _ = ui.hide();
+                    if ui.hide().is_ok() {
+                        ui.set_tray_hidden(true);
+                    }
                 }
                 _ if !ui.window().is_visible() => {
-                    let _ = ui.show();
+                    if ui.show().is_ok() {
+                        ui.set_tray_hidden(false);
+                    }
                 }
                 _ => {}
             });
         })
         .map(Rc::new);
         if let Some(indicator) = tray.clone() {
-            let model = state.clone();
+            let weak = ui.as_weak();
             ui.window().on_close_requested(move || {
-                model.borrow_mut().flush();
-                if !indicator.available() {
+                if indicator.available() {
+                    weak.unwrap().set_tray_hidden(true);
+                } else {
                     let _ = slint::quit_event_loop();
                 }
                 slint::CloseRequestResponse::HideWindow
@@ -1186,10 +1202,22 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     };
     let send = dispatch.clone();
-    ui.window().on_winit_window_event(move |_, event| {
-        if let WindowEvent::DroppedFile(path) = event {
-            send(Action::DropFile(path.clone()));
-            return EventResult::PreventDefault;
+    let weak = ui.as_weak();
+    ui.window().on_winit_window_event(move |window, event| {
+        // X11 窗口管理器最小化时可能只发送焦点事件，窗口尺寸保持不变。
+        match event {
+            WindowEvent::Focused(false) => {
+                let minimized = window.with_winit_window(|w| w.is_minimized()) == Some(Some(true));
+                weak.unwrap().set_wm_minimized(minimized);
+            }
+            WindowEvent::Focused(true) | WindowEvent::Occluded(false) => {
+                weak.unwrap().set_wm_minimized(false);
+            }
+            WindowEvent::DroppedFile(path) => {
+                send(Action::DropFile(path.clone()));
+                return EventResult::PreventDefault;
+            }
+            _ => {}
         }
         EventResult::Propagate
     });

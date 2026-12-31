@@ -526,7 +526,7 @@ def run_reader(binary, root, check_tray, scenario):
             send("m")
             initial = wait_for(bookmarks, "关闭前未保存书签")
             assert initial[0] > text.encode().index("第2章".encode()), ("关闭前未跳到第二个匹配", initial)
-            check_tray(proc, wid, bookmarks)
+            check_tray(proc, wid, path)
         else:
             # Opening an empty bookmark list must leave reading shortcuts available.
             send("g", "m")
@@ -579,7 +579,17 @@ def run_reader(binary, root, check_tray, scenario):
             proc.wait(timeout=5)
 
 
-def exercise_tray(proc, wid, bookmarks, activate, release_host, quit_reader):
+def exercise_tray(proc, wid, history, activate, release_host, quit_reader):
+    def current():
+        return json.loads(history.read_text())["recent"][0]
+
+    def bookmarks():
+        return current()["bookmarks"]
+
+    def progress():
+        record = current()
+        return record["position"], (record.get("line") or {}).get("pixels", 0)
+
     if not release_host:
         activate()
         wait_for(lambda: not window(), "点击托盘未隐藏窗口")
@@ -613,6 +623,16 @@ def exercise_tray(proc, wid, bookmarks, activate, release_host, quit_reader):
     if release_host:
         close_window(shown)
     else:
+        send("Home", "F5")
+        activate()
+        wait_for(lambda: not window(), "自动滚动时托盘未隐藏窗口")
+        wait_for(lambda: (0, 0) < progress() < (1, 0), "隐藏窗口时未保存行内进度")
+        paused = progress()
+        time.sleep(2.5)
+        assert progress() == paused, "隐藏期间仍在自动滚动"
+        activate()
+        wait_for(window, "自动滚动时托盘未恢复窗口")
+        wait_for(lambda: progress() > paused, "恢复窗口后未继续滚动")
         quit_reader()
 
 
@@ -648,7 +668,7 @@ def tray_check(host_loss):
     loop = GLib.MainLoop()
     threading.Thread(target=loop.run, daemon=True).start()
 
-    def check(proc, wid, bookmarks):
+    def check(proc, wid, history):
         service = wait_for(lambda: watcher.item, "未注册托盘")
         item = dbus.Interface(bus.get_object(service, "/StatusNotifierItem"), "org.kde.StatusNotifierItem")
 
@@ -659,7 +679,7 @@ def tray_check(host_loss):
             menu.Event(quit_id, "clicked", dbus.String("", variant_level=1), 0, ignore_reply=True)
 
         release = (lambda: bus.release_name(name)) if host_loss else None
-        exercise_tray(proc, wid, bookmarks, lambda: item.Activate(0, 0), release, quit_reader)
+        exercise_tray(proc, wid, history, lambda: item.Activate(0, 0), release, quit_reader)
 
     return check
 
