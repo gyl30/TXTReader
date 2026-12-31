@@ -1,6 +1,7 @@
 """Measure actual X11 reader windows. Emit one JSON record per attempted sample."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -144,6 +145,44 @@ def scroll_once(server, proc, window, letter):
     return round((monotonic() - sent) * 1000, 1)
 
 
+def auto_scroll(server, window, proc, seconds, ms_per_pixel):
+    def strip():
+        return window.get_image(548, 205, 96, 292, X.ZPixmap, 0xffffffff).data
+
+    step_seconds = ms_per_pixel / 1000
+    before = strip()
+    press(server, "F5")
+    wait_frame(proc, lambda: strip() != before, max(5, 3 * step_seconds), "F5 后正文未滚动")
+    pids, cpu, rss = resources(proc)
+    frame = strip()
+    intervals = []
+    start = last = now = monotonic()
+    while now - start < seconds:
+        sleep(0.003)
+        current = strip()
+        now = monotonic()
+        if current != frame:
+            intervals.append((now - last) * 1000)
+            frame, last = current, now
+    elapsed = now - start
+    after_pids, after_cpu, after_rss = resources(proc)
+    press(server, "F5")
+    sleep(0.25)
+    paused = strip()
+    sleep(max(0.4, 2 * step_seconds))
+    if strip() != paused:
+        raise RuntimeError("F5 暂停后正文仍在移动")
+    if pids != after_pids or not intervals or now - last > max(1, 3 * step_seconds):
+        raise RuntimeError("自动滚动中断或进程发生变化")
+
+    intervals.sort()
+    return dict(auto_seconds=round(elapsed, 3), frame_changes=len(intervals),
+                frame_ms={f"p{p}": round(intervals[math.ceil(len(intervals) * p / 100) - 1], 2)
+                          for p in (50, 95, 99)},
+                auto_cpu_pct=round(100 * (after_cpu - cpu) / elapsed, 2),
+                auto_rss_delta_mib=round((after_rss - rss) / 2**20, 2))
+
+
 def welcome(window, proc, start):
     def toolbar_visible():
         image = window.get_image(60, 20, 580, 55, X.ZPixmap, 0xffffffff)
@@ -198,6 +237,9 @@ def read_book(server, window, proc, book, args):
                     peak_rss_mib=round(peak_kib / 1024, 1))
     # Wait for the chapter notice to close before sampling CPU usage.
     sleep(max(0, opened + 3.3 - monotonic()))
+    if args.auto_scroll_seconds:
+        return dict(open_ms=open_ms, ms_per_pixel=args.ms_per_pixel,
+                    **auto_scroll(server, window, proc, args.auto_scroll_seconds, args.ms_per_pixel))
     pids, post_open, _ = cpu_sample(proc, 1)
     sleep(max(0, opened + 6 - monotonic()))
     idle_pids, idle, rss = cpu_sample(proc, 2)
@@ -227,6 +269,14 @@ def sample(server, binary, book, args):
                    GDK_BACKEND="x11", WINIT_UNIX_BACKEND="x11", QT_QPA_PLATFORM="xcb",
                    XMODIFIERS="@im=none")
         stdin = {"inherit": None, "null": subprocess.DEVNULL, "pipe": subprocess.PIPE}[args.stdin]
+        if args.auto_scroll_seconds:
+            config = Path(env["XDG_CONFIG_HOME"])
+            qt = config / "TXTReader/TXTReader.conf"
+            rust = config / "txtreader-rust/history.json"
+            qt.parent.mkdir(parents=True)
+            rust.parent.mkdir(parents=True)
+            qt.write_text(f"[General]\nauto_scroll_speed={args.ms_per_pixel}\n")
+            rust.write_text(json.dumps(dict(preferences=dict(speed=1000 / args.ms_per_pixel), recent=[])))
         start = monotonic()
         proc = psutil.Popen([binary], env=env, cwd=home, stdin=stdin, stdout=sys.stderr)
         try:
@@ -271,10 +321,23 @@ def main():
     parser.add_argument("--crlf", action="store_true", help="使用 CRLF 换行，保持样书字节数不变")
     parser.add_argument("--stdin", choices=("inherit", "null", "pipe"), default="inherit")
     parser.add_argument("--scroll-steps", type=int)
+    parser.add_argument("--auto-scroll-seconds", type=int, help="单独测量 F5 滚动期间的正文变化间隔和 CPU 占用")
+    parser.add_argument("--ms-per-pixel", type=int, help="自动滚动每逻辑像素的毫秒数，默认 60")
     parser.add_argument("--search", action="store_true", help="滚动后测量书尾词和常见词的首次高亮")
     parser.add_argument("--search-memory", choices=MEMORY_QUERIES,
                         help="在独立进程中测量首次高亮一秒后的常驻内存增量")
     args = parser.parse_args()
+    if args.auto_scroll_seconds is not None:
+        if args.startup_only or args.open_only or args.search or args.search_memory or args.scroll_steps is not None:
+            parser.error("--auto-scroll-seconds 只能单独测量")
+        if args.ms_per_pixel is None:
+            args.ms_per_pixel = 60
+        if not 3 <= args.ms_per_pixel <= 2**31 - 1:
+            parser.error("自动滚动每像素时间应为不小于 3 的 32 位正整数")
+        if args.auto_scroll_seconds * 1000 < 3 * args.ms_per_pixel:
+            parser.error("测量时长至少要覆盖三次像素移动")
+    elif args.ms_per_pixel is not None:
+        parser.error("--ms-per-pixel 需要 --auto-scroll-seconds")
     if args.search_memory and (args.startup_only or args.open_only or args.crlf or args.search or args.scroll_steps is not None):
         parser.error("--search-memory 使用独立样书和固定操作序列，只能单独测量")
     if args.startup_only and (args.open_only or args.crlf):
