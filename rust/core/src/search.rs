@@ -241,6 +241,33 @@ mod tests {
     }
 
     #[test]
+    fn dense_short_queries_keep_non_overlapping_offsets_across_runs_and_gaps() {
+        let mut text = "aabaaé".repeat(12_000);
+        for run in 1..=130 {
+            text.extend(std::iter::repeat_n('a', run));
+            text.push_str("b🌊é");
+        }
+        text.push_str(&"abé".repeat(20_000));
+        text.push_str(&"河".repeat(30_000));
+        text.push_str(&"aaabé".repeat(16_385));
+        for query in ["a", "aa", "ab", "ba", "é"] {
+            let search = Search::find(&text, query);
+            let expected: Vec<_> = text.match_indices(query).map(|(at, _)| at).collect();
+            assert_eq!(search.hits.len(), expected.len());
+            assert!(
+                search
+                    .hits
+                    .iter_from(0)
+                    .eq(expected.iter().copied().enumerate())
+            );
+            for (i, &at) in expected.iter().enumerate().step_by(97) {
+                assert_eq!(search.hits.get(i), Some(at));
+                assert_eq!(search.hits.iter_from(at).next(), Some((i, at)));
+            }
+        }
+    }
+
+    #[test]
     fn navigation_and_highlights_follow_changes_in_hit_density() {
         let text =
             "河".repeat(30_000) + "月" + &"江月".repeat(40_000) + &"山".repeat(30_000) + "月🌊月";

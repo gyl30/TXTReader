@@ -84,6 +84,26 @@ fn scan_dense(chunk: &str, query: &str, mut record: impl FnMut(usize)) {
     }
 }
 
+fn byte_mask(bytes: &[u8], target: u8) -> u64 {
+    const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    let mut bits = 0;
+    for (i, group) in bytes[..BITS].as_chunks::<8>().0.iter().enumerate() {
+        let diff = u64::from_le_bytes(*group) ^ u64::from_ne_bytes([target; 8]);
+        // 每个零字节留下一个高位。先屏蔽高位，避免加法向邻字节进位。
+        let flags = !(((diff & LOW) + LOW) | diff | LOW);
+        let packed = (flags >> 7).wrapping_mul(0x0102_0408_1020_4080) >> 56;
+        bits |= packed << (8 * i);
+    }
+    bits
+}
+
+fn non_overlapping_pairs(candidates: u64) -> u64 {
+    // 与 Qt 版相同，利用进位让每段连续候选从自身首位开始隔位取一。
+    const EVEN: u64 = 0x5555_5555_5555_5555;
+    let starts = candidates & !(candidates << 1);
+    candidates & (candidates.wrapping_add(starts & EVEN) ^ EVEN)
+}
+
 #[derive(Clone, Default)]
 pub struct Hits {
     blocks: Vec<Block>,
@@ -109,18 +129,25 @@ impl Hits {
         let mut dense = false;
         while start + query.len() <= text.len() {
             let end = text.ceil_char_boundary(start + query.len() + CHUNK.max(query.len()));
-            let mut last_end = start;
             let before = hits.len;
+            let chunk = &text[start..end];
+            let consumed = if dense && query.len() <= 2 {
+                hits.scan_short_blocks(start, chunk.as_bytes(), query.as_bytes())
+            } else {
+                0
+            };
+            let mut last_end = start + consumed;
             let record = |offset: usize| {
-                let offset = start + offset;
+                let offset = start + consumed + offset;
                 hits.push(offset, dense);
                 last_end = offset + query.len();
             };
-            let chunk = &text[start..end];
-            if dense {
+            if dense && consumed == 0 {
                 scan_dense(chunk, query, record);
             } else {
-                finder.find_iter(chunk.as_bytes()).for_each(record);
+                finder
+                    .find_iter(&chunk.as_bytes()[consumed..])
+                    .for_each(record);
             }
             if !keep_searching(&hits, text.len() - end) {
                 return None;
@@ -130,6 +157,39 @@ impl Hits {
             start = last_end.max(first_unchecked);
         }
         Some(hits)
+    }
+
+    fn scan_short_blocks(&mut self, start: usize, text: &[u8], query: &[u8]) -> usize {
+        let mut offset = 0;
+        let mut occupied = 0;
+        while text.len() - offset >= SPAN + query.len() - 1 {
+            let first = self.len;
+            let mut words = [0; WORDS];
+            for word in &mut words {
+                let heads = byte_mask(&text[offset..], query[0]);
+                *word = match query {
+                    [a, b] if a == b => {
+                        let next = u64::from(text[offset + BITS] == *a);
+                        let candidates = heads & ((heads >> 1) | (next << 63));
+                        let pairs = non_overlapping_pairs(candidates & !occupied);
+                        occupied = pairs >> 63;
+                        pairs
+                    }
+                    [_, b] => heads & byte_mask(&text[offset + 1..], *b),
+                    _ => heads,
+                };
+                self.len += word.count_ones() as usize;
+                offset += BITS;
+            }
+            if self.len > first {
+                self.blocks.push(Block {
+                    start: start + offset - SPAN,
+                    first,
+                    positions: Positions::Dense(words),
+                });
+            }
+        }
+        offset + occupied as usize
     }
 
     fn push(&mut self, offset: usize, dense: bool) {
