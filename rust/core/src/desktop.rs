@@ -599,6 +599,19 @@ impl Desktop {
         let action = match action {
             Lines(0) => return,
             ScrollPixels(dy) if dy == 0. || !dy.is_finite() => return,
+            Search(query) if !query.is_empty() => {
+                match (self.searches.awaiting_first_batch(), &self.reading) {
+                    (Some(pending), _) if pending == query => return,
+                    (None, Some(r)) if r.search.query == query => {
+                        if r.search.hits.is_empty() {
+                            self.feedback = Some(Notice::results(0));
+                            return;
+                        }
+                        NextMatch(false)
+                    }
+                    _ => Search(query),
+                }
+            }
             CancelClearRecent => {
                 self.clear_pending = false;
                 return;

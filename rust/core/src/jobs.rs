@@ -336,6 +336,7 @@ impl<Index> OpenResult<Index> {
 
 struct PendingSearch {
     book: Arc<String>,
+    query: Arc<str>,
     result: Arc<OnceLock<Search>>,
     first: Option<mpsc::Receiver<Search>>,
 }
@@ -368,13 +369,14 @@ impl Searches {
         let (tx, first) = mpsc::channel();
         let result = Arc::new(OnceLock::new());
         let request = Arc::downgrade(&result);
+        let query = Arc::<str>::from(query);
         self.pending = Some(PendingSearch {
             book: book.text.clone(),
+            query: query.clone(),
             result,
             first: Some(first),
         });
         let text = book.text.clone();
-        let query = query.to_owned();
         let mut wake = self.jobs.wake.clone().filter(|_| query.len() <= 64 * 1024);
         self.jobs.submit(move || {
             let progress = |hits: &Hits, remaining| {
@@ -387,7 +389,7 @@ impl Searches {
                     && let Some(notify) = wake.take()
                 {
                     let first = Search {
-                        query: query.clone(),
+                        query: query.to_string(),
                         hits: hits.clone(),
                         selected: 0,
                     };
@@ -409,6 +411,11 @@ impl Searches {
 
     pub(crate) fn showing_first_batch(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.first.is_none())
+    }
+
+    pub(crate) fn awaiting_first_batch(&self) -> Option<&str> {
+        let pending = self.pending.as_ref()?;
+        pending.first.as_ref().map(|_| pending.query.as_ref())
     }
 
     pub fn poll(&mut self, book: &Document) -> Option<Result<Search, &'static str>> {

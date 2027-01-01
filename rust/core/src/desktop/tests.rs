@@ -88,6 +88,37 @@ fn open_and_search_finish_without_periodic_ticks() {
 }
 
 #[test]
+fn repeating_a_query_steps_through_hits_until_the_query_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("雨夜.txt");
+    std::fs::write(
+        &path,
+        "他说道。\n".to_owned() + &"雨落江面。\n".repeat(20000) + "她说道。",
+    )
+    .unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(path));
+    d.0.dispatch(Search("说道".into()));
+    d.dispatch(Search("说道".into()));
+    assert_eq!(d.screen().search_label, "1 / 2");
+    d.0.dispatch(Search("说道".into()));
+    assert_eq!(d.screen().search_label, "2 / 2");
+    assert!(d.screen().body.contains("她说道"));
+    d.dispatch(Search("说道".into()));
+    assert_eq!(d.screen().search_label, "1 / 2");
+
+    d.0.dispatch(Search("雨".into()));
+    d.dispatch(Search("说道".into()));
+    assert_eq!(d.screen().search_label, "1 / 2");
+    d.dispatch(Search("无此词".into()));
+    d.0.dispatch(Search("无此词".into()));
+    assert_eq!(d.screen().chapter_label, "找到 0 个结果");
+    assert!(!d.screen().has_matches);
+    d.dispatch(Search(String::new()));
+    assert!(d.screen().query.is_empty());
+}
+
+#[test]
 fn search_can_show_a_first_batch_and_wrap_after_the_full_count_arrives() {
     use std::sync::{Mutex, mpsc};
     use std::time::Duration;
@@ -115,6 +146,9 @@ fn search_can_show_a_first_batch_and_wrap_after_the_full_count_arrives() {
     let first = d.screen();
     assert_eq!(first.search_label, "1 / …");
     assert!(first.active_hit.is_some());
+    d.0.dispatch(Search("月光".into()));
+    assert_eq!(d.screen().search_label, "2 / …");
+    d.0.dispatch(NextMatch(true));
     d.0.dispatch(NextMatch(true));
     resume.send(()).unwrap();
     rx.recv_timeout(timeout).unwrap();
