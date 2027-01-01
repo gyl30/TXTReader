@@ -466,6 +466,17 @@ void main_window::update_scroll_interval()
     const qreal refresh = screen() ? screen()->refreshRate() : 60;
     const qreal frame_ms = 1000.0 / (refresh > 0 ? refresh : 60);
     scroll_step_ = std::max(1, qRound(frame_ms / ms_per_pixel));
+    // 分数缩放时，Qt 只有移动整数个物理像素才能复用已绘制的正文。
+    const qreal scale = devicePixelRatioF();
+    const auto aligned = [scale](int step) { return qFuzzyCompare(step * scale, qreal(qRound(step * scale))); };
+    if (scroll_step_ >= 3 && !aligned(scroll_step_))
+    {
+        const int adjacent = scroll_step_ + (scroll_step_ * ms_per_pixel < frame_ms ? 1 : -1);
+        if (aligned(adjacent))
+        {
+            scroll_step_ = adjacent;
+        }
+    }
     auto_scroll_timer_->setInterval(scroll_step_ * ms_per_pixel);
 }
 

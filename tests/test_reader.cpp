@@ -1466,9 +1466,17 @@ class test_reader : public QObject
         QCOMPARE(bar->value(), bar->maximum());
     }
 
+    void fast_scrolling_groups_pixels_near_the_display_refresh_interval_data()
+    {
+        QTest::addColumn<int>("ms_per_pixel");
+        QTest::newRow("two-pixels") << 9;
+        QTest::newRow("round-down") << 6;
+        QTest::newRow("round-up") << 5;
+    }
+
     void fast_scrolling_groups_pixels_near_the_display_refresh_interval()
     {
-        constexpr int ms_per_pixel = 9;
+        QFETCH(int, ms_per_pixel);
         QSettings("TXTReader", "TXTReader").setValue("auto_scroll_speed", ms_per_pixel);
         reader r;
         r.open_and_wait(write_book("scroll-cadence.txt", 3, 60));
@@ -1482,7 +1490,16 @@ class test_reader : public QObject
         QVERIFY(distance > 0);
         const qreal refresh = r.window->screen()->refreshRate();
         const qreal frame = 1000.0 / (refresh > 0 ? refresh : 60);
-        QVERIFY(qAbs(distance * ms_per_pixel - qMax(frame, qreal(ms_per_pixel))) <= ms_per_pixel / 2.0);
+        const qreal scale = r.view->viewport()->devicePixelRatioF();
+        const auto integral = [scale](int pixels) { return qFuzzyCompare(pixels * scale, qreal(qRound(pixels * scale))); };
+        const int nearest = qRound(frame / ms_per_pixel);
+        const bool aligned = integral(distance);
+        if (nearest == 3 && qFuzzyCompare(scale, 1.5))
+        {
+            QVERIFY(aligned);
+        }
+        const qreal tolerance = aligned && !integral(nearest) ? ms_per_pixel : ms_per_pixel / 2.0;
+        QVERIFY(qAbs(distance * ms_per_pixel - qMax(frame, qreal(ms_per_pixel))) <= tolerance);
         QCOMPARE(timer->interval(), distance * ms_per_pixel);
     }
 
