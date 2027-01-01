@@ -18,12 +18,13 @@ from Xlib.ext import xtest
 import desktop
 
 
-CHINESE_QUERIES = ("的", "说道", "李清风", "哈哈", "渡口的最后一盏灯还亮着")
+RELOAD_QUERY = "渡口的最后一盏灯还亮着"
+CHINESE_QUERIES = ("的", "说道", "李清风", "哈哈", RELOAD_QUERY)
 SEARCH_QUERIES = {"sparse": "x", "dense": "a", "repeated": "aa", **{q: q for q in CHINESE_QUERIES}}
 
 
 def chinese_body(newline):
-    opening = "李清风哈哈一笑，说道：“渡口的最后一盏灯还亮着。”"
+    opening = f"李清风哈哈一笑，说道：“{RELOAD_QUERY}。”"
     paragraphs = (
         "船头的雨越下越大，舱里的孩子已经睡着了。岸边的人收起了伞，望着远处的灯，迟迟没有动身。",
         "“你还记得回去的路吗？”她问。老人点了点头，从怀里掏出一张折了好几道的地图。",
@@ -153,14 +154,15 @@ def press(server, name, modifier=None):
     return sent
 
 
-def search_once(server, proc, window, query, *, last=False, repeat=False):
-    def highlight_top():
-        # 两版默认纸色下的当前命中均为 #7A5230，采样范围避开侧栏和输入框。
-        shot = window.get_image(290, 110, 700, 560, X.ZPixmap, 0xffffffff)
-        color = bytes((48, 82, 122))
-        if shot.data.count(color) > 125:
-            return 110 + shot.data.find(color) // (700 * 4)
+def highlight_top(window):
+    # 两版默认纸色下的当前命中均为 #7A5230，采样范围避开侧栏和输入框。
+    shot = window.get_image(290, 110, 700, 560, X.ZPixmap, 0xffffffff)
+    color = bytes((48, 82, 122))
+    if shot.data.count(color) > 125:
+        return 110 + shot.data.find(color) // (700 * 4)
 
+
+def search_once(server, proc, window, query, *, last=False, repeat=False):
     for name in ("slash", "BackSpace"):
         sleep(0.04)
         press(server, name)
@@ -176,22 +178,22 @@ def search_once(server, proc, window, query, *, last=False, repeat=False):
         press(server, "v", "Control_L")
         desktop.pump(0.1)
     sleep(0.04)
-    wait_frame(proc, lambda: highlight_top() is None, 3, "上一次搜索高亮未消失")
+    wait_frame(proc, lambda: highlight_top(window) is None, 3, "上一次搜索高亮未消失")
     sent = press(server, "Return")
-    first = wait_frame(proc, highlight_top, 5, f"未显示 {query} 的正文高亮")
+    first = wait_frame(proc, lambda: highlight_top(window), 5, f"未显示 {query} 的正文高亮")
     if last or repeat:
         if repeat:
             sleep(0.5)
             press(server, "slash")
             sleep(0.1)
-            if highlight_top() != first:
+            if highlight_top(window) != first:
                 raise RuntimeError("再次提交前首项高亮已变化")
             sent = press(server, "Return")
         else:
             press(server, "n", "Shift_L")
 
         def moved():
-            top = highlight_top()
+            top = highlight_top(window)
             return top is not None and abs(top - first) >= 100
 
         message = "重复提交没有移至下一处" if repeat else "Shift+N 未从首个命中回绕到末项"
@@ -276,8 +278,10 @@ def welcome(window, proc, start):
                 welcome_mib=round(rss / 2**20, 1), processes=len(pids))
 
 
-def drop_book(server, window, proc, source, book, previous=None):
+def drop_book(server, window, proc, source, book, previous=None, *, reload=False):
     title = server.intern_atom("_NET_WM_NAME")
+    if reload:
+        expected = proc.io_counters().read_chars + book.stat().st_size
     handle = desktop.start_drag(source, book, 0.2 if previous is None else 0.04)
     try:
         drop = monotonic()
@@ -287,7 +291,8 @@ def drop_book(server, window, proc, source, book, previous=None):
         def painted():
             desktop.pump(0)
             prop = window.get_full_property(title, X.AnyPropertyType)
-            if prop and prop.value.decode() == book.stem:
+            ready = not reload or (proc.io_counters().read_chars >= expected and highlight_top(window) is None)
+            if ready and prop and prop.value.decode() == book.stem:
                 image = body(window)
                 if readable(image) and (previous is None or body_changed(previous, image)):
                     return image
@@ -318,6 +323,12 @@ def switch_books(server, window, proc, source, book, frame, count, root):
                 switch_rss_delta_mib=round((after_rss - rss) / 2**20, 2))
 
 
+def peak_rss(proc):
+    status = Path(f"/proc/{proc.pid}/status").read_text().splitlines()
+    peak_kib = next(int(line.split()[1]) for line in status if line.startswith("VmHWM:"))
+    return round(peak_kib / 1024, 1)
+
+
 def read_book(server, window, proc, book, args, home):
     source = desktop.file_source()
     try:
@@ -331,12 +342,24 @@ def read_book(server, window, proc, book, args, home):
     window.set_input_focus(X.RevertToParent, X.CurrentTime)
     xtest.fake_input(server, X.MotionNotify, x=1220, y=870)
     server.sync()
+    if args.reload or args.highlight:
+        search_once(server, proc, window, "的" if args.highlight else RELOAD_QUERY)
+        sleep(0.5)
+    if args.reload:
+        before = proc.memory_info().rss
+        source = desktop.file_source()
+        try:
+            desktop.pump(0.1)
+            reload_ms, _ = drop_book(server, window, proc, source, book, reload=True)
+        finally:
+            source.destroy()
+        sleep(0.5)
+        return dict(open_ms=open_ms, reload_ms=reload_ms, before_reload_mib=round(before / 2**20, 1),
+                    peak_rss_mib=peak_rss(proc), reload_rss_mib=round(proc.memory_info().rss / 2**20, 1))
     if args.open_only or args.search_profile:
         sleep(0.5)
-        status = Path(f"/proc/{proc.pid}/status").read_text().splitlines()
-        peak_kib = next(int(line.split()[1]) for line in status if line.startswith("VmHWM:"))
         return dict(open_ms=open_ms, open_rss_mib=round(proc.memory_info().rss / 2**20, 1),
-                    peak_rss_mib=round(peak_kib / 1024, 1))
+                    peak_rss_mib=peak_rss(proc))
     # Wait for the chapter notice to close before sampling CPU usage.
     sleep(max(0, opened + 3.3 - monotonic()))
     if args.auto_scroll_seconds:
@@ -426,6 +449,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--startup-only", action="store_true", help="只测窗口映射、欢迎页工具栏显示及内存")
     mode.add_argument("--sizes", type=int, nargs="+", choices=(1, 10, 50, 100, 128), default=(1, 10, 100))
+    parser.add_argument("--reload", action="store_true", help="重新拖入同一份中文样书，核对重读并测量峰值内存")
+    parser.add_argument("--highlight", action="store_true", help="搜索「的」后测量自动滚动")
     parser.add_argument("--chinese", action="store_true", help="使用含对白、人物和空行的中文小说样书")
     parser.add_argument("--open-only", action="store_true", help="只测窗口映射、开书和主进程内存")
     parser.add_argument("--bom", action="store_true", help="在样书开头加入 UTF-8 签名，保持文件大小不变")
@@ -445,7 +470,11 @@ def main():
     parser.add_argument("--switches", type=int, help="在同一进程交替打开两份不同正文，每次使用新路径")
     args = parser.parse_args()
     args.search_profile = args.search_memory or args.search_last or args.search_repeat
-    args.chinese = args.chinese or args.search_profile in CHINESE_QUERIES
+    args.chinese = args.chinese or args.reload or args.highlight or args.search_profile in CHINESE_QUERIES
+    if args.reload and (args.open_only or args.search_profile or args.scroll_steps is not None or args.auto_scroll_seconds is not None):
+        parser.error("--reload 单独测量同书重载")
+    if args.highlight and args.auto_scroll_seconds is None:
+        parser.error("--highlight 需要 --auto-scroll-seconds")
     if args.bom and (args.startup_only or args.switches is not None):
         parser.error("--bom 需要单本样书")
     if args.chinese and (args.startup_only or args.search or args.switches is not None or
@@ -510,6 +539,8 @@ def main():
                     row = dict(binary=binary.name, mb=size, run=run + 1, stdin=args.stdin)
                     if args.chinese:
                         row["chinese"] = True
+                    if args.highlight:
+                        row["highlight"] = "的"
                     if args.bom:
                         row["bom"] = True
                     if args.crlf:

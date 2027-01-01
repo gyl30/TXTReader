@@ -116,6 +116,8 @@ python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-sli
 python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --open-only --sizes 100 128 --crlf
 python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --chinese --open-only --sizes 1 10 50 100 128
 python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --sizes 100 --search-last 说道
+python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --sizes 128 --reload
+python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --sizes 100 --highlight --auto-scroll-seconds 4 --ms-per-pixel 10
 python3 rust/tests/desktop_bench.py target/release/txtreader-slint \
     --startup-only --rounds 10 --stdin null > startup.jsonl
 ```
@@ -128,6 +130,10 @@ python3 rust/tests/desktop_bench.py target/release/txtreader-slint \
 
 `--search-repeat` 在中文样书中搜索「说道」。首项高亮半秒后重新聚焦搜索框，保留原词。`repeat_ms` 记录再次按回车到下一处高亮的耗时。
 
+`--reload` 先搜索中文样书中的长句，再把同一文件拖入原窗口。脚本检查主进程读取的字节数至少增加一个文件的大小、旧高亮消失且正文可见。峰值包含首次开书和搜索，可与重载前后的常驻内存一起看。
+
+`--highlight` 与 `--auto-scroll-seconds` 一起使用。脚本先确认「的」已高亮，再按 F5，测量自动滚动期间的画面变化次数、帧间隔和进程树 CPU 占用。结束时检查暂停后正文保持静止。
+
 可用 `--sizes 128` 测试 128 MB（128,000,000 字节）。`--crlf` 将样书换行改为 CRLF，减少章末填充以保持文件大小不变。`--open-only` 在正文出现半秒后采样并退出，不能同时测量滚动或搜索。
 
 | 字段 | 含义 |
@@ -136,7 +142,10 @@ python3 rust/tests/desktop_bench.py target/release/txtreader-slint \
 | `welcome_ms` | 从创建进程到首次检测到欢迎页工具栏的毫秒数，包含约 4 毫秒间隔的轮询和截图耗时 |
 | `welcome_mib` | 检测到工具栏 0.8 秒后，应用及其子进程的 RSS 之和，单位 MiB |
 | `open_ms` | 从释放鼠标到标题为书名且正文可见的毫秒数 |
-| `open_rss_mib`、`peak_rss_mib` | 仅在 `--open-only` 下记录主进程采样时的 RSS 和自启动以来的峰值 RSS（Linux `VmHWM`），单位 MiB |
+| `open_rss_mib` | `--open-only` 下记录开书后主进程的 RSS，单位 MiB |
+| `peak_rss_mib` | `--open-only` 或 `--reload` 下记录主进程自启动以来的峰值 RSS（Linux `VmHWM`），单位 MiB |
+| `reload_ms` | 从第二次释放鼠标到通过重载检查的毫秒数 |
+| `before_reload_mib`、`reload_rss_mib` | 重载前和重载完成半秒后主进程的 RSS，单位 MiB |
 | `rss_mib` | 空闲时应用及其子进程的 RSS 之和，单位 MiB。共享页可能重复计数 |
 | `post_open_pct` | 正文出现 3.3 秒后采样约 1 秒的进程树 CPU 占用率，包含滚动条淡出等短时开销。与旧版脚本的 `idle_pct` 对应 |
 | `idle_pct` | 正文出现 6 秒后采样约 2 秒的进程树 CPU 占用率。两项 CPU 指标均以 100% 表示一颗逻辑核心 |
