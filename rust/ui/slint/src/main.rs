@@ -532,7 +532,11 @@ slint::slint! {
                         }
                     }
                     page:=Rectangle{
-                        background:root.paper;
+                        background:root.paper == Skin.window ? transparent : root.paper;
+                        if root.chrome && root.paper == Skin.window:Rectangle {
+                            border-width:Skin.frame-width * 1px;
+                            border-color:root.paper;
+                        }
                         horizontal-stretch:1;
                         vertical-stretch:1;
                         clip:true;

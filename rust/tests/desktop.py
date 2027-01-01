@@ -168,6 +168,11 @@ def visual_check(wid):
     subprocess.run(["xdotool", "type", "--delay", "90", "moon"], check=True)
     send("Return")
     wait_for(highlighted, "清空后无法重新搜索")
+    send("Escape", "ctrl+t", "ctrl+t")
+    cream = (253, 246, 227)
+    wait_for(lambda: capture().getpixel((719, 210)) == cream, "亮色主题的右边框侵入正文")
+    send("j")
+    assert capture().getpixel((719, 210)) == cream, "滚动后正文右侧露出窗口边框"
     close_window(wid)
 
 
