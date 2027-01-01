@@ -159,6 +159,7 @@ pub struct Screen {
     pub chapter_label: String,
     pub progress_label: String,
     pub search_label: String,
+    pub search_feedback: bool,
     pub items: Arc<Vec<String>>,
     pub item_hints: Arc<Vec<String>>,
     pub empty_hint: &'static str,

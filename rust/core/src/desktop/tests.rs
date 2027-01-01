@@ -1661,6 +1661,10 @@ fn empty_lists_give_guidance_without_selectable_rows() {
     assert!(!matches.enabled(&NextMatch(false)));
     assert!(matches.search_label.is_empty());
     assert_eq!(matches.chapter_label, "找到 0 个结果");
+    assert!(matches.search_feedback);
+    d.feedback.as_mut().unwrap().until = Instant::now();
+    d.dispatch(Tick);
+    assert!(!d.screen().search_feedback);
     d.dispatch(Search("溪流".into()));
     assert!(d.screen().empty_hint.is_empty());
     assert!(d.screen().enabled(&NextMatch(false)));

@@ -26,6 +26,7 @@ pub fn dropped_file(path: PathBuf) -> Result<PathBuf, Notice> {
 pub struct Notice {
     pub text: String,
     pub until: Instant,
+    pub(crate) search: bool,
 }
 
 impl Notice {
@@ -33,6 +34,7 @@ impl Notice {
         Self {
             text,
             until: Instant::now() + duration,
+            search: false,
         }
     }
 
@@ -41,7 +43,10 @@ impl Notice {
     }
 
     pub fn results(count: usize) -> Self {
-        Self::new(format!("找到 {count} 个结果"), Duration::from_secs(3))
+        Self {
+            search: true,
+            ..Self::new(format!("找到 {count} 个结果"), Duration::from_secs(3))
+        }
     }
 
     pub fn bookmark(added: bool) -> Self {

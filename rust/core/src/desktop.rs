@@ -1286,6 +1286,7 @@ impl Desktop {
             chapter_label: "就绪".into(),
             progress_label: "进度: --%".into(),
             search_label: String::new(),
+            search_feedback: false,
             items: items.labels.clone(),
             item_hints: items.hints.clone(),
             empty_hint: match self.tab {
@@ -1419,6 +1420,7 @@ impl Desktop {
         if self.opening.busy() || self.searches.busy() || !self.notice.is_empty() {
             screen.chapter_label.clone_from(&screen.status);
         } else if let Some(feedback) = &self.feedback {
+            screen.search_feedback = feedback.search;
             screen.chapter_label.clone_from(&feedback.text);
             screen.status.push_str("   ");
             screen.status.push_str(&feedback.text);

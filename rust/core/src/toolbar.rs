@@ -2,12 +2,9 @@
 use crate::{Action, Screen, Tab};
 
 pub const MIN_WIDTH: u32 = 720;
-pub const MIN_HEIGHT: u32 = 430;
 pub const DEFAULT_WIDTH: u32 = 1024;
-pub const HEIGHT: u32 = 41;
 pub const ICON_WIDTH: u32 = 28;
-pub const SEARCH_MIN: u32 = 80;
-pub const SEARCH_MAX: u32 = 150;
+pub const SEARCH_WIDTH: u32 = 150;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Tool {
@@ -178,7 +175,7 @@ pub const fn text_width(tool: Tool) -> u32 {
 }
 
 pub const TEXT_WIDTH: u32 = {
-    let mut width = SEARCH_MIN + 12 + 3 * 8;
+    let mut width = SEARCH_WIDTH + 12 + 3 * 8;
     let mut i = 0;
     while i < Tool::ALL.len() {
         width += text_width(Tool::ALL[i]);
@@ -186,16 +183,6 @@ pub const TEXT_WIDTH: u32 = {
     }
     width
 };
-
-/// Reserve both margins and three separators before dividing up the remaining width.
-pub fn search_width(width: u32) -> u32 {
-    let fixed = if width < TEXT_WIDTH {
-        ICON_WIDTH * Tool::ALL.len() as u32 + 36
-    } else {
-        TEXT_WIDTH - SEARCH_MIN
-    };
-    width.saturating_sub(fixed).clamp(SEARCH_MIN, SEARCH_MAX)
-}
 
 impl Tool {
     /// Straight RGBA for toolkits with bitmap-only controls. Only compiled-in SVGs are parsed.
@@ -254,12 +241,10 @@ mod tests {
     use super::*;
     #[test]
     fn command_row_fits_both_window_sizes() {
-        let icons = ICON_WIDTH * Tool::ALL.len() as u32 + SEARCH_MIN + 12 + 3 * 8;
+        let icons = ICON_WIDTH * Tool::ALL.len() as u32 + SEARCH_WIDTH + 12 + 3 * 8;
         assert!(icons <= MIN_WIDTH);
-        assert_eq!(search_width(TEXT_WIDTH), SEARCH_MIN);
-        assert_eq!(search_width(MIN_WIDTH), SEARCH_MAX);
-        assert_eq!(search_width(u32::MAX), SEARCH_MAX);
-        assert!(std::hint::black_box(TEXT_WIDTH) <= DEFAULT_WIDTH);
+        assert!(std::hint::black_box(TEXT_WIDTH) > DEFAULT_WIDTH);
+        assert!(std::hint::black_box(TEXT_WIDTH) <= 1280);
         assert_eq!(
             Tool::ALL.map(|t| t.label(false)).join(" "),
             "打开 最近 目录 设置字体 字体+ 字体- 行距+ 行距- 字距+ 字距- 自动滚动 加速 减速 动态背景 切换背景 切换主题 上一个 下一个"

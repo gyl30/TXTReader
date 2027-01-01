@@ -155,6 +155,8 @@ slint::slint! {
         in property <string> content;
         in property <string> status;
         in property <string> search-label;
+        in property <bool> search-feedback;
+        in property <float> search-width;
         in property <string> progress-label;
         in property <float> sidebar-width;
         in property <color> heading-ink;
@@ -328,7 +330,7 @@ slint::slint! {
                 }
                 if e.text==Key.Tab || e.text==Key.Backtab {return reject;}
                 if e.text==Key.Escape && !root.clear-pending && (root.searching || root.editing-rule) {root.hide-query();return accept;}
-                if e.text=="/" {root.focus-query(false);return accept;}
+                if root.loaded && e.text=="/" {root.focus-query(false);return accept;}
                 if e.text=="'" && !e.modifiers.control {root.show-marks();return accept;}
                 if e.modifiers.control && e.text=="o" {root.command(Command.open);return accept;}
                 if e.modifiers.control && e.text=="r" {root.focus-query(true);return accept;}
@@ -415,11 +417,24 @@ slint::slint! {
                                 }
                             }
                         }
-                        if !root.editing-rule:Rectangle {horizontal-stretch:1;}
+                        if !root.editing-rule:Rectangle {
+                            horizontal-stretch:1;
+                            min-width:0px;
+                            preferred-width:0px;
+                            Text {
+                                visible:self.preferred-width + 8px <= parent.width;
+                                width:parent.width - 4px;
+                                horizontal-alignment:right;
+                                vertical-alignment:center;
+                                text:root.search-label;
+                                font-size:13px;
+                                color:Skin.text;
+                            }
+                        }
                         Rectangle{
-                            width:root.editing-rule ? root.available-width - 16px :
-                                root.compact ? 150px : clamp(root.available-width - root.row-width*1px + 80px, 80px,150px);
+                            width:root.editing-rule ? root.available-width - 16px : root.search-width * 1px;
                             edit:=LineEdit{
+                                enabled:root.loaded || root.editing-rule;
                                 width:parent.width;
                                 height:24px;
                                 font-size:13px;
@@ -728,6 +743,16 @@ slint::slint! {
                 }
             }
         }
+        if root.fullscreen && root.search-feedback && !root.searching && !root.editing-rule:Rectangle {
+            width:feedback.preferred-width + 16px;
+            height:28px;
+            x:root.width - self.width - 8px;
+            y:root.height - self.height - 8px;
+            background:Skin.base;
+            border-color:Skin.border;
+            border-width:1px;
+            feedback:=Text{text:root.status;color:Skin.text;horizontal-alignment:center;vertical-alignment:center;}
+        }
         if root.tooltip!="" && (root.chrome || root.searching):Rectangle{
             x:min(root.tip-x,root.width - self.width - 4px);
             y:root.bar-height + 40px;
@@ -965,6 +990,7 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     }
     ui.set_status(s.chapter_label.into());
     ui.set_search_label(s.search_label.into());
+    ui.set_search_feedback(s.search_feedback);
     ui.set_progress_label(s.progress_label.into());
     if revisions.items.replace(Some(s.items_revision)) != Some(s.items_revision) {
         ui.set_empty_hint(s.empty_hint.into());
@@ -1170,6 +1196,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let model = state.clone();
     ui.on_suspend(move |suspended| model.borrow_mut().set_suspended(suspended));
     ui.set_row_width(toolbar::TEXT_WIDTH as f32);
+    ui.set_search_width(toolbar::SEARCH_WIDTH as f32);
     #[cfg(all(feature = "tray", target_os = "linux"))]
     let tray = {
         use txtreader_core::tray::{Event, Indicator};

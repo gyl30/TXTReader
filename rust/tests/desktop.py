@@ -260,6 +260,18 @@ def fullscreen_search():
     wid = wait_for(window, "重新进入全屏后未找到窗口")
     subprocess.run(["xdotool", "windowfocus", wid], check=True)
     wait_for(lambda: changed_pixels() < 1000, "重新进入全屏后未恢复正文")
+    # The sidebar switches to the empty results list and stays there.
+    before = capture()
+    corner = (before.width // 2, before.height // 2, before.width, before.height)
+    before = before.crop(corner)
+    find_text("absent")
+
+    def feedback_pixels():
+        diff = ImageChops.difference(before, capture().crop(corner)).convert("L")
+        return sum(diff.histogram()[10:])
+
+    wait_for(lambda: feedback_pixels() > 200, "全屏搜索无结果时缺少提示")
+    wait_for(lambda: feedback_pixels() < 100, "全屏搜索提示未自动消失")
     find_text("moon")
     wait_for(lambda: pixels(capture(), (49, 106, 197)) > 1000, "全屏时未显示搜索高亮")
     close_window(wid)
