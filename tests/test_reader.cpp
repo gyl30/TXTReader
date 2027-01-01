@@ -2658,13 +2658,20 @@ class test_reader : public QObject
         source = source.leftJustified(3 * 131072 + 4000, QChar(u'的')) + "山" + QString(9000, QChar(u'的'));
         source += QString("的山").repeated(500) + "的的山" + "终点";
 
+        // 重叠的双字词在段首、段尾和分块交界处都必须从左到右配对。
+        source = source.leftJustified(4 * 131072 - 1, QChar(u'水')) + "人人人人人";
+        for (int length = 1; length <= 130; ++length)
+        {
+            source += QString(length, QChar(u'人')) + "山";
+        }
+
         novel_manager manager;
         QString text;
         connect(&manager, &novel_manager::file_loaded, this, [&](quint64, const novel_load_result& result) { text = result.document->text; });
         manager.load_file(1, write_file("scan.txt", source.toUtf8()), txtreader::parser::default_chapter_regex(), {});
         QVERIFY(text.contains(source));
 
-        QStringList keywords{"的", "山", "的山", "的的", "的山的", "的山的山的", "𠮷", "点", "终点", "终点了", "龘", text, text + "的"};
+        QStringList keywords{"的", "山", "的山", "的的", "人人", "的山的", "的山的山的", "𠮷", "点", "终点", "终点了", "龘", text, text + "的"};
         for (const int offset : {0, 63, 64, 131070, 131071, 131072, 262143})
         {
             for (const int length : {1, 2, 3, 63, 64, 65, 200})

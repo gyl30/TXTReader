@@ -188,6 +188,16 @@ static quint64 candidate_mask(const char16_t* heads, const char16_t* tails, int 
     return candidates;
 }
 
+// 搜索“人人”时，每串连续候选只保留第 1、3、5…位。给偶数位起始的串加一，
+// 进位会清空整串，奇数位起始的串不变。与偶数位掩码异或后得到各串要保留的奇偶位。
+static quint64 non_overlapping_pairs(quint64 candidates)
+{
+    constexpr quint64 even = 0x5555555555555555ULL;
+    const quint64 starts = candidates & ~(candidates << 1);
+    const quint64 carried = candidates + (starts & even);
+    return candidates & (carried ^ even);
+}
+
 // 从 next_offset + matched 继续核对长词，直到命中、没有可延续的部分，或读到 end。
 void novel_manager::search_task::follow_long_match(QStringView text, qsizetype end)
 {
@@ -244,10 +254,29 @@ void novel_manager::search_task::find_matches(QStringView text, qsizetype end)
         const char16_t* const tails = heads + last;
         const int count = static_cast<int>(std::min(kSearchBlockSize, scan_end - begin));
         auto candidates = candidate_mask(heads, tails, count, head, tail);
+        if (!candidates)
+        {
+            continue;
+        }
         // 单字和首尾不同的双字词不会自重叠，候选位图就是完整命中。
         if (last == 0 || (last == 1 && head != tail))
         {
             offsets.append_mask(static_cast<int>(begin), candidates);
+            continue;
+        }
+        if (last == 1)
+        {
+            // 上一段末位的命中已经占用了本段首字。
+            if (begin < next_offset)
+            {
+                candidates &= ~quint64(1);
+            }
+            const auto pairs = non_overlapping_pairs(candidates);
+            offsets.append_mask(static_cast<int>(begin), pairs);
+            if (pairs >> (kSearchBlockSize - 1))
+            {
+                next_offset = begin + kSearchBlockSize + 1;
+            }
             continue;
         }
         quint64 matches = 0;
@@ -267,7 +296,7 @@ void novel_manager::search_task::find_matches(QStringView text, qsizetype end)
                     return;
                 }
             }
-            else if (last < 2 || text.mid(match + 1, last - 1) == word.mid(1, last - 1))
+            else if (text.mid(match + 1, last - 1) == word.mid(1, last - 1))
             {
                 matches |= quint64(1) << (match - begin);
                 next_offset = match + word.size();
