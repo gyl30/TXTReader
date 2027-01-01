@@ -41,8 +41,10 @@ void apply_reader_paper(QWidget* window, const reading_background& paper)
 
     // 纸色贯穿整个窗口。Qt 样式表中的 palette() 由应用调色板解析，
     // 只在深浅模式切换时更新它，动态渐变只刷新窗口底色。
-    const auto& theme = paper.is_dark() ? find_app_theme("dark") : current_theme();
-    QPalette colors = paper.is_dark() ? theme.palette() : window->style()->standardPalette();
+    static const QString dark_id = QStringLiteral("dark");
+    const bool dark = paper.is_dark();
+    const auto& theme = dark ? find_app_theme(dark_id) : current_theme();
+    QPalette colors = dark ? theme.palette() : window->style()->standardPalette();
     colors.setColor(QPalette::Window, theme.window);
     if (window->styleSheet().isEmpty() || QApplication::palette().color(QPalette::Text) != colors.color(QPalette::Text))
     {

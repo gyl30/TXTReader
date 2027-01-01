@@ -43,7 +43,7 @@ struct LoadedText
     std::string encoding;
     QString error;    // 非空表示读取失败
     text_change change = text_change::replaced;
-    std::unique_ptr<text_hasher> hasher;    // 已算了一部分的 text 摘要，可能为空
+    std::unique_ptr<text_hasher> hasher{};    // 已算了一部分的 text 摘要，可能为空
 };
 
 // 解码后的文本不含 BOM，换行统一为 \n。previous 是上次成功读取的正文，一致时沿用并标记 unchanged。

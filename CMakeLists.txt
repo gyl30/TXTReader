@@ -144,6 +144,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|C
     endif()
 endif()
 
+option(TXTREADER_HARDENING "Enable compiler and linker hardening on Linux" ON)
+if(TXTREADER_HARDENING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    include(cmake/LinuxHardening.cmake)
+endif()
+
 option(TXTREADER_BUILD_TESTS "Build unit tests" OFF)
 if(TXTREADER_BUILD_TESTS)
     enable_testing()
