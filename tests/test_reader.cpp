@@ -1987,16 +1987,21 @@ class test_reader : public QObject
     {
         reader r;
         const QString application_title = r.window->windowTitle();
+        auto* title = r.window->findChild<QLabel*>("windowTitle");
+        QVERIFY(title);
         const int width = r.window->minimumSizeHint().width();
         r.open_and_wait(write_book("三体.第一部.txt", 3, 30));
         QCOMPARE(r.window->windowTitle(), QString("三体.第一部"));
+        QCOMPARE(title->text(), r.window->windowTitle());
 
         r.open_and_wait(write_book(QString("长").repeated(80) + ".txt", 3, 30));
         QCOMPARE(r.window->windowTitle(), QString("长").repeated(80));
+        QCOMPARE(title->text(), r.window->windowTitle());
         QCOMPARE(r.window->minimumSizeHint().width(), width);
 
         r.open(write_file("空.txt", ""));
         QTRY_COMPARE(r.window->windowTitle(), application_title);
+        QCOMPARE(title->text(), r.window->windowTitle());
     }
 
     void icons_follow_theme()

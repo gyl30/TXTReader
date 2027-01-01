@@ -167,7 +167,6 @@ bool window_chrome::eventFilter(QObject* watched, QEvent* event)
         case QEvent::Show:
         case QEvent::StyleChange:
         case QEvent::WindowStateChange:
-        case QEvent::WindowTitleChange:
         case QEvent::WindowIconChange:
         case QEvent::ActivationChange:
             refresh();

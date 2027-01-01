@@ -169,6 +169,8 @@ title_bar::title_bar(QWidget* window, title_bar_buttons buttons) : QWidget(windo
     title_font.setBold(true);
     title_->setFont(title_font);
     title_->setTextFormat(Qt::PlainText);
+    title_->setText(window->windowTitle());
+    connect(window, &QWidget::windowTitleChanged, title_, &QLabel::setText);
 
     auto* row = new QHBoxLayout(this);
 
@@ -248,7 +250,6 @@ void title_bar::refresh()
         icon_->setPixmap(*pixmap);
     }
     title_->setIndent(icon_->isHidden() ? 0 : 4);
-    title_->setText(window()->windowTitle());
     if (maximize_ != nullptr)
     {
         maximize_->set_description(window()->isMaximized() ? "还原" : "最大化");

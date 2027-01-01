@@ -27,7 +27,7 @@ class title_bar : public QWidget
    public:
     title_bar(QWidget* window, title_bar_buttons buttons);
 
-    // 主题、标题、激活状态或最大化状态变化后调用
+    // 主题、激活状态或最大化状态变化后调用
     void refresh();
 
    protected:
