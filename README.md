@@ -33,12 +33,14 @@ C++ 版与 Rust 版都读取不超过 128 MiB 的本地普通文件。空白文�
 准备支持 C++17 的编译器、CMake、Qt 6（Widgets、Core、Svg 和 Test）、Boost.Locale 1.83 或更新版本、Iconv 和 uchardet。CMake 检测到 OpenSSL 1.1 或更高版本时，会使用 libcrypto 加速书籍内容标识的计算。未安装时使用 Qt，阅读记录兼容。C++ 构建不依赖 Rust。
 
 ```sh
-cmake -S . -B build -DTXTREADER_BUILD_TESTS=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DTXTREADER_BUILD_TESTS=ON
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
 单配置构建的程序位于 `build/TXTReader`。使用 Visual Studio 多配置生成器时，程序位于 `build/Release/TXTReader.exe`。
+
+Linux 下使用 GCC 或 Clang 时，Release、RelWithDebInfo 和 MinSizeRel 构建默认启用编译和链接加固。要对比加固前后的性能，可在配置时加上 `-DTXTREADER_HARDENING=OFF`。
 
 ### 阅读界面
 
