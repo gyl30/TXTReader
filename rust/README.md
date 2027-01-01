@@ -117,6 +117,7 @@ python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-sli
 python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --chinese --open-only --sizes 1 10 50 100 128
 python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --sizes 100 --search-last 说道
 python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --sizes 128 --reload
+python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --stdin pipe --sizes 100 --rounds 5 --round-trip line
 python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --sizes 100 --highlight --auto-scroll-seconds 4 --ms-per-pixel 10
 python3 rust/tests/desktop_bench.py target/release/txtreader-slint \
     --startup-only --rounds 10 --stdin null > startup.jsonl
@@ -131,6 +132,8 @@ python3 rust/tests/desktop_bench.py target/release/txtreader-slint \
 `--search-repeat` 在中文样书中搜索「说道」。首项高亮半秒后重新聚焦搜索框，保留原词。`repeat_ms` 记录再次按回车到下一处高亮的耗时。
 
 `--reload` 先搜索中文样书中的长句，再把同一文件拖入原窗口。脚本检查主进程读取的字节数至少增加一个文件的大小、旧高亮消失且正文可见。峰值包含首次开书和搜索，可与重载前后的常驻内存一起看。
+
+`--round-trip line` 在中文样书中按 12 次 `J` 再按 12 次 `K`，换成 `--round-trip half` 则各按 5 次 `Ctrl+D` 和 `Ctrl+U`。`scroll_samples_ms` 记录每次按键到检测到正文变化的毫秒数。`shifts_px` 记录正文移过的物理像素数，正值表示向书尾滚动，画面重叠不足以判断时记为 `null`。比较半页位移时以各自的正文视口高度为准。`restored_steps` 统计回翻后正文采样区与去程对应画面逐像素相同的次数。
 
 `--highlight` 与 `--auto-scroll-seconds` 一起使用。脚本先确认「的」已高亮，再按 F5，测量自动滚动期间的画面变化次数、帧间隔和进程树 CPU 占用。结束时检查暂停后正文保持静止。
 

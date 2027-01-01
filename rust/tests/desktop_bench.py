@@ -210,12 +210,12 @@ def body_strip(window):
     return window.get_image(548, 205, 96, 292, X.ZPixmap, 0xffffffff).data
 
 
-def scroll_once(server, proc, window, letter):
+def scroll_once(server, proc, window, letter, modifier=None):
     original = body(window)
     if not readable(original):
         raise RuntimeError("滚动前正文不可见")
     before = body_strip(window)
-    sent = press(server, letter)
+    sent = press(server, letter, modifier)
 
     def changed():
         if body_strip(window) == before:
@@ -229,9 +229,9 @@ def scroll_once(server, proc, window, letter):
     return round((observed - sent) * 1000, 2)
 
 
-def scroll_rows(window):
-    width = 288
-    shot = window.get_image(355, 205, width, 390, X.ZPixmap, 0xffffffff)
+def scroll_rows(window, region=(355, 205, 288, 390)):
+    x, y, width, height = region
+    shot = window.get_image(x, y, width, height, X.ZPixmap, 0xffffffff)
     stride = width * 4
     return [shot.data[i:i + stride] for i in range(0, len(shot.data), stride)]
 
@@ -244,6 +244,27 @@ def row_shift(before, after):
     for shift, votes in shifts.most_common(1):
         if votes >= 8:
             return shift
+
+
+def round_trip(server, window, proc, unit):
+    down, up, modifier, steps = ("j", "k", None, 12) if unit == "line" else ("d", "u", "Control_L", 5)
+    region = (320, 120, 610, 530)
+    previous = scroll_rows(window, region)
+    history = []
+    shifts = []
+    delays = []
+    restored = 0
+    for key in down * steps + up * steps:
+        delays.append(scroll_once(server, proc, window, key, modifier))
+        sleep(0.1)
+        current = scroll_rows(window, region)
+        shifts.append(row_shift(previous, current))
+        if key == down:
+            history.append(previous)
+        else:
+            restored += current == history.pop()
+        previous = current
+    return dict(round_trip=unit, shifts_px=shifts, restored_steps=restored, scroll_samples_ms=delays)
 
 
 def auto_scroll(server, window, proc, seconds, ms_per_pixel):
@@ -386,6 +407,8 @@ def read_book(server, window, proc, book, args, home):
                     peak_rss_mib=peak_rss(proc))
     # Wait for the chapter notice to close before sampling CPU usage.
     sleep(max(0, opened + 3.3 - monotonic()))
+    if args.round_trip:
+        return dict(open_ms=open_ms, **round_trip(server, window, proc, args.round_trip))
     if args.auto_scroll_seconds:
         return dict(open_ms=open_ms, ms_per_pixel=args.ms_per_pixel,
                     **auto_scroll(server, window, proc, args.auto_scroll_seconds, args.ms_per_pixel))
@@ -481,6 +504,7 @@ def main():
     parser.add_argument("--crlf", action="store_true", help="使用 CRLF 换行，保持样书字节数不变")
     parser.add_argument("--stdin", choices=("inherit", "null", "pipe"), default="inherit")
     parser.add_argument("--scroll-steps", type=int)
+    parser.add_argument("--round-trip", choices=("line", "half"), help="用中文样书测量逐行或半页往返的位移与耗时")
     parser.add_argument("--auto-scroll-seconds", type=int, help="单独测量 F5 滚动期间的正文变化间隔和 CPU 占用")
     parser.add_argument("--ms-per-pixel", type=int, help="自动滚动每逻辑像素的毫秒数，默认 60")
     parser.add_argument("--search", action="store_true", help="滚动后测量书尾词和常见词的首次高亮")
@@ -494,7 +518,11 @@ def main():
     parser.add_argument("--switches", type=int, help="在同一进程交替打开两份不同正文，每次使用新路径")
     args = parser.parse_args()
     args.search_profile = args.search_memory or args.search_last or args.search_repeat
-    args.chinese = args.chinese or args.reload or args.highlight or args.search_profile in CHINESE_QUERIES
+    args.chinese = (args.chinese or args.reload or args.highlight or args.round_trip is not None
+                    or args.search_profile in CHINESE_QUERIES)
+    if args.round_trip and (args.reload or args.open_only or args.search_profile or
+                            args.scroll_steps is not None or args.auto_scroll_seconds is not None):
+        parser.error("--round-trip 使用固定的往返滚动序列，只能单独测量")
     if args.reload and (args.open_only or args.search_profile or args.scroll_steps is not None or args.auto_scroll_seconds is not None):
         parser.error("--reload 单独测量同书重载")
     if args.highlight and args.auto_scroll_seconds is None:
