@@ -3372,6 +3372,44 @@ class test_reader : public QObject
         }
     }
 
+    void search_highlights_follow_the_current_match_and_paper()
+    {
+        novel_view view;
+        view.resize(760, 500);
+        reading_style style;
+        style.font.setPixelSize(51);
+        view.set_reading_style(style);
+        view.show();
+        const QString text = QStringLiteral("灯火映江，灯火连天。\n山间又见灯火。");
+        view.append_chapter_content(0, text, false);
+        const auto frame = [&] { return view.viewport()->grab().toImage(); };
+        const auto plain = frame();
+        view.set_search_highlight("灯火", {0, 0});
+        const auto first = frame();
+        QVERIFY(first != plain);
+        view.set_search_highlight("灯火", {0, text.indexOf("灯火", 1)});
+        const auto next = frame();
+        QVERIFY(first != next);
+
+        auto paper = reading_backgrounds().first();
+        paper.highlight = QColor("#204060");
+        view.set_background(paper);
+        const auto recolored = frame();
+        QVERIFY(recolored != next);
+        paper.color = QColor("#e0eaff");
+        view.set_background(paper);
+        const auto changed = frame();
+        view.clear_search();
+        view.set_search_highlight("灯火", {0, text.indexOf("灯火", 1)});
+        QCOMPARE(frame(), changed);
+
+        view.set_background(reading_backgrounds().first());
+        view.set_search_highlight("江", {0, text.indexOf("江")});
+        QVERIFY(frame() != next);
+        view.clear_search();
+        QCOMPARE(frame(), plain);
+    }
+
     void changing_the_book_and_ink_repaints_the_same_lines()
     {
         novel_view view;

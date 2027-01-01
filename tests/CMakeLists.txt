@@ -13,6 +13,7 @@ add_qt_test(test_fuzz)
 
 add_test(NAME test_fractional_scroll COMMAND test_reader
     scrolling_matches_a_full_repaint_in_both_directions
+    search_highlights_follow_the_current_match_and_paper
     body_uses_background_text_color
     selected_text_stays_readable_over_search_matches
     changing_the_book_and_ink_repaints_the_same_lines)

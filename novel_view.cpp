@@ -64,7 +64,7 @@ void novel_view::set_background(const reading_background& background)
     {
         return;
     }
-    if (background_.text != background.text || background_.heading != background.heading)
+    if (background_.text != background.text || background_.heading != background.heading || !search_keyword_.isEmpty())
     {
         line_cache_.clear();
     }
@@ -257,13 +257,15 @@ void novel_view::paintEvent(QPaintEvent* event)
     const text_position selection_start_pos = std::min(selection_start_, selection_end_);
     const text_position selection_end_pos = std::max(selection_start_, selection_end_);
     const bool selection_visible = has_selection();
-    // 选区和空白字符的高亮可能超出行末字形。
-    const bool clip_to_text = damage.rectCount() > 1 && !selection_visible &&
-                              std::none_of(search_keyword_.cbegin(), search_keyword_.cend(), [](QChar ch) { return ch.isSpace(); });
-
     const auto scale = viewport()->devicePixelRatioF();
     // 非整数缩放下，逐像素滚动会反复光栅化整屏大字。
     const bool cache_lines = line_cache_.fits(viewport()->size(), scale) && QFontInfo(style_.font).pixelSize() * scale > 64;
+    // 选区和空白字符的高亮可能超出行末字形。
+    const bool bounded = !selection_visible && (cache_lines || damage.rectCount() > 1) &&
+                         std::none_of(search_keyword_.cbegin(), search_keyword_.cend(), [](QChar ch) { return ch.isSpace(); });
+    const bool clip_to_text = damage.rectCount() > 1 && bounded;
+    const bool cache_matches = cache_lines && bounded && !search_keyword_.isEmpty() &&
+                               line_cache_.fits_highlights(viewport()->size(), scale, style_.line_spacing);
     const auto& blocks = layout_.blocks();
     for (auto index = layout_.index_at(top); index < blocks.size(); ++index)
     {
@@ -325,11 +327,11 @@ void novel_view::paintEvent(QPaintEvent* event)
                 }
             }
 
-            if (cache_lines && formatting.isEmpty())
+            if (cache_lines && (formatting.isEmpty() || cache_matches))
             {
                 for (int n = first_line.lineNumber(); n <= last_line.lineNumber(); ++n)
                 {
-                    line_cache_.draw(painter, block.chapter_index, para.source_offset, para.text_layout->lineAt(n), draw_position);
+                    line_cache_.draw(painter, block.chapter_index, para, n, draw_position, formatting, background_.color);
                 }
             }
             else
@@ -419,6 +421,7 @@ void novel_view::copy_selection()
 
 void novel_view::set_search_highlight(const QString& keyword, const ChapterPosition& current_match)
 {
+    line_cache_.clear();
     search_keyword_ = keyword;
     current_match_ = current_match;
     viewport()->update();
@@ -491,9 +494,7 @@ void novel_view::clear_search()
     {
         return;
     }
-    search_keyword_.clear();
-    current_match_ = {};
-    viewport()->update();
+    set_search_highlight({}, {});
 }
 
 qreal novel_view::scroll_top() const { return scroll_origin_ + verticalScrollBar()->value(); }
