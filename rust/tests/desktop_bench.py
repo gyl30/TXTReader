@@ -85,7 +85,7 @@ BODY = "".join(
 ).encode()
 
 
-def wait_frame(proc, probe, timeout, message):
+def wait_frame(proc, probe, timeout, message, *, interval=0.004):
     deadline = monotonic() + timeout
     while monotonic() < deadline:
         if proc.poll() is not None:
@@ -93,7 +93,7 @@ def wait_frame(proc, probe, timeout, message):
         result = probe()
         if result:
             return result
-        sleep(0.004)
+        sleep(interval)
     raise TimeoutError(message)
 
 
@@ -153,7 +153,7 @@ def press(server, name, modifier=None):
     return sent
 
 
-def search_once(server, proc, window, query, *, last=False):
+def search_once(server, proc, window, query, *, last=False, repeat=False):
     def highlight_top():
         # 两版默认纸色下的当前命中均为 #7A5230，采样范围避开侧栏和输入框。
         shot = window.get_image(290, 110, 700, 560, X.ZPixmap, 0xffffffff)
@@ -179,15 +179,23 @@ def search_once(server, proc, window, query, *, last=False):
     wait_frame(proc, lambda: highlight_top() is None, 3, "上一次搜索高亮未消失")
     sent = press(server, "Return")
     first = wait_frame(proc, highlight_top, 5, f"未显示 {query} 的正文高亮")
-    if last:
-        # 首批结果出现后立即向前回绕。样书的首尾高亮至少相隔 100 像素。
-        press(server, "n", "Shift_L")
+    if last or repeat:
+        if repeat:
+            sleep(0.5)
+            press(server, "slash")
+            sleep(0.1)
+            if highlight_top() != first:
+                raise RuntimeError("再次提交前首项高亮已变化")
+            sent = press(server, "Return")
+        else:
+            press(server, "n", "Shift_L")
 
-        def wrapped():
+        def moved():
             top = highlight_top()
             return top is not None and abs(top - first) >= 100
 
-        wait_frame(proc, wrapped, 5, "Shift+N 未从首个命中回绕到末项")
+        message = "重复提交没有移至下一处" if repeat else "Shift+N 未从首个命中回绕到末项"
+        wait_frame(proc, moved, 5, message)
     return round((monotonic() - sent) * 1000, 1)
 
 
@@ -195,35 +203,41 @@ def body_changed(previous, current):
     return sum(ImageChops.difference(previous, current).histogram()[64:]) > 500
 
 
+def body_strip(window):
+    return window.get_image(548, 205, 96, 292, X.ZPixmap, 0xffffffff).data
+
+
 def scroll_once(server, proc, window, letter):
     original = body(window)
     if not readable(original):
         raise RuntimeError("滚动前正文不可见")
+    before = body_strip(window)
+    sent = press(server, letter)
 
     def changed():
+        if body_strip(window) == before:
+            return None
+        observed = monotonic()
         current = body(window)
-        return readable(current) and body_changed(original, current)
+        if readable(current) and body_changed(original, current):
+            return observed
 
-    sent = press(server, letter)
-    wait_frame(proc, changed, 3, f"按 {letter} 后正文未滚动")
-    return round((monotonic() - sent) * 1000, 1)
+    observed = wait_frame(proc, changed, 3, f"按 {letter} 后正文未滚动", interval=0.0005)
+    return round((observed - sent) * 1000, 2)
 
 
 def auto_scroll(server, window, proc, seconds, ms_per_pixel):
-    def strip():
-        return window.get_image(548, 205, 96, 292, X.ZPixmap, 0xffffffff).data
-
     step_seconds = ms_per_pixel / 1000
-    before = strip()
+    before = body_strip(window)
     press(server, "F5")
-    wait_frame(proc, lambda: strip() != before, max(5, 3 * step_seconds), "F5 后正文未滚动")
+    wait_frame(proc, lambda: body_strip(window) != before, max(5, 3 * step_seconds), "F5 后正文未滚动")
     pids, cpu, rss = resources(proc)
-    frame = strip()
+    frame = body_strip(window)
     intervals = []
     start = last = now = monotonic()
     while now - start < seconds:
         sleep(0.003)
-        current = strip()
+        current = body_strip(window)
         now = monotonic()
         if current != frame:
             intervals.append((now - last) * 1000)
@@ -232,9 +246,9 @@ def auto_scroll(server, window, proc, seconds, ms_per_pixel):
     after_pids, after_cpu, after_rss = resources(proc)
     press(server, "F5")
     sleep(0.25)
-    paused = strip()
+    paused = body_strip(window)
     sleep(max(0.4, 2 * step_seconds))
-    if strip() != paused:
+    if body_strip(window) != paused:
         raise RuntimeError("F5 暂停后正文仍在移动")
     if pids != after_pids or not intervals or now - last > max(1, 3 * step_seconds):
         raise RuntimeError("自动滚动中断或进程发生变化")
@@ -378,6 +392,9 @@ def sample(server, binary, book, args):
                     query = SEARCH_QUERIES[args.search_last]
                     result.update(search_profile=args.search_last,
                                   last_highlight_ms=search_once(server, proc, window, query, last=True))
+                if args.search_repeat:
+                    result.update(search_profile=args.search_repeat,
+                                  repeat_ms=search_once(server, proc, window, args.search_repeat, repeat=True))
                 if args.search_memory:
                     query = SEARCH_QUERIES[args.search_memory]
                     before = proc.memory_info().rss
@@ -423,9 +440,11 @@ def main():
                          help="在独立进程中测量首次高亮一秒后的常驻内存增量")
     profile.add_argument("--search-last", choices=("dense", "repeated", *CHINESE_QUERIES),
                          help="首项高亮后立即按 Shift+N，测量从提交搜索到末项高亮的时间")
+    profile.add_argument("--search-repeat", action="store_const", const="说道",
+                         help="再次提交「说道」，测量从按回车到下一处高亮的时间")
     parser.add_argument("--switches", type=int, help="在同一进程交替打开两份不同正文，每次使用新路径")
     args = parser.parse_args()
-    args.search_profile = args.search_memory or args.search_last
+    args.search_profile = args.search_memory or args.search_last or args.search_repeat
     args.chinese = args.chinese or args.search_profile in CHINESE_QUERIES
     if args.bom and (args.startup_only or args.switches is not None):
         parser.error("--bom 需要单本样书")
@@ -450,7 +469,7 @@ def main():
     elif args.ms_per_pixel is not None:
         parser.error("--ms-per-pixel 需要 --auto-scroll-seconds")
     if args.search_profile and (args.startup_only or args.open_only or args.crlf or args.search or args.scroll_steps is not None):
-        parser.error("--search-memory 和 --search-last 使用独立样书和固定操作序列，只能单独测量")
+        parser.error("搜索基准使用独立样书和固定操作序列，只能单独测量")
     if args.startup_only and (args.open_only or args.crlf):
         parser.error("--startup-only 不能与 --open-only 或 --crlf 同时使用")
     if (args.startup_only or args.open_only) and (args.search or args.scroll_steps is not None):

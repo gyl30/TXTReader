@@ -126,6 +126,8 @@ python3 rust/tests/desktop_bench.py target/release/txtreader-slint \
 
 `--chinese` 生成含人物、对白和空行的合成小说，每章复用相同的段落。可加 `--bom` 和 `--crlf` 测量带 UTF-8 签名和 Windows 换行的文件。用 `--search-last` 或 `--search-memory` 指定「的」「说道」「李清风」「哈哈」或「渡口的最后一盏灯还亮着」时自动使用这份样书。中文查询通过测试桌面的剪贴板粘贴。`last_highlight_ms` 从按回车计时，首项高亮后立即按 `Shift+N`，等到末项高亮才停止。
 
+`--search-repeat` 在中文样书中搜索「说道」。首项高亮半秒后重新聚焦搜索框，保留原词。`repeat_ms` 记录再次按回车到下一处高亮的耗时。
+
 可用 `--sizes 128` 测试 128 MB（128,000,000 字节）。`--crlf` 将样书换行改为 CRLF，减少章末填充以保持文件大小不变。`--open-only` 在正文出现半秒后采样并退出，不能同时测量滚动或搜索。
 
 | 字段 | 含义 |
@@ -138,7 +140,7 @@ python3 rust/tests/desktop_bench.py target/release/txtreader-slint \
 | `rss_mib` | 空闲时应用及其子进程的 RSS 之和，单位 MiB。共享页可能重复计数 |
 | `post_open_pct` | 正文出现 3.3 秒后采样约 1 秒的进程树 CPU 占用率，包含滚动条淡出等短时开销。与旧版脚本的 `idle_pct` 对应 |
 | `idle_pct` | 正文出现 6 秒后采样约 2 秒的进程树 CPU 占用率。两项 CPU 指标均以 100% 表示一颗逻辑核心 |
-| `scroll_ms` | 从发送 `j` 到首次观察到正文像素变化的毫秒数，包含截图和约 4 毫秒轮询间隔 |
+| `scroll_ms` | 从发送 `j` 到正文中央窄条像素变化的毫秒数。轮询间隔为 0.5 毫秒，另用大图核对正文，核对耗时不计入结果 |
 | `tail_ms`、`common_ms` | 启用 `--search` 时，从按下回车到正文首次高亮的毫秒数，包含截图和约 4 毫秒轮询间隔 |
 
 `--search` 在滚动后依次搜索仅出现在末章末尾的 `moon` 和每章都出现的 `00`。脚本检查默认亮色主题的正文高亮色，耗时不包含输入关键词的时间，也不等待总数统计完成。此选项不能与 `--startup-only` 同用。
