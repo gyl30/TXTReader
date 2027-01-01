@@ -458,6 +458,10 @@ void novel_view::append_search_formats(const reading_block& block,
 
 void novel_view::clear_search()
 {
+    if (search_keyword_.isEmpty())
+    {
+        return;
+    }
     search_keyword_.clear();
     current_match_ = {};
     viewport()->update();
