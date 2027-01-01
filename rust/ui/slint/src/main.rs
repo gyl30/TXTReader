@@ -566,7 +566,7 @@ slint::slint! {
                             single-line:false;
                             width:min(page.measure,root.measure * 1px);
                             x:(page.width - self.width)/2;
-                            y:-root.scroll-y * 1px;
+                            y:-round(root.scroll-y * 1px / root.physical-pixel) * root.physical-pixel;
                             height:max(1px, page.height);
                             read-only:true;
                             text:root.content;
