@@ -1172,7 +1172,7 @@ fn automatic_scrolling_follows_the_rendered_row_after_an_indent() {
     d.dispatch(Auto);
     let page = d.screen();
     let next = page.body.find("道").unwrap();
-    d.report_next_row(page.body_revision, next, 120.);
+    d.report_rows(page.body_revision, 600., vec![(next, 120.)]);
     d.reading.as_mut().unwrap().pixels = 115.;
     d.scroll = Some(Instant::now());
     d.dispatch(Tick);
@@ -1186,13 +1186,54 @@ fn automatic_scrolling_follows_the_rendered_row_after_an_indent() {
     assert!((2.0..3.0).contains(&wrapped.scroll_y));
 
     let next = wrapped.body.find('\n').unwrap() + 1;
-    d.report_next_row(wrapped.body_revision, next, 150.);
-    d.report_next_row(page.body_revision, 3, 120.);
+    d.report_rows(wrapped.body_revision, 600., vec![(next, 150.)]);
+    d.report_rows(page.body_revision, 600., vec![(3, 120.)]);
     d.reading.as_mut().unwrap().pixels = 152.;
     d.scroll = Some(Instant::now());
     d.dispatch(Tick);
     assert!(d.screen().body.starts_with("李清风"));
     assert!(d.screen().indent);
+}
+
+#[test]
+fn manual_scroll_uses_visible_wraps_and_reverses_each_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let path = dir.path().join("换行.txt");
+    let text = "　　李清风哈哈一笑，说道：“渡口的最后一盏灯还亮着。”\n\n　　船头雨声渐密。\n";
+    std::fs::write(&path, text.repeat(30)).unwrap();
+    d.dispatch(Open(path));
+    d.dispatch(Resize {
+        width: 900.,
+        height: 660.,
+    });
+    for (action, reverse, expected, residual) in [
+        (Lines(1), Lines(-1), "道：“", 0.),
+        (Lines(3), Lines(-3), "船头", 0.),
+        (
+            Scroll {
+                unit: ScrollUnit::HalfPage,
+                backwards: false,
+            },
+            Scroll {
+                unit: ScrollUnit::HalfPage,
+                backwards: true,
+            },
+            "还亮着",
+            108.,
+        ),
+    ] {
+        let page = d.screen();
+        let rows = [("道", 111.), ("还亮着", 222.), ("船头", 371.)]
+            .map(|(word, top)| (page.body.find(word).unwrap(), top));
+        d.report_rows(page.body_revision, 900., rows.to_vec());
+        d.dispatch(action);
+        assert!(d.screen().body.starts_with(expected));
+        assert_eq!(d.screen().scroll_y, residual);
+        d.dispatch(reverse);
+        assert_eq!(d.screen().body, page.body);
+        assert_eq!(d.screen().scroll_y, 0.);
+    }
 }
 
 #[test]
@@ -1236,6 +1277,36 @@ fn suspended_ticks_preserve_the_reading_position_and_auto_scroll_intent() {
     d.set_suspended(true);
     d.set_suspended(false);
     assert!(!d.screen().scrolling);
+}
+
+#[test]
+fn partial_scroll_reuses_the_page_only_when_the_next_row_fits() {
+    let height = 660.;
+    let step = 150.;
+    for (extra, reuse) in [(step - 1., false), (step, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut d = session(dir.path());
+        d.dispatch(Open(novel(dir.path())));
+        d.dispatch(Resize {
+            width: 900.,
+            height,
+        });
+        let page = d.screen();
+        let next = page.body.find('\n').unwrap() + 1;
+        d.report_rows(
+            page.body_revision,
+            height + extra,
+            vec![(next, f64::from(step))],
+        );
+        d.dispatch(ScrollPixels(80.));
+        let after = d.screen();
+        assert_eq!(after.scroll_y, 80.);
+        if reuse {
+            assert_eq!(after.body_revision, page.body_revision);
+        } else {
+            assert!(after.body.len() > page.body.len());
+        }
+    }
 }
 
 #[test]

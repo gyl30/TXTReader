@@ -78,7 +78,7 @@ impl Reading {
         layout: &Layout,
         prefs: &Preferences,
         end: usize,
-        mut first_row: Option<(usize, f64)>,
+        rows: &[(usize, f64)],
     ) {
         while self.pixels < 0. && self.position > 0 {
             let next = self.position;
@@ -87,16 +87,20 @@ impl Reading {
             self.pixels += self.row_height(next, prefs);
         }
         self.pixels = self.pixels.max(0.);
-        while self.position < end {
-            let (next, step) = if let Some(row) = first_row.take() {
-                row
-            } else {
-                if self.pixels < f64::from(prefs.line_height()) {
-                    break;
-                }
-                let next = self.lines(layout).forward(self.position, 1).min(end);
-                (next, self.row_height(next, prefs))
-            };
+        if !rows.is_empty() {
+            let count = rows.partition_point(|&(at, top)| at <= end && top <= self.pixels);
+            if let Some(&(at, top)) = rows[..count].last() {
+                self.position = at;
+                self.anchor = Anchor::Text(at);
+                self.pixels -= top;
+            }
+            if count < rows.len() {
+                return;
+            }
+        }
+        while self.pixels >= f64::from(prefs.line_height()) && self.position < end {
+            let next = self.lines(layout).forward(self.position, 1).min(end);
+            let step = self.row_height(next, prefs);
             if self.pixels < step {
                 break;
             }
@@ -168,17 +172,25 @@ impl Action {
         (dy.is_finite() && dy != 0.).then_some(Self::Lines(if dy > 0. { 3 } else { -3 }))
     }
 
-    fn page_turn(&self) -> Option<(ScrollUnit, bool)> {
+    fn page_turn(&self) -> Option<(TurnUnit, bool)> {
         match *self {
-            Self::Page(n @ (1 | -1)) => Some((ScrollUnit::Page, n < 0)),
-            Self::Scroll { unit, backwards } if unit != ScrollUnit::Line => Some((unit, backwards)),
+            Self::Page(n @ (1 | -1)) => Some((TurnUnit::Page, n < 0)),
+            Self::Lines(n) => Some((TurnUnit::Rows(n.unsigned_abs()), n < 0)),
+            Self::Scroll { unit, backwards } => Some((TurnUnit::Scroll(unit), backwards)),
             _ => None,
         }
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnUnit {
+    Page,
+    Rows(u32),
+    Scroll(ScrollUnit),
+}
+
 struct PageStart {
-    unit: ScrollUnit,
+    unit: TurnUnit,
     row: usize,
     saved_position: usize,
     pixels: f64,
@@ -193,7 +205,9 @@ struct PageParagraph {
 struct Page {
     start: usize,
     stop: usize,
-    next_row: Option<(usize, f64)>,
+    // 当前页下一行起的原文偏移和相对页顶的纵坐标。
+    rows: Vec<(usize, f64)>,
+    covers_scroll: bool,
     body: Arc<str>,
     paragraphs: Vec<PageParagraph>,
     indent: bool,
@@ -561,16 +575,32 @@ impl Desktop {
         }
     }
 
-    pub fn report_next_row(&mut self, revision: u64, offset: usize, height: f32) {
-        if revision == self.cache.body_revision
-            && let Some(page) = self.cache.page.get_mut()
-            && (1..page.body.len()).contains(&offset)
-            && page.body.is_char_boundary(offset)
-            && height.is_finite()
-            && height > 0.
-        {
-            page.next_row = Some((page.source(offset), f64::from(height)));
+    pub fn report_rows(&mut self, revision: u64, last_top: f32, mut rows: Vec<(usize, f64)>) {
+        let Some(page) = self.cache.page.get_mut() else {
+            return;
+        };
+        if revision != self.cache.body_revision {
+            return;
         }
+        let mut previous = (0, 0.);
+        rows.retain_mut(|(offset, top)| {
+            if *offset <= previous.0
+                || *offset >= page.body.len()
+                || !page.body.is_char_boundary(*offset)
+                || !top.is_finite()
+                || *top <= previous.1
+            {
+                return false;
+            }
+            previous = (*offset, *top);
+            *offset = page.source(*offset);
+            true
+        });
+        page.rows = rows;
+        page.covers_scroll = page
+            .rows
+            .first()
+            .is_some_and(|&(_, step)| f64::from(last_top) >= f64::from(self.size.1) + step);
     }
 
     /// Native text widgets can refine the row estimate after laying out the page.
@@ -882,8 +912,9 @@ impl Desktop {
             }
             self.previous_pages.push_back(start);
         }
-        if new_book || reflow || moved || new_search || had_scroll_tail != self.needs_scroll_tail()
-        {
+        let tail_changed = had_scroll_tail != self.needs_scroll_tail()
+            && !self.cache.page.get().is_some_and(|page| page.covers_scroll);
+        if new_book || reflow || moved || new_search || tail_changed {
             self.cache.page.take();
             self.cache.visible = crate::VisiblePage::default();
             self.cache.match_scroll = None;
@@ -916,6 +947,12 @@ impl Desktop {
         let Some(r) = &mut self.reading else { return };
         let prefs = &self.history.preferences;
         let layout = Layout::new(self.size, prefs);
+        let rows = self
+            .cache
+            .page
+            .get()
+            .filter(|page| page.start == r.position)
+            .map_or(&[][..], |page| page.rows.as_slice());
         let sidebar = prefs.sidebar;
         let text = &r.book.text;
         let marks = self.history.current().bookmarks.len();
@@ -1051,14 +1088,7 @@ impl Desktop {
                 r.pixels += last.elapsed().as_secs_f64().min(1.) * f64::from(prefs.speed);
                 *last = Instant::now();
                 let before = r.position;
-                let first_row = self
-                    .cache
-                    .page
-                    .get()
-                    .filter(|page| page.start == before)
-                    .and_then(|page| page.next_row)
-                    .filter(|&(next, _)| next > before && next <= end);
-                r.scroll_rows(&layout, prefs, end, first_row);
+                r.scroll_rows(&layout, prefs, end, rows);
                 if r.position == before {
                     return;
                 }
@@ -1077,7 +1107,7 @@ impl Desktop {
             }
             r.anchor = Anchor::Text(r.position);
             r.pixels += pixels;
-            r.scroll_rows(&layout, prefs, end, None);
+            r.scroll_rows(&layout, prefs, end, if pixels > 0. { rows } else { &[] });
             // Native wrapping can reach the first unread line before the
             // estimated pixel distance is exhausted. Keep that line visible.
             if pixels > 0.
@@ -1097,7 +1127,10 @@ impl Desktop {
                     self.scroll = None;
                     return;
                 }
-                let next = r.lines(&layout).forward(r.position, n).min(end);
+                let next = rows
+                    .get(n - 1)
+                    .map_or_else(|| r.lines(&layout).forward(r.position, n), |&(at, _)| at)
+                    .min(end);
                 if next < len {
                     r.move_to_row(next);
                 } else {

@@ -893,7 +893,7 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     ui.set_spacing(s.line_height() / s.font_size);
     ui.set_sidebar_width(s.sidebar_width);
     ui.set_heading_ink(Color::from_argb_encoded(0xff000000 | s.heading_ink));
-    let scrolled = s.scrolling && s.scroll_y != ui.get_scroll_y();
+    let scrolled = s.scroll_y != ui.get_scroll_y();
     ui.set_scroll_y(s.scroll_y);
     ui.set_letter_spacing(s.letter_spacing);
     ui.set_measure(s.width);
@@ -912,25 +912,12 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
         let layout = TextMap::new(&tracked.text, s.paragraph_gap());
         let caret = |at| layout.cursor(ui, at);
         if s.loaded && !s.body.is_empty() && ui.get_text_height() > 0. {
-            let limit = (ui.get_text_height() - s.line_height()).max(0.);
-            let offsets = &layout.offsets;
-            if s.scrolling || s.scroll_y > 0. {
-                let first = caret(0).y;
-                let next = offsets.partition_point(|&i| caret(i).y <= first);
-                if let Some(&at) = offsets.get(next) {
-                    model.borrow_mut().report_next_row(
-                        s.body_revision,
-                        tracked.source(at..at).start,
-                        caret(at).y - first,
-                    );
-                }
-            }
-            let first_hidden = offsets.partition_point(|&i| caret(i).y <= limit);
-            let end = offsets
-                .get(first_hidden)
-                .copied()
-                .unwrap_or(tracked.text.len());
-            s.report_visible(tracked.source(end..end).start);
+            let (end, rows) = layout.visible_rows(ui, &tracked, s.line_height());
+            let last_top = caret(tracked.text.len()).y - caret(0).y;
+            model
+                .borrow_mut()
+                .report_rows(s.body_revision, last_top, rows);
+            s.report_visible(end);
             if model.borrow().needs_reflow() {
                 let _ = ui
                     .as_weak()
@@ -952,7 +939,7 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
         if s.loaded {
             for (&start, content) in layout.starts.iter().zip(tracked.text.split('\n')) {
                 let top = caret(start).y;
-                if top > ui.get_text_height() + s.line_height() {
+                if top > ui.get_text_height() + s.line_height() + s.paragraph_gap() {
                     break;
                 }
                 let offset = tracked.source(start..start).start;
@@ -1092,6 +1079,30 @@ impl TextMap {
             .saturating_sub(1);
         cursor.y += paragraph as f32 * self.gap;
         cursor
+    }
+
+    fn visible_rows(
+        &self,
+        ui: &Reader,
+        text: &TrackedText,
+        height: f32,
+    ) -> (usize, Vec<(usize, f64)>) {
+        let limit = (ui.get_text_height() - height).max(0.);
+        let first = self.cursor(ui, 0).y;
+        let mut rows = Vec::new();
+        let mut index = 0;
+        let mut top = first;
+        while top <= limit {
+            index += 1;
+            index += self.offsets[index..].partition_point(|&i| self.cursor(ui, i).y <= top);
+            let Some(&at) = self.offsets.get(index) else {
+                break;
+            };
+            top = self.cursor(ui, at).y;
+            rows.push((text.source(at..at).start, f64::from(top - first)));
+        }
+        let end = self.offsets.get(index).copied().unwrap_or(text.text.len());
+        (text.source(end..end).start, rows)
     }
 
     fn row(&self, ui: &Reader, y: f32) -> &[usize] {
@@ -1311,7 +1322,7 @@ fn main() -> Result<(), slint::PlatformError> {
         if w > 80. && h > 100. {
             send(Action::Resize {
                 width: w,
-                height: h - 28.,
+                height: h,
             });
         }
     });
