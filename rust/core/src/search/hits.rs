@@ -61,6 +61,29 @@ fn bits_set(mut bits: u64) -> impl Iterator<Item = usize> {
     })
 }
 
+// 单个 UTF-8 字符的命中不会重叠。固定窗口宽度后，热循环只需比较字节。
+fn scan_char<const N: usize>(text: &[u8], needle: [u8; N], mut record: impl FnMut(usize)) {
+    for (offset, bytes) in text.array_windows::<N>().enumerate() {
+        if *bytes == needle {
+            record(offset);
+        }
+    }
+}
+
+fn scan_dense(chunk: &str, query: &str, mut record: impl FnMut(usize)) {
+    let bytes = chunk.as_bytes();
+    let single = query.chars().nth(1).is_none();
+    match query.as_bytes() {
+        [a] => scan_char(bytes, [*a], record),
+        [a, b] if single => scan_char(bytes, [*a, *b], record),
+        [a, b, c] if single => scan_char(bytes, [*a, *b, *c], record),
+        [a, b, c, d] if single => scan_char(bytes, [*a, *b, *c, *d], record),
+        _ => chunk
+            .match_indices(query)
+            .for_each(|(offset, _)| record(offset)),
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Hits {
     blocks: Vec<Block>,
@@ -88,16 +111,14 @@ impl Hits {
             let end = text.ceil_char_boundary(start + query.len() + CHUNK.max(query.len()));
             let mut last_end = start;
             let before = hits.len;
-            let mut record = |offset: usize| {
+            let record = |offset: usize| {
                 let offset = start + offset;
                 hits.push(offset, dense);
                 last_end = offset + query.len();
             };
             let chunk = &text[start..end];
             if dense {
-                chunk
-                    .match_indices(query)
-                    .for_each(|(offset, _)| record(offset));
+                scan_dense(chunk, query, record);
             } else {
                 finder.find_iter(chunk.as_bytes()).for_each(record);
             }

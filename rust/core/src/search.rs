@@ -230,6 +230,17 @@ mod tests {
     }
 
     #[test]
+    fn dense_hits_keep_utf8_offsets_across_chunk_boundaries() {
+        for query in ["a", "é", "山", "𠮷", "aa", "aba", "🌙🌙"] {
+            let text = query.repeat(150_000) + "河" + &query.repeat(100);
+            let search = Search::find(&text, query);
+            let expected = text.match_indices(query).map(|(offset, _)| offset);
+            assert!(search.hits.iter_from(0).map(|(_, at)| at).eq(expected));
+            assert_eq!(search.hits.get(search.hits.len() - 1), text.rfind(query));
+        }
+    }
+
+    #[test]
     fn navigation_and_highlights_follow_changes_in_hit_density() {
         let text =
             "河".repeat(30_000) + "月" + &"江月".repeat(40_000) + &"山".repeat(30_000) + "月🌊月";
