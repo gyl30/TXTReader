@@ -1,5 +1,6 @@
 """Measure actual X11 reader windows. Emit one JSON record per attempted sample."""
 import argparse
+from itertools import cycle
 import json
 import math
 import os
@@ -17,7 +18,29 @@ from Xlib.ext import xtest
 import desktop
 
 
-SEARCH_QUERIES = {"sparse": "x", "dense": "a", "repeated": "aa"}
+CHINESE_QUERIES = ("的", "说道", "李清风", "哈哈", "渡口的最后一盏灯还亮着")
+SEARCH_QUERIES = {"sparse": "x", "dense": "a", "repeated": "aa", **{q: q for q in CHINESE_QUERIES}}
+
+
+def chinese_body(newline):
+    opening = "李清风哈哈一笑，说道：“渡口的最后一盏灯还亮着。”"
+    paragraphs = (
+        "船头的雨越下越大，舱里的孩子已经睡着了。岸边的人收起了伞，望着远处的灯，迟迟没有动身。",
+        "“你还记得回去的路吗？”她问。老人点了点头，从怀里掏出一张折了好几道的地图。",
+        "风从打开的窗户里钻进来，吹得桌上的纸沙沙作响。角落里有人轻声说道：“等潮水退了再走吧。”",
+        "李清风望着水面，忽然想起了故乡的那条小河。每到这个时节，石桥下总能看见成群的鱼儿。",
+        "一个背着竹篓的姑娘跑下长堤，鞋底溅起的水花打湿了裙角。\n\n“慢些！”船夫在身后喊道。",
+        "他循着声音回头，见那人手里还捧着一只木匣，匣上的铜锁早已生锈，钥匙却像是新配的。",
+        "她忍不住哈哈大笑起来，指了指船舷上的刻痕，说道：“原来这就是你说的记号。”",
+    )
+    end = newline + opening.encode()
+    body = bytearray(opening.encode() + newline + b"NO. 7" + newline)
+    for paragraph in cycle(paragraphs):
+        line = paragraph.encode().replace(b"\n", newline) + newline
+        if len(body) + len(line) + len(end) > 9960:
+            break
+        body.extend(line)
+    return bytes(body) + end
 
 
 def search_body(profile):
@@ -28,18 +51,25 @@ def search_body(profile):
     return (lead + line * 9) * 12 + line * 4
 
 
-def novel(root, mb, search=False, crlf=False, profile=None, alternate=False):
+def novel(root, mb, search=False, crlf=False, profile=None, alternate=False, *, chinese=False, bom=False):
     path = root / f"江上夜航-{mb}MB.txt"
     newline = b"\r\n" if crlf else b"\n"
-    body = search_body(profile) if profile else BODY.replace(b"\n", newline)
+    if chinese:
+        body = chinese_body(newline)
+    elif profile:
+        body = search_body(profile)
+    else:
+        body = BODY.replace(b"\n", newline)
     if alternate:
         path = root / f"山中清晨-{mb}MB.txt"
         body = body.replace("远山倒映在江面".encode(), "林间晨雾已散去".encode())
     with path.open("wb") as out:
         for chapter in range(1, 100 * mb + 1):
             title = f"第{chapter}章 江上夜航".encode() + newline
-            if profile:
+            if profile and not chinese:
                 title = title[:-1].ljust(39) + newline
+            if bom and chapter == 1:
+                title = b"\xef\xbb\xbf" + title
             out.write(title)
             text = body + b"moon" if search and chapter == 100 * mb else body
             out.write(text.ljust(10000 - len(title) - len(newline)) + newline)
@@ -109,11 +139,16 @@ def cpu_sample(proc, seconds):
     return pids, round(100 * (after - before) / elapsed, 2), rss
 
 
-def press(server, name):
+def press(server, name, modifier=None):
+    if modifier:
+        mod = server.keysym_to_keycode(XK.string_to_keysym(modifier))
+        xtest.fake_input(server, X.KeyPress, mod)
     key = server.keysym_to_keycode(XK.string_to_keysym(name))
     sent = monotonic()
     xtest.fake_input(server, X.KeyPress, key)
     xtest.fake_input(server, X.KeyRelease, key)
+    if modifier:
+        xtest.fake_input(server, X.KeyRelease, mod)
     server.flush()
     return sent
 
@@ -126,20 +161,27 @@ def search_once(server, proc, window, query, *, last=False):
         if shot.data.count(color) > 125:
             return 110 + shot.data.find(color) // (700 * 4)
 
-    for name in ("slash", "BackSpace", *query):
+    for name in ("slash", "BackSpace"):
         sleep(0.04)
         press(server, name)
+    if query.isascii():
+        for name in query:
+            sleep(0.04)
+            press(server, name)
+    else:
+        from gi.repository import Gdk, Gtk
+
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(query, -1)
+        desktop.pump(0.04)
+        press(server, "v", "Control_L")
+        desktop.pump(0.1)
     sleep(0.04)
     wait_frame(proc, lambda: highlight_top() is None, 3, "上一次搜索高亮未消失")
     sent = press(server, "Return")
     first = wait_frame(proc, highlight_top, 5, f"未显示 {query} 的正文高亮")
     if last:
-        # 首批结果出现后立即向前回绕。两份样书的首尾高亮至少相隔 100 像素。
-        shift = server.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
-        xtest.fake_input(server, X.KeyPress, shift)
-        press(server, "n")
-        xtest.fake_input(server, X.KeyRelease, shift)
-        server.flush()
+        # 首批结果出现后立即向前回绕。样书的首尾高亮至少相隔 100 像素。
+        press(server, "n", "Shift_L")
 
         def wrapped():
             top = highlight_top()
@@ -366,8 +408,10 @@ def main():
     parser.add_argument("--rounds", type=int, default=5)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--startup-only", action="store_true", help="只测窗口映射、欢迎页工具栏显示及内存")
-    mode.add_argument("--sizes", type=int, nargs="+", choices=(1, 10, 100, 128), default=(1, 10, 100))
+    mode.add_argument("--sizes", type=int, nargs="+", choices=(1, 10, 50, 100, 128), default=(1, 10, 100))
+    parser.add_argument("--chinese", action="store_true", help="使用含对白、人物和空行的中文小说样书")
     parser.add_argument("--open-only", action="store_true", help="只测窗口映射、开书和主进程内存")
+    parser.add_argument("--bom", action="store_true", help="在样书开头加入 UTF-8 签名，保持文件大小不变")
     parser.add_argument("--crlf", action="store_true", help="使用 CRLF 换行，保持样书字节数不变")
     parser.add_argument("--stdin", choices=("inherit", "null", "pipe"), default="inherit")
     parser.add_argument("--scroll-steps", type=int)
@@ -377,11 +421,17 @@ def main():
     profile = parser.add_mutually_exclusive_group()
     profile.add_argument("--search-memory", choices=SEARCH_QUERIES,
                          help="在独立进程中测量首次高亮一秒后的常驻内存增量")
-    profile.add_argument("--search-last", choices=("dense", "repeated"),
+    profile.add_argument("--search-last", choices=("dense", "repeated", *CHINESE_QUERIES),
                          help="首项高亮后立即按 Shift+N，测量从提交搜索到末项高亮的时间")
     parser.add_argument("--switches", type=int, help="在同一进程交替打开两份不同正文，每次使用新路径")
     args = parser.parse_args()
     args.search_profile = args.search_memory or args.search_last
+    args.chinese = args.chinese or args.search_profile in CHINESE_QUERIES
+    if args.bom and (args.startup_only or args.switches is not None):
+        parser.error("--bom 需要单本样书")
+    if args.chinese and (args.startup_only or args.search or args.switches is not None or
+                         (args.search_profile and args.search_profile not in CHINESE_QUERIES)):
+        parser.error("--chinese 适用于开书、滚动和中文查询")
     if args.switches is not None:
         if args.switches < 1:
             parser.error("--switches 必须为正数")
@@ -432,12 +482,17 @@ def main():
     server = display.Display()
     with tempfile.TemporaryDirectory() as root:
         books = {0: None} if args.startup_only else {
-            size: novel(Path(root), size, args.search, args.crlf, args.search_profile) for size in args.sizes
+            size: novel(Path(root), size, args.search, args.crlf, args.search_profile, chinese=args.chinese, bom=args.bom)
+            for size in args.sizes
         }
         for run in range(args.rounds):
             for size, book in books.items():
                 for binary in args.binaries:
                     row = dict(binary=binary.name, mb=size, run=run + 1, stdin=args.stdin)
+                    if args.chinese:
+                        row["chinese"] = True
+                    if args.bom:
+                        row["bom"] = True
                     if args.crlf:
                         row["crlf"] = True
                     try:

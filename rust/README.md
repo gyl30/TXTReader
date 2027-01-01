@@ -114,6 +114,8 @@ cargo test --release --locked -p txtreader-core --lib desktop::tests::perf::high
 ```sh
 python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --rounds 5 --sizes 1 10 100 > samples.jsonl
 python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --open-only --sizes 100 128 --crlf
+python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --chinese --open-only --sizes 1 10 50 100 128
+python3 rust/tests/desktop_bench.py build/TXTReader target/release/txtreader-slint --sizes 100 --search-last 说道
 python3 rust/tests/desktop_bench.py target/release/txtreader-slint \
     --startup-only --rounds 10 --stdin null > startup.jsonl
 ```
@@ -121,6 +123,8 @@ python3 rust/tests/desktop_bench.py target/release/txtreader-slint \
 用 `--startup-only` 单独测量欢迎页。脚本按默认亮色界面的工具栏位置检测深色文字和浅色背景。其他布局或深色主题需要先核对采样区域和明暗阈值。此模式不生成样书，输出 `mb=0`，不能与 `--sizes` 或 `--scroll-steps` 同用。
 
 默认生成 1、10、100 MB 的 UTF-8 中文样书，每章 10,000 字节。每个样本独立启动进程，使用空白配置和独立的缓存目录。每轮反转程序顺序。脚本将同一文件从欢迎页拖入每个程序，核对窗口标题和正文像素，再按 `j` 检查正文变化。每次尝试输出一行 JSON，失败行带有 `error`，任何失败都会让命令以非零状态退出。
+
+`--chinese` 生成含人物、对白和空行的合成小说，每章复用相同的段落。可加 `--bom` 和 `--crlf` 测量带 UTF-8 签名和 Windows 换行的文件。用 `--search-last` 或 `--search-memory` 指定「的」「说道」「李清风」「哈哈」或「渡口的最后一盏灯还亮着」时自动使用这份样书。中文查询通过测试桌面的剪贴板粘贴。`last_highlight_ms` 从按回车计时，首项高亮后立即按 `Shift+N`，等到末项高亮才停止。
 
 可用 `--sizes 128` 测试 128 MB（128,000,000 字节）。`--crlf` 将样书换行改为 CRLF，减少章末填充以保持文件大小不变。`--open-only` 在正文出现半秒后采样并退出，不能同时测量滚动或搜索。
 
