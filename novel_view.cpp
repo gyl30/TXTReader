@@ -90,6 +90,7 @@ void novel_view::update_column()
 
 void novel_view::clear_content()
 {
+    reflow_anchor_ = {};
     line_cache_.clear();
     layout_.clear();
     pending_scroll_up_ = 0;
@@ -135,6 +136,8 @@ void novel_view::relayout_and_redraw()
     line_cache_.clear();
     layout_.set_style(style_, column_width_);
     update_scrollbar(std::ceil(layout_.top_for_position(anchor, viewport()->height())) + offset);
+    // 新行首可能比原位置更靠前，连续调整宽度时始终从同一处排版。
+    reflow_anchor_ = {anchor, offset};
     refresh_viewport();
 }
 
@@ -160,7 +163,18 @@ int novel_view::first_displayed_chapter_index() const { return layout_.blocks().
 
 int novel_view::last_displayed_chapter_index() const { return layout_.blocks().isEmpty() ? -1 : layout_.blocks().last().chapter_index; }
 
-ChapterPosition novel_view::reading_position(int* line_inset) const { return line_at(scroll_top(), line_inset).start; }
+ChapterPosition novel_view::reading_position(int* line_inset) const
+{
+    if (!reflow_anchor_.position.is_valid())
+    {
+        return line_at(scroll_top(), line_inset).start;
+    }
+    if (line_inset)
+    {
+        *line_inset = reflow_anchor_.inset;
+    }
+    return reflow_anchor_.position;
+}
 
 TextLine novel_view::top_line() const { return line_at(scroll_top()); }
 
@@ -214,6 +228,7 @@ TextLine novel_view::line_at(qreal y, int* line_inset) const
 
 bool novel_view::scroll_to(const ChapterPosition& position, qreal offset)
 {
+    reflow_anchor_ = {};
     const qreal target = layout_.top_for_position(position, viewport()->height(), offset);
     const bool reachable = std::ceil(target) <= std::max(0.0, std::round(layout_.height() - viewport()->height()));
     update_scrollbar(std::ceil(target));
@@ -600,6 +615,7 @@ void novel_view::scroll_by(int distance)
 
 void novel_view::on_scroll_value_changed(int value)
 {
+    reflow_anchor_ = {};
     update_scrollbar(scroll_top());
     if (verticalScrollBar()->value() != value)
     {

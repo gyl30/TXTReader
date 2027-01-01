@@ -643,6 +643,35 @@ class test_reader : public QObject
         QVERIFY(qAbs(after.offset - before.offset) < 60);
     }
 
+    void reflow_keeps_the_original_line_until_the_reader_moves()
+    {
+        novel_view view;
+        view.resize(780, 380);
+        view.show();
+        const auto style = settings_manager().get_reading_style();
+        view.set_reading_style(style);
+        const auto text = QStringLiteral("“船到哪儿了？”她翻开《江上夜航》，指着第 12 页的 café 和小船⛵。").repeated(300);
+        view.append_chapter_content(0, text, false);
+        for (int step : {17, 9})
+        {
+            view.scroll_by_lines(step);
+            int inset = 0;
+            const auto start = view.reading_position(&inset);
+            QVERIFY(start.offset > 0);
+            const auto original = view.viewport()->grab().toImage();
+            for (int width : {870, 750, 960, 640, 780})
+            {
+                view.resize(width, 380);
+                QCOMPARE(view.reading_position(), start);
+            }
+            int restored_inset = 0;
+            QCOMPARE(view.top_line().start, start);
+            QCOMPARE(view.reading_position(&restored_inset).offset, start.offset);
+            QCOMPARE(restored_inset, inset);
+            QCOMPARE(view.viewport()->grab().toImage(), original);
+        }
+    }
+
     void returning_to_a_layout_preserves_text_and_reopening_replaces_it()
     {
         novel_view view;

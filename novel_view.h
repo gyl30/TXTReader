@@ -41,7 +41,7 @@ class novel_view : public QAbstractScrollArea
     [[nodiscard]] bool is_chapter_displayed(int chapter_index) const;
     [[nodiscard]] int first_displayed_chapter_index() const;
     [[nodiscard]] int last_displayed_chapter_index() const;
-    [[nodiscard]] txtreader::parser::ChapterPosition reading_position(int* line_inset = nullptr) const;    // 屏幕顶部那一行的开头
+    [[nodiscard]] txtreader::parser::ChapterPosition reading_position(int* line_inset = nullptr) const;    // 重排期间保留原来的阅读位置
     [[nodiscard]] txtreader::parser::TextLine top_line() const;
     [[nodiscard]] bool needs_next_chapter() const;
     [[nodiscard]] bool has_selected_text() const;
@@ -93,6 +93,13 @@ class novel_view : public QAbstractScrollArea
     void on_scroll_value_changed(int value);
 
    private:
+    struct reading_anchor
+    {
+        txtreader::parser::ChapterPosition position;
+        int inset = 0;
+    };
+
+    reading_anchor reflow_anchor_;
     reading_layout layout_;
     reading_line_cache line_cache_;
     qreal scroll_origin_ = 0;
