@@ -143,6 +143,14 @@ void main_window::setup_shortcuts()
     add_motion("全书末尾", "Shift+G", [this]() { emit book_end_triggered(); });
     add_motion("下一章", "],]", [this]() { on_load_next_chapter_action(); });
     add_motion("添加或删除书签", "M", [this]() { emit bookmark_toggled(novel_view_->top_line()); });
+    add_motion("撤销删除书签", "Ctrl+Z",
+               [this]()
+               {
+                   if (!search_input_->hasFocus())
+                   {
+                       emit bookmark_undo_requested();
+                   }
+               });
     add_motion("书签列表", "'", [this]() { show_bookmarks(); });
     add_motion("上一章", "[,[", [this]() { on_load_previous_chapter_action(); });
 }

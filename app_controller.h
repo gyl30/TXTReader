@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 
+#include <QDeadlineTimer>
 #include <QObject>
 #include "main_window.h"
 #include "novel_manager.h"
@@ -66,6 +67,8 @@ class app_controller : public QObject
     void settle_pending_target();
     void request_chapter(int chapter_index);
     void display_chapter(int chapter_index);
+    void insert_bookmark(qsizetype offset, const QString& notice);
+    void undo_bookmark_removal();
     void update_bookmarks(const QList<qsizetype>& bookmarks);
     void move_search_result(int step);
     void navigate_to_search_result(int result_index);
@@ -84,6 +87,9 @@ class app_controller : public QObject
     quint64 search_request_id_ = 0;
     bool search_complete_ = true;
     std::optional<qint64> pending_search_index_;
+
+    QDeadlineTimer bookmark_undo_deadline_;
+    qsizetype removed_bookmark_offset_ = 0;
 
     bool chapter_request_pending_ = false;
     std::optional<scroll_target> pending_target_;    // 内容还不够长、尚未滚动到位的目标

@@ -80,6 +80,7 @@ class main_window : public QMainWindow
     void bookmark_toggled(const txtreader::parser::TextLine& line);
     void bookmark_selected(int index);
     void bookmark_removal_requested(int index);
+    void bookmark_undo_requested();
 
    private slots:
     void perform_auto_scroll();

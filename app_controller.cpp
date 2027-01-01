@@ -10,6 +10,7 @@
 #include "src/ui/dialogs.h"
 
 static constexpr int kBookmarkNoticeDuration = 1500;
+static constexpr int kBookmarkUndoDuration = 5000;
 
 app_controller::app_controller(QObject* parent) : QObject(parent)
 {
@@ -63,6 +64,7 @@ void app_controller::setup_connections()
 
     connect(main_window_, &main_window::bookmark_toggled, this, &app_controller::on_bookmark_toggled);
     connect(main_window_, &main_window::bookmark_removal_requested, this, &app_controller::remove_bookmark);
+    connect(main_window_, &main_window::bookmark_undo_requested, this, &app_controller::undo_bookmark_removal);
     connect(main_window_, &main_window::bookmark_selected, this, [this](int index) { go_to_text_offset(app_state_->bookmarks()[index]); });
 
     connect(novel_manager_, &novel_manager::file_loaded, this, &app_controller::on_file_loaded);
@@ -162,6 +164,7 @@ void app_controller::on_file_loaded(quint64 request_id, const novel_load_result&
     app_state_->set_document(result.document);
     QList<qsizetype> bookmarks = settings_manager_->load_bookmarks(app_state_->file_path(), book.content_id);
     bookmarks.removeIf([&book](qsizetype offset) { return offset >= book.text.size(); });    // 文件变短后，有些书签的位置已不存在
+    bookmark_undo_deadline_ = {};
     app_state_->set_bookmarks(bookmarks);
     main_window_->show_transient_status_message(QString("找到 %1 个章节").arg(book.chapters.size()), 3000);
     open_position({txtreader::parser::locate(book.chapters, start_offset), scroll_alignment::top, line_inset});
@@ -412,19 +415,38 @@ void app_controller::on_bookmark_toggled(const txtreader::parser::TextLine& line
         remove_bookmark(existing);
         return;
     }
+    insert_bookmark(app_state_->to_text_offset(line.start), "已添加书签");
+}
+
+void app_controller::insert_bookmark(qsizetype offset, const QString& notice)
+{
+    bookmark_undo_deadline_ = {};
     QList<qsizetype> bookmarks = app_state_->bookmarks();
-    const qsizetype offset = app_state_->to_text_offset(line.start);
     bookmarks.insert(std::lower_bound(bookmarks.begin(), bookmarks.end(), offset), offset);
     update_bookmarks(bookmarks);
-    main_window_->show_transient_status_message("已添加书签", kBookmarkNoticeDuration);
+    main_window_->show_transient_status_message(notice, kBookmarkNoticeDuration);
 }
 
 void app_controller::remove_bookmark(int index)
 {
     QList<qsizetype> bookmarks = app_state_->bookmarks();
-    bookmarks.removeAt(index);
+    if (index < 0 || index >= bookmarks.size())
+    {
+        return;
+    }
+    removed_bookmark_offset_ = bookmarks.takeAt(index);
+    bookmark_undo_deadline_.setRemainingTime(kBookmarkUndoDuration, Qt::PreciseTimer);
     update_bookmarks(bookmarks);
-    main_window_->show_transient_status_message("已删除书签", kBookmarkNoticeDuration);
+    const auto shortcut = QKeySequence("Ctrl+Z").toString(QKeySequence::NativeText);
+    main_window_->show_transient_status_message(QString("已删除书签，按 %1 撤销").arg(shortcut), kBookmarkUndoDuration);
+}
+
+void app_controller::undo_bookmark_removal()
+{
+    if (!bookmark_undo_deadline_.hasExpired())
+    {
+        insert_bookmark(removed_bookmark_offset_, "已恢复书签");
+    }
 }
 
 void app_controller::update_bookmarks(const QList<qsizetype>& bookmarks)

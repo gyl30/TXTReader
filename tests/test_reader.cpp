@@ -2541,6 +2541,44 @@ class test_reader : public QObject
         QCOMPARE(bookmarks->model()->rowCount(), 0);
     }
 
+    void undo_restores_only_the_last_bookmark_in_the_same_book()
+    {
+        const QString path = write_book("undo.txt", 6, 60);
+        reader r;
+        r.open_and_wait(path);
+        r.window->activateWindow();
+        auto* list = sidebar_list(r, "bookmarkList");
+        QTest::keyClick(r.window, Qt::Key_M);
+        r.view->scroll_by_lines(8);
+        QTest::keyClick(r.window, Qt::Key_M);
+        const auto first = list->model()->index(0, 0).data();
+        QTest::keyClick(r.window, Qt::Key_Apostrophe);
+        list->setCurrentIndex(list->model()->index(0, 0));
+        list->setFocus();
+        QTest::keyClick(list, Qt::Key_Delete);
+        QCOMPARE(list->model()->rowCount(), 1);
+
+        r.click_action("搜索");
+        r.search_input->setFocus();
+        QTest::keyClicks(r.search_input, "abc");
+        QTest::keyClick(r.search_input, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(r.search_input->text().isEmpty());
+        QTest::keyClick(r.search_input, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(list->model()->rowCount(), 1);
+
+        list->setFocus();
+        const auto position = r.window->reading_position();
+        QTest::keyClick(list, Qt::Key_Z, Qt::ControlModifier);
+        QTest::keyClick(list, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(list->model()->rowCount(), 2);
+        QCOMPARE(list->model()->index(0, 0).data(), first);
+        QCOMPARE(r.window->reading_position(), position);
+        emit r.window->bookmark_removal_requested(0);
+        r.open_and_wait(write_book("undo-other.txt", 3, 60));
+        QTest::keyClick(r.window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(list->model()->rowCount(), 0);
+    }
+
     void typing_in_search_box_does_not_add_bookmark()
     {
         reader r;
