@@ -28,10 +28,13 @@ def search_body(profile):
     return (lead + line * 9) * 12 + line * 4
 
 
-def novel(root, mb, search=False, crlf=False, profile=None):
+def novel(root, mb, search=False, crlf=False, profile=None, alternate=False):
     path = root / f"江上夜航-{mb}MB.txt"
     newline = b"\r\n" if crlf else b"\n"
     body = search_body(profile) if profile else BODY.replace(b"\n", newline)
+    if alternate:
+        path = root / f"山中清晨-{mb}MB.txt"
+        body = body.replace("远山倒映在江面".encode(), "林间晨雾已散去".encode())
     with path.open("wb") as out:
         for chapter in range(1, 100 * mb + 1):
             title = f"第{chapter}章 江上夜航".encode() + newline
@@ -131,6 +134,10 @@ def search_once(server, proc, window, query):
     return round((monotonic() - sent) * 1000, 1)
 
 
+def body_changed(previous, current):
+    return sum(ImageChops.difference(previous, current).histogram()[64:]) > 500
+
+
 def scroll_once(server, proc, window, letter):
     original = body(window)
     if not readable(original):
@@ -138,7 +145,7 @@ def scroll_once(server, proc, window, letter):
 
     def changed():
         current = body(window)
-        return readable(current) and sum(ImageChops.difference(original, current).histogram()[64:]) > 500
+        return readable(current) and body_changed(original, current)
 
     sent = press(server, letter)
     wait_frame(proc, changed, 3, f"按 {letter} 后正文未滚动")
@@ -198,37 +205,61 @@ def welcome(window, proc, start):
                 welcome_mib=round(rss / 2**20, 1), processes=len(pids))
 
 
-def read_book(server, window, proc, book, args):
+def drop_book(server, window, proc, source, book, previous=None):
     title = server.intern_atom("_NET_WM_NAME")
-
-    def loaded():
-        prop = window.get_full_property(title, X.AnyPropertyType)
-        return prop and prop.value.decode() == book.stem and readable(body(window))
-
-    source = desktop.file_source()
+    handle = desktop.start_drag(source, book, 0.2 if previous is None else 0.04)
     try:
-        desktop.pump(0.8)
-        desktop.start_drag(source, book, 0.2)
         drop = monotonic()
         xtest.fake_input(server, X.ButtonRelease, 1)
         server.flush()
-        # Some backends deliver the drop only on the next pointer motion.
+
         def painted():
             desktop.pump(0)
-            if loaded():
-                return True
+            prop = window.get_full_property(title, X.AnyPropertyType)
+            if prop and prop.value.decode() == book.stem:
+                image = body(window)
+                if readable(image) and (previous is None or body_changed(previous, image)):
+                    return image
+            # Some backends deliver the drop only on the next pointer motion.
             if monotonic() - drop < 0.3:
                 xtest.fake_input(server, X.MotionNotify, x=590, y=360)
                 server.flush()
 
-        wait_frame(proc, painted, 45, "未检测到书名和正文")
+        frame = wait_frame(proc, painted, 45, f"未检测到《{book.stem}》的书名和新正文")
+        return round((monotonic() - drop) * 1000, 1), frame
+    finally:
+        source.disconnect(handle)
+
+
+def switch_books(server, window, proc, source, book, frame, count, root):
+    alternate = novel(root, book.stat().st_size // 1_000_000, alternate=True)
+    delays = []
+    sleep(0.5)
+    _, cpu, rss = resources(proc)
+    for i in range(count):
+        target = root / f"切书-{i}.txt"
+        target.hardlink_to(alternate if i % 2 == 0 else book)
+        delay, frame = drop_book(server, window, proc, source, target, frame)
+        delays.append(delay)
+    sleep(0.5)
+    _, after_cpu, after_rss = resources(proc)
+    return dict(switch_samples_ms=delays, switch_cpu_s=round(after_cpu - cpu, 3),
+                switch_rss_delta_mib=round((after_rss - rss) / 2**20, 2))
+
+
+def read_book(server, window, proc, book, args, home):
+    source = desktop.file_source()
+    try:
+        desktop.pump(0.8)
+        open_ms, frame = drop_book(server, window, proc, source, book)
         opened = monotonic()
+        if args.switches:
+            return dict(open_ms=open_ms, **switch_books(server, window, proc, source, book, frame, args.switches, home))
     finally:
         source.destroy()
     window.set_input_focus(X.RevertToParent, X.CurrentTime)
     xtest.fake_input(server, X.MotionNotify, x=1220, y=870)
     server.sync()
-    open_ms = round((opened - drop) * 1000, 1)
     if args.open_only or args.search_memory:
         sleep(0.5)
         status = Path(f"/proc/{proc.pid}/status").read_text().splitlines()
@@ -285,7 +316,7 @@ def sample(server, binary, book, args):
             if book is None:
                 result = welcome(window, proc, start)
             else:
-                result = read_book(server, window, proc, book, args)
+                result = read_book(server, window, proc, book, args, Path(home))
                 if args.search_memory:
                     query = MEMORY_QUERIES[args.search_memory]
                     before = proc.memory_info().rss
@@ -326,7 +357,14 @@ def main():
     parser.add_argument("--search", action="store_true", help="滚动后测量书尾词和常见词的首次高亮")
     parser.add_argument("--search-memory", choices=MEMORY_QUERIES,
                         help="在独立进程中测量首次高亮一秒后的常驻内存增量")
+    parser.add_argument("--switches", type=int, help="在同一进程交替打开两份不同正文，每次使用新路径")
     args = parser.parse_args()
+    if args.switches is not None:
+        if args.switches < 1:
+            parser.error("--switches 必须为正数")
+        if (args.startup_only or args.open_only or args.crlf or args.search or args.search_memory
+                or args.scroll_steps is not None or args.auto_scroll_seconds is not None):
+            parser.error("--switches 使用固定操作序列，只能单独测量")
     if args.auto_scroll_seconds is not None:
         if args.startup_only or args.open_only or args.search or args.search_memory or args.scroll_steps is not None:
             parser.error("--auto-scroll-seconds 只能单独测量")
