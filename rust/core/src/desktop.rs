@@ -73,7 +73,13 @@ impl Reading {
         f64::from(step)
     }
 
-    fn scroll_rows(&mut self, layout: &Layout, prefs: &Preferences, end: usize) {
+    fn scroll_rows(
+        &mut self,
+        layout: &Layout,
+        prefs: &Preferences,
+        end: usize,
+        mut first_row: Option<(usize, f64)>,
+    ) {
         while self.pixels < 0. && self.position > 0 {
             let next = self.position;
             self.position = self.lines(layout).backward(self.position, 1);
@@ -81,9 +87,16 @@ impl Reading {
             self.pixels += self.row_height(next, prefs);
         }
         self.pixels = self.pixels.max(0.);
-        while self.pixels >= f64::from(prefs.line_height()) && self.position < end {
-            let next = self.lines(layout).forward(self.position, 1).min(end);
-            let step = self.row_height(next, prefs);
+        while self.position < end {
+            let (next, step) = if let Some(row) = first_row.take() {
+                row
+            } else {
+                if self.pixels < f64::from(prefs.line_height()) {
+                    break;
+                }
+                let next = self.lines(layout).forward(self.position, 1).min(end);
+                (next, self.row_height(next, prefs))
+            };
             if self.pixels < step {
                 break;
             }
@@ -180,6 +193,7 @@ struct PageParagraph {
 struct Page {
     start: usize,
     stop: usize,
+    next_row: Option<(usize, f64)>,
     body: Arc<str>,
     paragraphs: Vec<PageParagraph>,
     indent: bool,
@@ -544,6 +558,18 @@ impl Desktop {
     pub fn report_visible(&self, revision: u64, end: usize) {
         if revision == self.cache.body_revision && self.cache.page.get().is_some() {
             self.cache.visible.report(end);
+        }
+    }
+
+    pub fn report_next_row(&mut self, revision: u64, offset: usize, height: f32) {
+        if revision == self.cache.body_revision
+            && let Some(page) = self.cache.page.get_mut()
+            && (1..page.body.len()).contains(&offset)
+            && page.body.is_char_boundary(offset)
+            && height.is_finite()
+            && height > 0.
+        {
+            page.next_row = Some((page.source(offset), f64::from(height)));
         }
     }
 
@@ -1025,7 +1051,14 @@ impl Desktop {
                 r.pixels += last.elapsed().as_secs_f64().min(1.) * f64::from(prefs.speed);
                 *last = Instant::now();
                 let before = r.position;
-                r.scroll_rows(&layout, prefs, end);
+                let first_row = self
+                    .cache
+                    .page
+                    .get()
+                    .filter(|page| page.start == before)
+                    .and_then(|page| page.next_row)
+                    .filter(|&(next, _)| next > before && next <= end);
+                r.scroll_rows(&layout, prefs, end, first_row);
                 if r.position == before {
                     return;
                 }
@@ -1044,7 +1077,7 @@ impl Desktop {
             }
             r.anchor = Anchor::Text(r.position);
             r.pixels += pixels;
-            r.scroll_rows(&layout, prefs, end);
+            r.scroll_rows(&layout, prefs, end, None);
             // Native wrapping can reach the first unread line before the
             // estimated pixel distance is exhausted. Keep that line visible.
             if pixels > 0.

@@ -1162,6 +1162,40 @@ fn scrolling_waits_for_the_heading_and_paragraph_space() {
 }
 
 #[test]
+fn automatic_scrolling_follows_the_rendered_row_after_an_indent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    let path = dir.path().join("夜航.txt");
+    let text = "　　李清风哈哈一笑，说道：“渡口的最后一盏灯还亮着。”\n";
+    std::fs::write(&path, text.repeat(30)).unwrap();
+    d.dispatch(Open(path));
+    d.dispatch(Auto);
+    let page = d.screen();
+    let next = page.body.find("道").unwrap();
+    d.report_next_row(page.body_revision, next, 120.);
+    d.reading.as_mut().unwrap().pixels = 115.;
+    d.scroll = Some(Instant::now());
+    d.dispatch(Tick);
+    assert_eq!(d.screen().body, page.body);
+    d.reading.as_mut().unwrap().pixels = 122.;
+    d.scroll = Some(Instant::now());
+    d.dispatch(Tick);
+    let wrapped = d.screen();
+    assert!(wrapped.body.starts_with("道：“渡口"));
+    assert!(!wrapped.indent);
+    assert!((2.0..3.0).contains(&wrapped.scroll_y));
+
+    let next = wrapped.body.find('\n').unwrap() + 1;
+    d.report_next_row(wrapped.body_revision, next, 150.);
+    d.report_next_row(page.body_revision, 3, 120.);
+    d.reading.as_mut().unwrap().pixels = 152.;
+    d.scroll = Some(Instant::now());
+    d.dispatch(Tick);
+    assert!(d.screen().body.starts_with("李清风"));
+    assert!(d.screen().indent);
+}
+
+#[test]
 fn saving_uses_the_scroll_timer_until_scrolling_stops() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());

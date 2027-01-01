@@ -914,6 +914,17 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
         if s.loaded && !s.body.is_empty() && ui.get_text_height() > 0. {
             let limit = (ui.get_text_height() - s.line_height()).max(0.);
             let offsets = &layout.offsets;
+            if s.scrolling || s.scroll_y > 0. {
+                let first = caret(0).y;
+                let next = offsets.partition_point(|&i| caret(i).y <= first);
+                if let Some(&at) = offsets.get(next) {
+                    model.borrow_mut().report_next_row(
+                        s.body_revision,
+                        tracked.source(at..at).start,
+                        caret(at).y - first,
+                    );
+                }
+            }
             let first_hidden = offsets.partition_point(|&i| caret(i).y <= limit);
             let end = offsets
                 .get(first_hidden)
