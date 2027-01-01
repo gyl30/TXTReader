@@ -1259,6 +1259,25 @@ fn saving_uses_the_scroll_timer_until_scrolling_stops() {
 }
 
 #[test]
+fn a_delayed_timer_does_not_scroll_through_unread_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    d.dispatch(Auto);
+    d.dispatch(Speed(57));
+    let before = d.screen();
+    d.scroll = Some(Instant::now() - std::time::Duration::from_secs(3));
+    d.dispatch(Tick);
+    let resumed = d.screen();
+    assert_eq!(resumed.body, before.body);
+    assert_eq!(resumed.scroll_y, before.scroll_y);
+    assert!(resumed.scrolling);
+    d.scroll = Some(Instant::now() - std::time::Duration::from_millis(24));
+    d.dispatch(Tick);
+    assert!(d.screen().scroll_y > resumed.scroll_y);
+}
+
+#[test]
 fn suspended_ticks_preserve_the_reading_position_and_auto_scroll_intent() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());

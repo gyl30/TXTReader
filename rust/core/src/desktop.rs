@@ -1085,8 +1085,15 @@ impl Desktop {
                     self.scroll = None;
                     return;
                 }
-                r.pixels += last.elapsed().as_secs_f64().min(1.) * f64::from(prefs.speed);
-                *last = Instant::now();
+                let now = Instant::now();
+                let elapsed = now.duration_since(*last);
+                *last = now;
+                // The slowest regular timer fires once a second. A missed full
+                // interval can mean the process slept without a window event.
+                if elapsed.as_secs() >= 2 {
+                    return;
+                }
+                r.pixels += elapsed.as_secs_f64().min(1.) * f64::from(prefs.speed);
                 let before = r.position;
                 r.scroll_rows(&layout, prefs, end, rows);
                 if r.position == before {
