@@ -10,8 +10,8 @@
 
 class search_offsets
 {
-    // 每页用同样的空间存 32 个相对位置，或覆盖连续 512 字的命中位图。
-    static constexpr int kWords = 8;
+    // 每页用同样的空间存 64 个相对位置，或覆盖连续 1024 字的命中位图。
+    static constexpr int kWords = 16;
     static constexpr int kPositionsPerWord = sizeof(quint64) / sizeof(quint16);
     using positions = std::array<quint16, kWords * kPositionsPerWord>;
     using bitmap = std::array<quint64, kWords>;
