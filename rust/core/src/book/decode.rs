@@ -19,17 +19,24 @@ pub(super) fn read(
     let mut text = String::with_capacity(size);
     let mut block = Vec::new();
     let mut normalized = false;
-    if forced.is_none() && size >= BLOCK {
+    if size >= BLOCK && forced.is_none_or(|enc| enc == UTF_8) {
         block.reserve_exact(BLOCK + 5);
         loop {
             let n = input.by_ref().take(BLOCK as u64).read_to_end(&mut block)?;
             if input.limit() == 0 {
                 return Err(BookError::TooLarge);
             }
-            if text.is_empty()
-                && (block.is_ascii() || block.contains(&0) || Encoding::for_bom(&block).is_some())
-            {
-                break;
+            if text.is_empty() {
+                if block.starts_with(b"\xef\xbb\xbf") {
+                    block.drain(..3);
+                    normalized = true;
+                } else if forced.is_none()
+                    && (block.is_ascii()
+                        || block.contains(&0)
+                        || Encoding::for_bom(&block).is_some())
+                {
+                    break;
+                }
             }
             // 整块读满时，把最后一个字符留到下一块，避免切断 UTF-8 序列。
             let end = if n < BLOCK {
@@ -62,7 +69,7 @@ pub(super) fn read(
     }
     let mut bytes = text.into_bytes();
     if normalized {
-        // 后段无法按 UTF-8 解码时，编码检测需要原始字节，包括已合并的换行。
+        // 回退解码时需要原始签名和换行。
         input.get_mut().rewind()?;
         input.set_limit(MAX_BYTES + 1);
         bytes.clear();
@@ -339,6 +346,22 @@ mod tests {
                     assert_eq!(actual, input);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn signed_utf8_preserves_interior_markers_and_recovers_late_errors() {
+        let body = "第七章 夜航\r\n渡口的灯还亮着。\n".repeat(BLOCK / 20);
+        let input = format!("\u{feff}{body}\u{feff}尾声");
+        let expected = format!("{}\u{feff}尾声", body.replace("\r\n", "\n"));
+        for forced in [None, Some(UTF_8)] {
+            let (text, name) = read(Cursor::new(input.as_bytes()), input.len(), forced).unwrap();
+            assert_eq!(name, "UTF-8");
+            assert_eq!(text, expected);
+            let mut damaged = input.as_bytes().to_vec();
+            damaged.extend_from_slice(b"\xff\xff");
+            let (text, _) = read(Cursor::new(&damaged), damaged.len(), forced).unwrap();
+            assert_eq!(text, format!("{expected}��"));
         }
     }
 
