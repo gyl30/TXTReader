@@ -3,7 +3,7 @@ mod index;
 mod rule;
 pub use index::chapters;
 
-use std::{fs::File, path::Path};
+use std::{fs::File, path::Path, sync::Arc};
 
 use encoding_rs::Encoding;
 use thiserror::Error;
@@ -81,10 +81,10 @@ impl Book {
         rule: &str,
         encoding: Option<&'static Encoding>,
     ) -> Result<Self, BookError> {
-        let (text, encoding) = Self::read_text(path, encoding)?;
+        let (text, encoding) = Self::read_text(path, encoding, None)?;
         let chapters = Self::saved_chapters(&text, rule)?;
         Ok(Self {
-            text,
+            text: Arc::unwrap_or_clone(text),
             encoding,
             chapters,
         })
@@ -97,7 +97,8 @@ impl Book {
     pub(crate) fn read_text(
         path: &Path,
         encoding: Option<&'static Encoding>,
-    ) -> Result<(String, &'static str), BookError> {
+        previous: Option<Arc<String>>,
+    ) -> Result<(Arc<String>, &'static str), BookError> {
         if !path.metadata()?.is_file() {
             return Err(BookError::Binary);
         }
@@ -106,9 +107,9 @@ impl Book {
         if size > MAX_BYTES {
             return Err(BookError::TooLarge);
         }
-        let (mut text, encoding) = decode::read(file, size as usize, encoding)?;
+        let (mut text, encoding) = decode::read(file, size as usize, encoding, previous)?;
         if text.starts_with('\u{feff}') {
-            text.remove(0);
+            Arc::make_mut(&mut text).remove(0);
         }
         if text.trim().is_empty() {
             return Err(BookError::Empty);

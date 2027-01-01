@@ -367,7 +367,13 @@ impl Desktop {
     }
 
     fn start_open(&mut self, request: OpenRequest) {
-        self.opening.submit(move || request.run(ReadingIndex::new));
+        let previous = self
+            .reading
+            .as_ref()
+            .filter(|_| request.same_file(self.history.current()))
+            .map(|r| r.book.text.clone());
+        self.opening
+            .submit(move || request.run_with_previous(previous, ReadingIndex::new));
     }
 
     fn finish_open(&mut self, opened: Result<OpenResult<ReadingIndex>, &'static str>) {

@@ -100,7 +100,12 @@ fn utf16_units(block: &str) -> usize {
 impl From<Book> for Document {
     fn from(book: Book) -> Self {
         let units = progress_index(&book.text);
-        Self::with_units(book, units)
+        Self {
+            text: Arc::new(book.text),
+            chapters: book.chapters,
+            encoding: book.encoding,
+            units,
+        }
     }
 }
 
@@ -145,15 +150,6 @@ fn index_and_hash(text: &str) -> (Vec<(usize, usize)>, String) {
 }
 
 impl Document {
-    fn with_units(book: Book, units: Vec<(usize, usize)>) -> Self {
-        Self {
-            text: Arc::new(book.text),
-            chapters: book.chapters,
-            encoding: book.encoding,
-            units,
-        }
-    }
-
     pub fn chapter_at(&self, offset: usize) -> usize {
         self.chapters
             .partition_point(|c| c.offset <= offset)
@@ -255,6 +251,10 @@ impl OpenRequest {
         Self::with_rule(path, history.default_rule.clone(), record)
     }
 
+    pub(crate) fn same_file(&self, record: &Record) -> bool {
+        self.path == record.path()
+    }
+
     pub fn recent(record: &Record) -> Self {
         Self::with_rule(record.path().to_owned(), record.rule.clone(), Some(record))
     }
@@ -283,19 +283,29 @@ impl OpenRequest {
         }
     }
 
-    pub fn run<Index>(mut self, index: impl FnOnce(&str) -> Index) -> OpenResult<Index> {
-        let result = Book::read_text(&self.path, self.encoding).and_then(|(text, encoding)| {
-            let ((units, digest), chapters) =
-                alongside(&text, index_and_hash, || self.chapters(&text));
-            let chapters = chapters?;
-            let index = index(&text);
-            let book = Book {
-                text,
-                encoding,
-                chapters,
-            };
-            Ok((Document::with_units(book, units), digest, index))
-        });
+    pub fn run<Index>(self, index: impl FnOnce(&str) -> Index) -> OpenResult<Index> {
+        self.run_with_previous(None, index)
+    }
+
+    pub(crate) fn run_with_previous<Index>(
+        mut self,
+        previous: Option<Arc<String>>,
+        index: impl FnOnce(&str) -> Index,
+    ) -> OpenResult<Index> {
+        let result =
+            Book::read_text(&self.path, self.encoding, previous).and_then(|(text, encoding)| {
+                let ((units, digest), chapters) =
+                    alongside(&text, index_and_hash, || self.chapters(&text));
+                let chapters = chapters?;
+                let index = index(&text);
+                let document = Document {
+                    text,
+                    encoding,
+                    chapters,
+                    units,
+                };
+                Ok((document, digest, index))
+            });
         OpenResult {
             request: self,
             result,

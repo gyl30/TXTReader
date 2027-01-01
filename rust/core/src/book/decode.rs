@@ -1,4 +1,7 @@
-use std::io::{Read, Seek};
+use std::{
+    io::{Read, Seek},
+    sync::Arc,
+};
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{
@@ -14,19 +17,27 @@ pub(super) fn read(
     file: impl Read + Seek,
     size: usize,
     forced: Option<&'static Encoding>,
-) -> Result<(String, &'static str), BookError> {
+    mut previous: Option<Arc<String>>,
+) -> Result<(Arc<String>, &'static str), BookError> {
     let mut input = file.take(MAX_BYTES + 1);
-    let mut text = String::with_capacity(size);
+    let mut matched = 0;
+    let stream = size >= BLOCK && forced.is_none_or(|enc| enc == UTF_8);
+    let capacity = if stream && previous.is_some() {
+        BLOCK
+    } else {
+        size
+    };
+    let mut text = String::with_capacity(capacity);
     let mut block = Vec::new();
     let mut normalized = false;
-    if size >= BLOCK && forced.is_none_or(|enc| enc == UTF_8) {
+    if stream {
         block.reserve_exact(BLOCK + 5);
         loop {
             let n = input.by_ref().take(BLOCK as u64).read_to_end(&mut block)?;
             if input.limit() == 0 {
                 return Err(BookError::TooLarge);
             }
-            if text.is_empty() {
+            if matched == 0 && text.is_empty() {
                 if block.starts_with(b"\xef\xbb\xbf") {
                     block.drain(..3);
                     normalized = true;
@@ -61,14 +72,29 @@ pub(super) fn read(
                 append_lines(&mut text, part);
                 normalized = true;
             }
+            // 只复用逐块核对过的正文。遇到编辑或截断时，补回已验证的前缀。
+            if let Some(old) = &previous {
+                let rest = &old[matched..];
+                if n < BLOCK && text == rest {
+                    return Ok((old.clone(), UTF_8.name()));
+                }
+                if n == BLOCK && rest.starts_with(&text) {
+                    matched += text.len();
+                    text.clear();
+                } else {
+                    text.reserve_exact(size.saturating_sub(text.len()));
+                    text.insert_str(0, &old[..matched]);
+                    previous = None;
+                }
+            }
             if n < BLOCK {
-                return Ok((text, UTF_8.name()));
+                return Ok((Arc::new(text), UTF_8.name()));
             }
             block.drain(..end);
         }
     }
     let mut bytes = text.into_bytes();
-    if normalized {
+    if normalized || matched > 0 {
         // 回退解码时需要原始签名和换行。
         input.get_mut().rewind()?;
         input.set_limit(MAX_BYTES + 1);
@@ -76,6 +102,7 @@ pub(super) fn read(
     } else {
         bytes.extend_from_slice(&block);
     }
+    bytes.reserve_exact(size.saturating_sub(bytes.len()));
     input.read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(BookError::TooLarge);
@@ -89,7 +116,7 @@ pub(super) fn read(
         append_lines(&mut normalized, &text);
         text = normalized;
     }
-    Ok((text, encoding))
+    Ok((Arc::new(text), encoding))
 }
 
 fn append_lines(out: &mut String, part: &str) {
@@ -331,6 +358,14 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
+    fn read(
+        file: impl Read + Seek,
+        size: usize,
+        forced: Option<&'static Encoding>,
+    ) -> Result<(String, &'static str), BookError> {
+        super::read(file, size, forced, None).map(|(text, name)| (Arc::unwrap_or_clone(text), name))
+    }
+
     #[test]
     fn read_keeps_multibyte_characters_across_blocks_and_at_eof() {
         for ch in ['é', '章', '🌊'] {
@@ -362,6 +397,35 @@ mod tests {
             damaged.extend_from_slice(b"\xff\xff");
             let (text, _) = read(Cursor::new(&damaged), damaged.len(), forced).unwrap();
             assert_eq!(text, format!("{expected}��"));
+        }
+    }
+
+    #[test]
+    fn rereading_a_shared_prefix_matches_a_fresh_decode() {
+        let prefix = "山路尽头，江面上还有一盏灯。🌙\n".repeat(BLOCK / 16);
+        let previous = Arc::new(format!("{prefix}尾声"));
+        let mut damaged = previous.as_bytes().to_vec();
+        damaged.extend_from_slice(b"\xff\xfe");
+        for input in [
+            previous.as_bytes().to_vec(),
+            format!("\u{feff}{}", previous.replace('\n', "\r\n")).into_bytes(),
+            format!("{prefix}番外").into_bytes(),
+            format!("{previous}\n续章").into_bytes(),
+            prefix.into_bytes(),
+            damaged,
+        ] {
+            for forced in [None, Some(UTF_8)] {
+                let (expected, name) = read(Cursor::new(&input), input.len(), forced).unwrap();
+                let (text, encoding) = super::read(
+                    Cursor::new(&input),
+                    input.len(),
+                    forced,
+                    Some(previous.clone()),
+                )
+                .unwrap();
+                assert_eq!(encoding, name);
+                assert!(text.as_str() == expected);
+            }
         }
     }
 
