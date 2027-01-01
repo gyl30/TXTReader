@@ -306,7 +306,7 @@ slint::slint! {
         Timer {
             running:root.ticking || (!root.suspended && (root.scrolling || root.dynamic));
             interval: !root.suspended && root.scrolling
-                ? clamp(root.scroll-interval * (root.physical-pixel / 1px) * 1ms, 24ms, 100ms)
+                ? clamp(root.scroll-interval * (root.physical-pixel / 1px) * 1ms, 24ms, root.ticking ? 100ms : 1000ms)
                 : root.ticking ? 100ms : 1200ms;
             triggered=>{root.command(Command.tick);}
         }
@@ -893,11 +893,13 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     ui.set_spacing(s.line_height() / s.font_size);
     ui.set_sidebar_width(s.sidebar_width);
     ui.set_heading_ink(Color::from_argb_encoded(0xff000000 | s.heading_ink));
+    let scrolled = s.scrolling && s.scroll_y != ui.get_scroll_y();
     ui.set_scroll_y(s.scroll_y);
     ui.set_letter_spacing(s.letter_spacing);
     ui.set_measure(s.width);
     ui.set_match_tint(Color::from_argb_encoded(0xff000000 | s.match_tint));
-    if revisions.body.replace(Some(s.body_revision)) != Some(s.body_revision) {
+    let body_changed = revisions.body.replace(Some(s.body_revision)) != Some(s.body_revision);
+    if body_changed {
         ui.invoke_dismiss_menu();
         let tracked = TrackedText::for_page(&s, 0.);
         let highlights: Vec<_> = s
@@ -954,10 +956,10 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
         }
         revisions.layout.replace(layout);
         ui.set_paragraphs(Rc::new(VecModel::from(paragraphs)).into());
-        if s.loaded && !s.scrolling {
-            ui.window()
-                .with_winit_window(|window| window.request_redraw());
-        }
+    }
+    if s.loaded && (body_changed || scrolled) {
+        ui.window()
+            .with_winit_window(|window| window.request_redraw());
     }
     ui.set_status(s.chapter_label.into());
     ui.set_search_label(s.search_label.into());

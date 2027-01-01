@@ -1128,6 +1128,28 @@ fn scrolling_waits_for_the_heading_and_paragraph_space() {
 }
 
 #[test]
+fn saving_uses_the_scroll_timer_until_scrolling_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = session(dir.path());
+    d.dispatch(Open(novel(dir.path())));
+    d.dispatch(Auto);
+    d.feedback = None;
+    d.last_save = Instant::now() - std::time::Duration::from_secs(3);
+    d.scroll = Some(Instant::now() - std::time::Duration::from_millis(250));
+    d.0.dispatch(Tick);
+    assert!(d.saving());
+    assert!(!d.needs_timer());
+    d.dispatch(Auto);
+    assert!(!d.saving());
+    let expected = d.screen().scroll_y;
+    assert!(expected > 0.);
+    drop(d);
+    let mut reopened = session(dir.path());
+    reopened.dispatch(Open(novel(dir.path())));
+    assert_eq!(reopened.screen().scroll_y, expected);
+}
+
+#[test]
 fn suspended_ticks_preserve_the_reading_position_and_auto_scroll_intent() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = session(dir.path());

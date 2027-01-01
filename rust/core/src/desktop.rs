@@ -1098,11 +1098,11 @@ impl Desktop {
     }
 
     fn pending_work(&self) -> bool {
-        self.opening.busy() || self.searches.busy() || self.pending_layout_or_save()
+        self.opening.busy() || self.searches.busy() || self.needs_reflow() || self.saving()
     }
 
-    fn pending_layout_or_save(&self) -> bool {
-        self.needs_reflow() || self.store.as_ref().is_some_and(history::Autosave::busy)
+    fn saving(&self) -> bool {
+        self.store.as_ref().is_some_and(history::Autosave::busy)
     }
 
     pub fn busy(&self) -> bool {
@@ -1110,7 +1110,10 @@ impl Desktop {
     }
 
     pub fn needs_timer(&self) -> bool {
-        self.pending_layout_or_save() || self.timer_pending()
+        // 自动滚动的下一帧会检查保存结果，另开短轮询会重置慢速滚动的计时。
+        self.timer_pending()
+            || self.needs_reflow()
+            || ((self.scroll.is_none() || self.suspended) && self.saving())
     }
 
     fn timer_pending(&self) -> bool {
