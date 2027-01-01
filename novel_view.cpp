@@ -416,8 +416,15 @@ void novel_view::append_search_formats(const reading_block& block,
     const qsizetype start = para.source_offset;
     const qsizetype end = start + para.text_layout->text().size() - para.indent_length;
     const qsizetype context = search_keyword_.size() - 1;
-    const auto begin = block.continuation && start == block.start ? std::max<qsizetype>(0, start - context) : start;
-    const auto limit = block.continues ? end + context : end;
+    const auto visible_start = start + visible.start - para.indent_length;
+    const auto visible_end = start + visible.end - para.indent_length;
+    auto begin = block.continuation && start == block.start ? std::max<qsizetype>(0, start - context) : start;
+    // 关键词首字不重复时，各次命中不会重叠，可以从可见行前直接开始匹配。
+    if (visible_start - context > begin && !QStringView(search_keyword_).sliced(1).contains(search_keyword_.front()))
+    {
+        begin = visible_start - context;
+    }
+    const auto limit = block.continues ? visible_end + context : std::min(end, visible_end + context);
     const auto text = block.content.view().mid(begin, limit - begin);
     const auto add_match = [&](qsizetype offset, bool current)
     {
@@ -444,7 +451,7 @@ void novel_view::append_search_formats(const reading_block& block,
         formatting.append(range);
     };
     qsizetype from = 0;
-    while ((from = text.indexOf(search_keyword_, from)) != -1 && begin + from < start + visible.end - para.indent_length)
+    while ((from = text.indexOf(search_keyword_, from)) != -1)
     {
         add_match(begin + from, false);
         from += search_keyword_.size();
