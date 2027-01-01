@@ -75,6 +75,7 @@ class search_offsets
         {
             return;
         }
+        const int hits = qPopulationCount(mask);
         if (!pages_.isEmpty())
         {
             auto& p = pages_.last();
@@ -83,11 +84,22 @@ class search_offsets
             if (auto* bits = std::get_if<bitmap>(&p.data); bits && local < 64 * kWords && local % 64 == 0)
             {
                 (*bits)[local / 64] = mask;
-                count_ += qPopulationCount(mask);
+                count_ += hits;
+                return;
+            }
+            // 局部的高频命中仍可装入当前页，避免因一小段密集对白提前另开位图页。
+            int rank = count_ - p.first;
+            if (auto* values = std::get_if<positions>(&p.data);
+                values && rank + hits <= int(values->size()) && local <= std::numeric_limits<quint16>::max() - 63)
+            {
+                for (; mask; mask &= mask - 1)
+                {
+                    (*values)[rank++] = static_cast<quint16>(local + qCountTrailingZeroBits(mask));
+                }
+                count_ += hits;
                 return;
             }
         }
-        const int hits = qPopulationCount(mask);
         if (hits > kPositionsPerWord)
         {
             pages_.append(page{begin, count_, bitmap{mask}});

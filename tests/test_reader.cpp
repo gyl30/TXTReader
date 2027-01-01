@@ -2722,6 +2722,41 @@ class test_reader : public QObject
         }
     }
 
+    void search_masks_preserve_order_across_page_and_offset_limits()
+    {
+        search_offsets offsets;
+        QList<int> expected;
+        const auto add = [&](int begin, quint64 mask)
+        {
+            offsets.append_mask(begin, mask);
+            for (int i = 0; i < 64; ++i)
+            {
+                if (mask & (quint64(1) << i))
+                {
+                    expected.append(begin + i);
+                }
+            }
+        };
+        add(0, 1);
+        const search_offsets snapshot = offsets;
+        add(64, 0x800000000000001fULL);
+        add(65536 - 64, 0x8000000000000001ULL);
+        add(65536, 0x81);
+        for (int i = 1; i <= 100; ++i)
+        {
+            add(65536 + 64 * i, (quint64(1) << (i % 9)) - 1);
+        }
+        add(200000, ~quint64(0));
+        add(200064, 3);
+        QCOMPARE(snapshot.size(), 1);
+        QCOMPARE(snapshot[0], 0);
+        QCOMPARE(offsets.size(), expected.size());
+        for (int i = 0; i < offsets.size(); ++i)
+        {
+            QCOMPARE(offsets[i], expected[i]);
+        }
+    }
+
     void search_offsets_locate_rows_in_dense_and_sparse_pages()
     {
         // 前半每页都落在同一区间内，后半每页横跨许多区间，命中正好在区间首尾。
