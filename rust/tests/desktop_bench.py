@@ -1,5 +1,6 @@
 """Measure actual X11 reader windows. Emit one JSON record per attempted sample."""
 import argparse
+from collections import Counter
 from itertools import cycle
 import json
 import math
@@ -228,35 +229,58 @@ def scroll_once(server, proc, window, letter):
     return round((observed - sent) * 1000, 2)
 
 
+def scroll_rows(window):
+    width = 288
+    shot = window.get_image(355, 205, width, 390, X.ZPixmap, 0xffffffff)
+    stride = width * 4
+    return [shot.data[i:i + stride] for i in range(0, len(shot.data), stride)]
+
+
+def row_shift(before, after):
+    # 空白和重复的扫描线无法确定位置，只统计唯一行。
+    counts = Counter(before)
+    positions = {row: y for y, row in enumerate(before) if counts[row] == 1}
+    shifts = Counter(positions[row] - y for y, row in enumerate(after) if row in positions)
+    for shift, votes in shifts.most_common(1):
+        if votes >= 8:
+            return shift
+
+
 def auto_scroll(server, window, proc, seconds, ms_per_pixel):
     step_seconds = ms_per_pixel / 1000
-    before = body_strip(window)
+    before = scroll_rows(window)
     press(server, "F5")
-    wait_frame(proc, lambda: body_strip(window) != before, max(5, 3 * step_seconds), "F5 后正文未滚动")
+    wait_frame(proc, lambda: scroll_rows(window) != before, max(5, 3 * step_seconds), "F5 后正文未滚动")
     pids, cpu, rss = resources(proc)
-    frame = body_strip(window)
+    frame = scroll_rows(window)
     intervals = []
+    shifts = []
     start = last = now = monotonic()
     while now - start < seconds:
         sleep(0.003)
-        current = body_strip(window)
+        current = scroll_rows(window)
         now = monotonic()
         if current != frame:
             intervals.append((now - last) * 1000)
+            shift = row_shift(frame, current)
+            if shift is not None:
+                shifts.append(shift)
             frame, last = current, now
     elapsed = now - start
     after_pids, after_cpu, after_rss = resources(proc)
     press(server, "F5")
     sleep(0.25)
-    paused = body_strip(window)
+    paused = scroll_rows(window)
     sleep(max(0.4, 2 * step_seconds))
-    if body_strip(window) != paused:
+    if scroll_rows(window) != paused:
         raise RuntimeError("F5 暂停后正文仍在移动")
     if pids != after_pids or not intervals or now - last > max(1, 3 * step_seconds):
         raise RuntimeError("自动滚动中断或进程发生变化")
 
     intervals.sort()
     return dict(auto_seconds=round(elapsed, 3), frame_changes=len(intervals),
+                tracked_frames=len(shifts), scroll_px=sum(shifts) if shifts else None,
+                max_step_px=max(map(abs, shifts), default=None),
                 frame_ms={f"p{p}": round(intervals[math.ceil(len(intervals) * p / 100) - 1], 2)
                           for p in (50, 95, 99)},
                 auto_cpu_pct=round(100 * (after_cpu - cpu) / elapsed, 2),

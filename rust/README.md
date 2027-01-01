@@ -134,6 +134,8 @@ python3 rust/tests/desktop_bench.py target/release/txtreader-slint \
 
 `--highlight` 与 `--auto-scroll-seconds` 一起使用。脚本先确认「的」已高亮，再按 F5，测量自动滚动期间的画面变化次数、帧间隔和进程树 CPU 占用。结束时检查暂停后正文保持静止。
 
+自动滚动还会比较相邻画面的正文像素行。至少 8 条不同的像素行给出相同位移才计入 `tracked_frames`。`scroll_px` 是这些帧的累计位移，`max_step_px` 是最大单帧位移，单位为物理像素。两者在没有可追踪帧时均为 `null`。只在 `tracked_frames` 等于 `frame_changes` 时用累计位移核对速度。100% 缩放、每像素 10 毫秒时，4 秒应移动约 400 像素。
+
 可用 `--sizes 128` 测试 128 MB（128,000,000 字节）。`--crlf` 将样书换行改为 CRLF，减少章末填充以保持文件大小不变。`--open-only` 在正文出现半秒后采样并退出，不能同时测量滚动或搜索。
 
 | 字段 | 含义 |
