@@ -57,39 +57,34 @@ fn fuzz_tracking_preserves_graphemes_and_source_selections() {
                     "seed={seed}"
                 );
             } else {
-                if screen.letter_spacing == 0. {
-                    assert!(gap.is_empty(), "seed={seed}");
-                }
-                assert!(
-                    page.text[gap].chars().all(|ch| ch == '\u{200a}'),
-                    "seed={seed}"
-                );
+                assert!(gap.is_empty(), "seed={seed}");
             }
             previous = shown.end;
         }
 
-        let width = rng.usize(0..=100);
+        for at in page.cursor_offsets() {
+            assert!(
+                boundaries.binary_search(&page.source(at..at).start).is_ok(),
+                "seed={seed}"
+            );
+        }
+
+        let layout = crate::layout::Layout {
+            rows: 1,
+            columns: rng.usize(2..=100),
+        };
+        let lines = crate::layout::Lines {
+            text: &screen.body,
+            blocks: &[0],
+            layout: &layout,
+        };
         let mut start = 0;
-        for (line, text) in page.text.split('\n').enumerate() {
-            let end = start + text.len();
-            assert_eq!(page.offset(line, text.len()), Some(end), "seed={seed}");
-            assert_eq!(page.offset(line, text.len() + 1), None, "seed={seed}");
-            while start < end {
-                let stop = page.row_end(start..end, |s| s.len() <= width);
-                let selection = page.source(start..stop);
-                assert!(
-                    !selection.is_empty(),
-                    "seed={seed} width={width} row={:?}",
-                    &page.text[start..stop]
-                );
-                assert!(screen.body.get(selection.clone()).is_some(), "seed={seed}");
-                assert!(
-                    boundaries.binary_search(&selection.end).is_ok(),
-                    "seed={seed}"
-                );
-                start = stop;
-            }
-            start = end + 1;
+        while start < screen.body.len() {
+            let end = lines.row_end(start);
+            assert!(end > start, "seed={seed}");
+            assert!(boundaries.binary_search(&end).is_ok(), "seed={seed}");
+            assert!(screen.body.get(start..end).is_some(), "seed={seed}");
+            start = end;
         }
     }
 }

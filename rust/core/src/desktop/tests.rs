@@ -1376,7 +1376,7 @@ fn rendering_preserves_source_offsets_across_indents_and_heading_changes() {
     std::fs::write(&path, text).unwrap();
     d.dispatch(Open(path));
     let screen = d.screen();
-    let page = TrackedText::for_page(&screen, 0.);
+    let page = TrackedText::for_screen(&screen);
     assert_eq!(
         page.text,
         "　　第1章 山\n　　风起🌉\n　　第2章 海\n　　浪涌\n"

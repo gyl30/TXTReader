@@ -1,6 +1,7 @@
 use crate::history::Preferences;
 use std::ops::Range;
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+use unicode_width::UnicodeWidthStr;
 
 /// Preserve the original target across repeated width changes. The current
 /// visual row can start before it and must not become the next resize target.
@@ -28,7 +29,22 @@ pub fn block_starts(text: &str, limit: usize) -> Vec<usize> {
     let mut start = 0;
     while text.len() - start > limit {
         let end = text.floor_char_boundary(start + limit);
-        start = text[start..end].rfind('\n').map_or(end, |i| start + i + 1);
+        start = if let Some(i) = text[start..end].rfind('\n') {
+            start + i + 1
+        } else {
+            // Cap lookbehind even for a paragraph of unbroken combining marks.
+            let chunk = &text[start..];
+            let mut cursor = GraphemeCursor::new(end - start, chunk.len(), true);
+            if cursor.is_boundary(chunk, 0).unwrap() {
+                end
+            } else {
+                cursor
+                    .prev_boundary(chunk, 0)
+                    .unwrap()
+                    .filter(|&i| i > 0)
+                    .map_or(end, |i| start + i)
+            }
+        };
         blocks.push(start);
     }
     blocks
@@ -88,16 +104,39 @@ impl Layout {
     }
 
     fn row_end(&self, text: &str) -> usize {
+        // Bound pathological clusters without cutting ordinary graphemes at the row limit.
+        const LIMIT: usize = 4096;
+        let sample = &text[..text.floor_char_boundary((LIMIT * 2).min(text.len()))];
         let mut used = 0;
-        for (i, c) in text.char_indices() {
-            if c == '\n' {
-                return i + 1;
+        let mut last_break = 0;
+        let mut opening = false;
+        for (i, cluster) in sample.grapheme_indices(true) {
+            if cluster.ends_with('\n') {
+                return i + cluster.len();
             }
-            let width = if c == '\t' { 4 } else { c.width().unwrap_or(0) };
-            // Keep a single row bounded even for input consisting of combining marks.
-            if i >= 4096 || (used > 0 && used + width > self.columns) {
+            if i >= LIMIT {
                 return i;
             }
+            if cluster.len() > LIMIT {
+                return if i == 0 {
+                    text.floor_char_boundary(LIMIT)
+                } else {
+                    i
+                };
+            }
+            if !opening
+                && !cluster.starts_with([
+                    '，', '。', '、', '！', '？', '：', '；', '…', '）', '》', '」', '』', '】',
+                    '”', '’',
+                ])
+            {
+                last_break = i;
+            }
+            let width = if cluster == "\t" { 4 } else { cluster.width() };
+            if used > 0 && used + width > self.columns {
+                return if last_break > 0 { last_break } else { i };
+            }
+            opening = cluster.starts_with(['（', '《', '「', '『', '【', '“', '‘']);
             used += width;
         }
         text.len()
@@ -182,7 +221,9 @@ impl Lines<'_> {
             if at == text.len() || text[trimmed..at].contains('\n') {
                 at = trimmed;
             }
-            let bound = self.blocks[self.blocks.partition_point(|&start| start < at) - 1];
+            let block = self.blocks.partition_point(|&start| start < at);
+            let bound = self.blocks[block - 1];
+            let end = self.blocks.get(block).copied().unwrap_or(text.len());
             let mut i = text[bound..at].rfind('\n').map_or(bound, |n| bound + n + 1);
             if paragraph_start(text, i).is_some() {
                 i = at - text[i..at].trim_start().len();
@@ -193,7 +234,8 @@ impl Lines<'_> {
                     starts.pop_front();
                 }
                 starts.push_back(i);
-                i += self.layout.row_end(&text[i..at]);
+                // Wrapping at the target can depend on punctuation just beyond it.
+                i += self.layout.row_end(&text[i..end]);
             }
             at = starts.front().copied().unwrap_or(bound);
             if text[..at].trim_end().is_empty() {
@@ -208,6 +250,39 @@ impl Lines<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_prose_keeps_punctuation_and_clusters_with_their_neighbors() {
+        let layout = Layout {
+            rows: 1,
+            columns: 4,
+        };
+        for (text, expected) in [
+            ("甲乙，丙", "甲"),
+            ("风《山海》", "风"),
+            ("甲乙。”丙", "甲"),
+            ("甲e\u{301}乙", "甲e\u{301}"),
+            ("甲👨‍👩‍👦乙", "甲👨‍👩‍👦"),
+        ] {
+            let blocks = block_starts(text, 64 * 1024);
+            let lines = Lines {
+                text,
+                blocks: &blocks,
+                layout: &layout,
+            };
+            let next = lines.forward(0, 1);
+            assert_eq!(&text[..next], expected);
+            assert_eq!(lines.line_start(next), next);
+            assert_eq!(lines.backward(next, 1), 0);
+        }
+    }
+
+    #[test]
+    fn a_block_cut_through_a_joined_emoji_moves_before_it() {
+        let text = "序章👨‍👩‍👦开场";
+        let blocks = block_starts(text, "序章👨".len());
+        assert_eq!(blocks[1], "序章".len());
+    }
 
     #[test]
     fn split_paragraphs_keep_internal_spaces_and_discard_only_padding() {

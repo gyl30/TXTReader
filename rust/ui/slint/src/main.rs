@@ -905,7 +905,8 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
     let body_changed = revisions.body.replace(Some(s.body_revision)) != Some(s.body_revision);
     if body_changed {
         ui.invoke_dismiss_menu();
-        let tracked = TrackedText::for_page(&s, 0.);
+        let layout = TextMap::new(TrackedText::for_screen(&s), s.paragraph_gap());
+        let tracked = &layout.tracked;
         let highlights: Vec<_> = s
             .highlights
             .iter()
@@ -913,10 +914,9 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
             .collect();
         let active = s.active_hit.map(|i| tracked.display(i..i).start);
         ui.set_content(tracked.text.as_str().into());
-        let layout = TextMap::new(&tracked.text, s.paragraph_gap());
         let caret = |at| layout.cursor(ui, at);
         if s.loaded && !s.body.is_empty() && ui.get_text_height() > 0. {
-            let (end, rows) = layout.visible_rows(ui, &tracked, s.line_height());
+            let (end, rows) = layout.visible_rows(ui, s.line_height());
             let last_top = caret(tracked.text.len()).y - caret(0).y;
             model
                 .borrow_mut()
@@ -1055,22 +1055,21 @@ fn render(ui: &Reader, model: &RefCell<Desktop>, revisions: &Revisions) {
 
 #[derive(Default)]
 struct TextMap {
+    tracked: TrackedText,
     starts: Vec<usize>,
     offsets: Vec<usize>,
     gap: f32,
 }
 
 impl TextMap {
-    fn new(text: &str, gap: f32) -> Self {
+    fn new(tracked: TrackedText, gap: f32) -> Self {
+        let text = &tracked.text;
         Self {
             starts: std::iter::once(0)
                 .chain(text.match_indices('\n').map(|(i, _)| i + 1))
                 .collect(),
-            offsets: text
-                .char_indices()
-                .map(|(i, _)| i)
-                .chain([text.len()])
-                .collect(),
+            offsets: tracked.cursor_offsets().collect(),
+            tracked,
             gap,
         }
     }
@@ -1085,12 +1084,8 @@ impl TextMap {
         cursor
     }
 
-    fn visible_rows(
-        &self,
-        ui: &Reader,
-        text: &TrackedText,
-        height: f32,
-    ) -> (usize, Vec<(usize, f64)>) {
+    fn visible_rows(&self, ui: &Reader, height: f32) -> (usize, Vec<(usize, f64)>) {
+        let text = &self.tracked;
         let limit = (ui.get_text_height() - height).max(0.);
         let first = self.cursor(ui, 0).y;
         let mut rows = Vec::new();
@@ -1142,9 +1137,12 @@ impl TextMap {
             return None;
         }
         let last = *row.last()?;
-        let tracked = TrackedText::for_page(s, 0.);
-        let end = tracked.text.ceil_char_boundary(last.saturating_add(1));
-        let line = tracked.source(start..end);
+        let end = self
+            .offsets
+            .get(self.offsets.partition_point(|&i| i <= last))
+            .copied()
+            .unwrap_or(last);
+        let line = self.tracked.source(start..end);
         let text = s.body.get(line.clone())?.trim_end_matches(['\r', '\n']);
         (!text.is_empty() && !text.contains('\n')).then_some(line.start..line.start + text.len())
     }
@@ -1282,10 +1280,14 @@ fn main() -> Result<(), slint::PlatformError> {
     let selected = target.clone();
     let weak = ui.as_weak();
     let model = state.clone();
+    let cache = revisions.clone();
     ui.on_copy_text(move |a, b| {
         let s = model.borrow().screen();
-        let tracked = TrackedText::for_page(&s, 0.);
-        let range = tracked.source(a.min(b).max(0) as usize..a.max(b).max(0) as usize);
+        let range = cache
+            .layout
+            .borrow()
+            .tracked
+            .source(a.min(b).max(0) as usize..a.max(b).max(0) as usize);
         s.body.get(range).unwrap_or_default().into()
     });
     let cache = revisions.clone();
