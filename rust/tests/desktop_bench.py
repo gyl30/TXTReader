@@ -528,7 +528,7 @@ def main():
     parser.add_argument("--scroll-steps", type=int)
     parser.add_argument("--round-trip", choices=("line", "half"), help="用中文样书测量逐行或半页往返的位移与耗时")
     parser.add_argument("--auto-scroll-seconds", type=int, help="单独测量 F5 滚动期间的正文变化间隔和 CPU 占用")
-    parser.add_argument("--scale", type=float, choices=(1, 1.25, 1.5, 2), default=1,
+    parser.add_argument("--scale", type=float, choices=(1, 1.25, 1.5, 1.75, 2), default=1,
                         help="自动滚动时的界面缩放倍数，默认 1")
     parser.add_argument("--ms-per-pixel", type=int, help="自动滚动每逻辑像素的毫秒数，默认 60")
     parser.add_argument("--search", action="store_true", help="滚动后测量书尾词和常见词的首次高亮")

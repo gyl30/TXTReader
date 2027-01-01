@@ -7,6 +7,7 @@
 #include <QFont>
 #include <QMouseEvent>
 #include "src/ui/reading_layout.h"
+#include "src/ui/reading_line_cache.h"
 #include "src/parser/chapter_info.h"
 #include "src/ui/reading_background.h"
 #include "src/ui/reading_style.h"
@@ -93,6 +94,7 @@ class novel_view : public QAbstractScrollArea
 
    private:
     reading_layout layout_;
+    reading_line_cache line_cache_;
     qreal scroll_origin_ = 0;
     int pending_scroll_up_ = 0;
 

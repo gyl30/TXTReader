@@ -1,3 +1,4 @@
+#include <QFontInfo>
 #include <QPainter>
 #include <QScrollBar>
 #include <algorithm>
@@ -63,6 +64,10 @@ void novel_view::set_background(const reading_background& background)
     {
         return;
     }
+    if (background_.text != background.text || background_.heading != background.heading)
+    {
+        line_cache_.clear();
+    }
     background_ = background;
     viewport()->update();
 }
@@ -85,6 +90,7 @@ void novel_view::update_column()
 
 void novel_view::clear_content()
 {
+    line_cache_.clear();
     layout_.clear();
     pending_scroll_up_ = 0;
     clear_selection();
@@ -126,6 +132,7 @@ void novel_view::relayout_and_redraw()
 {
     int offset = 0;
     const ChapterPosition anchor = reading_position(&offset);
+    line_cache_.clear();
     layout_.set_style(style_, column_width_);
     update_scrollbar(std::ceil(layout_.top_for_position(anchor, viewport()->height())) + offset);
     refresh_viewport();
@@ -254,6 +261,9 @@ void novel_view::paintEvent(QPaintEvent* event)
     const bool clip_to_text = damage.rectCount() > 1 && !selection_visible &&
                               std::none_of(search_keyword_.cbegin(), search_keyword_.cend(), [](QChar ch) { return ch.isSpace(); });
 
+    const auto scale = viewport()->devicePixelRatioF();
+    // 非整数缩放下，逐像素滚动会反复光栅化整屏大字。
+    const bool cache_lines = line_cache_.fits(viewport()->size(), scale) && QFontInfo(style_.font).pixelSize() * scale > 64;
     const auto& blocks = layout_.blocks();
     for (auto index = layout_.index_at(top); index < blocks.size(); ++index)
     {
@@ -315,7 +325,17 @@ void novel_view::paintEvent(QPaintEvent* event)
                 }
             }
 
-            para.text_layout->draw(&painter, draw_position, formatting, clip);
+            if (cache_lines && formatting.isEmpty())
+            {
+                for (int n = first_line.lineNumber(); n <= last_line.lineNumber(); ++n)
+                {
+                    line_cache_.draw(painter, block.chapter_index, para.source_offset, para.text_layout->lineAt(n), draw_position);
+                }
+            }
+            else
+            {
+                para.text_layout->draw(&painter, draw_position, formatting, clip);
+            }
         }
     }
 }

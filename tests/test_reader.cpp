@@ -3372,6 +3372,39 @@ class test_reader : public QObject
         }
     }
 
+    void changing_the_book_and_ink_repaints_the_same_lines()
+    {
+        novel_view view;
+        view.resize(760, 500);
+        reading_style style;
+        style.font.setPixelSize(51);
+        view.set_reading_style(style);
+        view.show();
+        const auto first = QStringLiteral("江水连天，远处灯火摇曳。").repeated(30);
+        const auto second = QStringLiteral("青山依旧，岸边细雨霏霏。").repeated(30);
+        view.append_chapter_content(0, first, false);
+        const auto original = view.viewport()->grab().toImage();
+        view.clear_content();
+        view.append_chapter_content(0, second, false);
+        const auto changed = view.viewport()->grab().toImage();
+        QVERIFY(original != changed);
+
+        auto paper = reading_backgrounds().first();
+        paper.text = Qt::blue;
+        view.set_background(paper);
+        const auto blue = view.viewport()->grab().toImage();
+        QVERIFY(blue != changed);
+        view.set_background(reading_backgrounds().first());
+        QCOMPARE(view.viewport()->grab().toImage(), changed);
+
+        style.font.setPixelSize(58);
+        view.set_reading_style(style);
+        QVERIFY(view.viewport()->grab().toImage() != changed);
+        style.font.setPixelSize(51);
+        view.set_reading_style(style);
+        QCOMPARE(view.viewport()->grab().toImage(), changed);
+    }
+
     void automatic_scrolling_with_dynamic_background_keeps_the_reading_position()
     {
         reader r;
