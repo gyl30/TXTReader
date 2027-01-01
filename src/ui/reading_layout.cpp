@@ -392,6 +392,7 @@ const block_layout& reading_layout::layout(const reading_block& block) const
             }
             line.setLineWidth(width_);
             line.setPosition(QPointF(0, result->height - y));
+            result->text_right = qMax(result->text_right, line.naturalTextRect().right());
             result->height += line.height() * style_.line_spacing;
         }
         layout->endLayout();

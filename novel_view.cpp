@@ -237,7 +237,12 @@ void novel_view::paintEvent(QPaintEvent* event)
     // 窗口边条会留下与视口等高的脏区。空白边距只需涂底色。
     const int margin = qMax(0, int(column_left_) / 2);
     const auto column = viewport()->rect().adjusted(margin, 0, -margin, 0);
-    const QRect visible_rect = event->region().intersected(column).boundingRect().adjusted(0, -2, 0, 2);
+    const QRegion damage = event->region().intersected(column);
+    if (damage.isEmpty())
+    {
+        return;
+    }
+    const QRect visible_rect = damage.boundingRect().adjusted(0, -2, 0, 2);
     const qreal scroll_y = scroll_top();
     const qreal top = scroll_y + visible_rect.top();
     const qreal bottom = scroll_y + visible_rect.bottom();
@@ -245,6 +250,7 @@ void novel_view::paintEvent(QPaintEvent* event)
     const text_position selection_start_pos = std::min(selection_start_, selection_end_);
     const text_position selection_end_pos = std::max(selection_start_, selection_end_);
     const bool selection_visible = has_selection();
+    const bool clip_to_text = damage.rectCount() > 1 && !selection_visible && search_keyword_.isEmpty();
 
     const auto& blocks = layout_.blocks();
     for (auto index = layout_.index_at(top); index < blocks.size(); ++index)
@@ -260,13 +266,26 @@ void novel_view::paintEvent(QPaintEvent* event)
             continue;
         }
         const auto& data = layout_.layout(block);
-        const auto first = data.at_y(top - block_y);
-        for (auto it = first; it != data.paragraphs.end() && block_y + it->y <= bottom; ++it)
+        QRect clip = visible_rect;
+        // 先裁掉文字右侧的空白，否则缩放边条会把新露出一行的重绘范围扩到整屏。
+        if (clip_to_text)
+        {
+            const int right = qCeil(column_left_ + data.text_right) + 2;
+            clip = damage.intersected(QRect(0, 0, right, viewport()->height())).boundingRect().adjusted(0, -2, 0, 2);
+        }
+        const qreal clip_top = scroll_y + clip.top();
+        const qreal clip_bottom = scroll_y + clip.bottom();
+        if (clip.isEmpty() || block_y + data.height < clip_top)
+        {
+            continue;
+        }
+        const auto first = data.at_y(clip_top - block_y);
+        for (auto it = first; it != data.paragraphs.end() && block_y + it->y <= clip_bottom; ++it)
         {
             const auto& para = *it;
             const qreal y = block_y + para.y;
-            const auto first_line = line_at_y(*para.text_layout, top - y);
-            const auto last_line = line_at_y(*para.text_layout, bottom - y);
+            const auto first_line = line_at_y(*para.text_layout, clip_top - y);
+            const auto last_line = line_at_y(*para.text_layout, clip_bottom - y);
             const text_range visible{first_line.textStart(), last_line.textStart() + last_line.textLength()};
             QPointF draw_position(column_left_, y - scroll_y);
             painter.setPen(para.is_heading ? background_.heading : background_.text);
@@ -294,7 +313,7 @@ void novel_view::paintEvent(QPaintEvent* event)
                 }
             }
 
-            para.text_layout->draw(&painter, draw_position, formatting, visible_rect);
+            para.text_layout->draw(&painter, draw_position, formatting, clip);
         }
     }
 }
@@ -504,8 +523,27 @@ void novel_view::scrollContentsBy(int dx, int dy)
         viewport()->scroll(dx, dy);
         return;
     }
-    viewport()->scroll(dx, dy, uncovered.boundingRect());
-    viewport()->update(QRegion(viewport()->rect()) - uncovered);
+    QRect moved = uncovered.boundingRect();
+    viewport()->scroll(dx, dy, moved);
+    const auto bounds = viewport()->rect();
+    if (moved == bounds)
+    {
+        return;
+    }
+    // 分数缩放时，滚动和重绘可能把交界处舍入到不同的物理像素。
+    const auto scale = viewport()->devicePixelRatioF();
+    if (scale != qRound(scale))
+    {
+        if (moved.left() > bounds.left())
+        {
+            moved.adjust(1, 0, 0, 0);
+        }
+        if (moved.right() < bounds.right())
+        {
+            moved.adjust(0, 0, -1, 0);
+        }
+    }
+    viewport()->update(QRegion(bounds) - moved);
 }
 
 bool novel_view::needs_next_chapter() const { return !layout_.blocks().isEmpty() && scroll_top() > layout_.height() - viewport()->height() * 1.5; }

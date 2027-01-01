@@ -29,6 +29,7 @@ struct block_layout
 {
     std::vector<paragraph_layout> paragraphs;
     qreal height = 0;
+    qreal text_right = 0;
 
     [[nodiscard]] std::vector<paragraph_layout>::const_iterator at_y(qreal y) const;
     [[nodiscard]] const paragraph_layout& at_offset(qsizetype offset) const;

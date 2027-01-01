@@ -3246,14 +3246,51 @@ class test_reader : public QObject
             return r.window->screen()->grabWindow(r.window->winId(), origin.x(), origin.y(), viewport->width(), viewport->height()).toImage();
         };
         auto* bar = r.view->verticalScrollBar();
-        for (int y : {500, 501, 502, 501, 510, 512, 510, 514, 510, 524, 607, 603, 577, 512, 0})
+        const auto check_scroll = [&](int y)
         {
             bar->setValue(y);
             QCoreApplication::sendPostedEvents(r.window, QEvent::UpdateRequest);
             const auto scrolled = image();
             QVERIFY(!scrolled.isNull());
             viewport->repaint();
-            QCOMPARE(image(), scrolled);
+            const auto repainted = image();
+            if (!r.window->isFullScreen() || repainted == scrolled)
+            {
+                QCOMPARE(repainted, scrolled);
+                return;
+            }
+            // 全屏时字形会跨过窗口上沿，Qt 裁剪后的抗锯齿可能相差一个色阶。
+            QCOMPARE(repainted.size(), scrolled.size());
+            for (int row = 0; row < scrolled.height(); ++row)
+            {
+                for (int x = 0; x < scrolled.width(); ++x)
+                {
+                    const auto a = scrolled.pixel(x, row);
+                    const auto b = repainted.pixel(x, row);
+                    QVERIFY(qAbs(qRed(a) - qRed(b)) <= 1 && qAbs(qGreen(a) - qGreen(b)) <= 1 && qAbs(qBlue(a) - qBlue(b)) <= 1);
+                }
+            }
+        };
+        for (int y : {500, 501, 502, 501, 510, 512, 510, 514, 510, 524, 607, 603, 577, 512, 0})
+        {
+            check_scroll(y);
+        }
+
+        // 换行位置和缩放边条的覆盖范围都会随窗口变化。
+        for (int width : {997, 1031, 1024})
+        {
+            r.window->resize(width, 768);
+            r.settle();
+            check_scroll(500);
+            check_scroll(504);
+            check_scroll(500);
+        }
+        for (const char* action : {"切换主题", "目录", "全屏", "全屏"})
+        {
+            r.click_action(action);
+            r.settle();
+            check_scroll(504);
+            check_scroll(500);
         }
     }
 
