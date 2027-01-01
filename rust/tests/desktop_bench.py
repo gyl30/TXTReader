@@ -109,8 +109,8 @@ def reader_window(server):
             continue
 
 
-def body(window):
-    image = window.get_image(390, 215, 480, 340, X.ZPixmap, 0xffffffff)
+def body(window, scale=1):
+    image = window.get_image(round(390 * scale), round(215 * scale), 480, 340, X.ZPixmap, 0xffffffff)
     return Image.frombytes("RGB", (480, 340), image.data, "raw", "BGRX").convert("L")
 
 
@@ -155,15 +155,16 @@ def press(server, name, modifier=None):
     return sent
 
 
-def highlight_top(window):
+def highlight_top(window, scale=1):
     # 两版默认纸色下的当前命中均为 #7A5230，采样范围避开侧栏和输入框。
-    shot = window.get_image(290, 110, 700, 560, X.ZPixmap, 0xffffffff)
+    x, y, width, height = (round(n * scale) for n in (290, 110, 700, 560))
+    shot = window.get_image(x, y, width, height, X.ZPixmap, 0xffffffff)
     color = bytes((48, 82, 122))
     if shot.data.count(color) > 125:
-        return 110 + shot.data.find(color) // (700 * 4)
+        return y + shot.data.find(color) // (width * 4)
 
 
-def search_once(server, proc, window, query, *, last=False, repeat=False):
+def search_once(server, proc, window, query, *, last=False, repeat=False, scale=1):
     for name in ("slash", "BackSpace"):
         sleep(0.04)
         press(server, name)
@@ -179,22 +180,22 @@ def search_once(server, proc, window, query, *, last=False, repeat=False):
         press(server, "v", "Control_L")
         desktop.pump(0.1)
     sleep(0.04)
-    wait_frame(proc, lambda: highlight_top(window) is None, 3, "上一次搜索高亮未消失")
+    wait_frame(proc, lambda: highlight_top(window, scale) is None, 3, "上一次搜索高亮未消失")
     sent = press(server, "Return")
-    first = wait_frame(proc, lambda: highlight_top(window), 5, f"未显示 {query} 的正文高亮")
+    first = wait_frame(proc, lambda: highlight_top(window, scale), 5, f"未显示 {query} 的正文高亮")
     if last or repeat:
         if repeat:
             sleep(0.5)
             press(server, "slash")
             sleep(0.1)
-            if highlight_top(window) != first:
+            if highlight_top(window, scale) != first:
                 raise RuntimeError("再次提交前首项高亮已变化")
             sent = press(server, "Return")
         else:
             press(server, "n", "Shift_L")
 
         def moved():
-            top = highlight_top(window)
+            top = highlight_top(window, scale)
             return top is not None and abs(top - first) >= 100
 
         message = "重复提交没有移至下一处" if repeat else "Shift+N 未从首个命中回绕到末项"
@@ -267,44 +268,64 @@ def round_trip(server, window, proc, unit):
     return dict(round_trip=unit, shifts_px=shifts, restored_steps=restored, scroll_samples_ms=delays)
 
 
-def auto_scroll(server, window, proc, seconds, ms_per_pixel):
+def auto_scroll(server, window, proc, seconds, ms_per_pixel, scale):
     step_seconds = ms_per_pixel / 1000
-    before = scroll_rows(window)
+    region = tuple(round(n * scale) for n in (355, 205, 288, 390))
+    before = scroll_rows(window, region)
     press(server, "F5")
-    wait_frame(proc, lambda: scroll_rows(window) != before, max(5, 3 * step_seconds), "F5 后正文未滚动")
+    wait_frame(proc, lambda: scroll_rows(window, region) != before, max(5, 3 * step_seconds), "F5 后正文未滚动")
     pids, cpu, rss = resources(proc)
-    frame = scroll_rows(window)
+    rss_samples = [round(rss / 2**20, 2)]
+    frame = scroll_rows(window, region)
+    # 分数缩放下，Qt 每滚动一个逻辑像素，字形边缘的抗锯齿可能不同。
+    stride = scale.as_integer_ratio()[1]
+    reference = frame
+    grouped = []
+    stable = 0
     intervals = []
     shifts = []
     start = last = now = monotonic()
     while now - start < seconds:
         sleep(0.003)
-        current = scroll_rows(window)
+        current = scroll_rows(window, region)
         now = monotonic()
+        if now - start >= 60 * len(rss_samples):
+            current_pids, _, current_rss = resources(proc)
+            if current_pids != pids:
+                raise RuntimeError("自动滚动期间进程发生变化")
+            rss_samples.append(round(current_rss / 2**20, 2))
         if current != frame:
             intervals.append((now - last) * 1000)
             shift = row_shift(frame, current)
             if shift is not None:
                 shifts.append(shift)
+                if shift > 0 and frame[shift:] == current[:-shift]:
+                    stable += 1
+            if stride > 1 and len(intervals) % stride == 0:
+                grouped.append(row_shift(reference, current))
+                reference = current
             frame, last = current, now
     elapsed = now - start
     after_pids, after_cpu, after_rss = resources(proc)
     press(server, "F5")
     sleep(0.25)
-    paused = scroll_rows(window)
+    paused = scroll_rows(window, region)
     sleep(max(0.4, 2 * step_seconds))
-    if scroll_rows(window) != paused:
+    if scroll_rows(window, region) != paused:
         raise RuntimeError("F5 暂停后正文仍在移动")
     if pids != after_pids or not intervals or now - last > max(1, 3 * step_seconds):
         raise RuntimeError("自动滚动中断或进程发生变化")
 
     intervals.sort()
     return dict(auto_seconds=round(elapsed, 3), frame_changes=len(intervals),
-                tracked_frames=len(shifts), scroll_px=sum(shifts) if shifts else None,
+                tracked_frames=len(shifts), stable_frames=stable,
+                scroll_px=sum(shifts) if shifts else None,
+                grouped_scroll_px=sum(grouped) if grouped and None not in grouped else None,
                 max_step_px=max(map(abs, shifts), default=None),
                 frame_ms={f"p{p}": round(intervals[math.ceil(len(intervals) * p / 100) - 1], 2)
                           for p in (50, 95, 99)},
                 auto_cpu_pct=round(100 * (after_cpu - cpu) / elapsed, 2),
+                auto_rss_mib=rss_samples,
                 auto_rss_delta_mib=round((after_rss - rss) / 2**20, 2))
 
 
@@ -323,7 +344,7 @@ def welcome(window, proc, start):
                 welcome_mib=round(rss / 2**20, 1), processes=len(pids))
 
 
-def drop_book(server, window, proc, source, book, previous=None, *, reload=False):
+def drop_book(server, window, proc, source, book, previous=None, *, reload=False, scale=1):
     title = server.intern_atom("_NET_WM_NAME")
     if reload:
         expected = proc.io_counters().read_chars + book.stat().st_size
@@ -338,7 +359,7 @@ def drop_book(server, window, proc, source, book, previous=None, *, reload=False
             prop = window.get_full_property(title, X.AnyPropertyType)
             ready = not reload or (proc.io_counters().read_chars >= expected and highlight_top(window) is None)
             if ready and prop and prop.value.decode() == book.stem:
-                image = body(window)
+                image = body(window, scale)
                 if readable(image) and (previous is None or body_changed(previous, image)):
                     return image
             # Some backends deliver the drop only on the next pointer motion.
@@ -378,7 +399,7 @@ def read_book(server, window, proc, book, args, home):
     source = desktop.file_source()
     try:
         desktop.pump(0.8)
-        open_ms, frame = drop_book(server, window, proc, source, book)
+        open_ms, frame = drop_book(server, window, proc, source, book, scale=args.scale)
         opened = monotonic()
         if args.switches:
             return dict(open_ms=open_ms, **switch_books(server, window, proc, source, book, frame, args.switches, home))
@@ -388,7 +409,7 @@ def read_book(server, window, proc, book, args, home):
     xtest.fake_input(server, X.MotionNotify, x=1220, y=870)
     server.sync()
     if args.reload or args.highlight:
-        search_once(server, proc, window, "的" if args.highlight else RELOAD_QUERY)
+        search_once(server, proc, window, "的" if args.highlight else RELOAD_QUERY, scale=args.scale)
         sleep(0.5)
     if args.reload:
         before = proc.memory_info().rss
@@ -410,8 +431,8 @@ def read_book(server, window, proc, book, args, home):
     if args.round_trip:
         return dict(open_ms=open_ms, **round_trip(server, window, proc, args.round_trip))
     if args.auto_scroll_seconds:
-        return dict(open_ms=open_ms, ms_per_pixel=args.ms_per_pixel,
-                    **auto_scroll(server, window, proc, args.auto_scroll_seconds, args.ms_per_pixel))
+        return dict(open_ms=open_ms, ms_per_pixel=args.ms_per_pixel, scale=args.scale,
+                    **auto_scroll(server, window, proc, args.auto_scroll_seconds, args.ms_per_pixel, args.scale))
     pids, post_open, _ = cpu_sample(proc, 1)
     sleep(max(0, opened + 6 - monotonic()))
     idle_pids, idle, rss = cpu_sample(proc, 2)
@@ -442,6 +463,7 @@ def sample(server, binary, book, args):
                    XMODIFIERS="@im=none")
         stdin = {"inherit": None, "null": subprocess.DEVNULL, "pipe": subprocess.PIPE}[args.stdin]
         if args.auto_scroll_seconds:
+            env.update(QT_SCALE_FACTOR=str(args.scale), SLINT_SCALE_FACTOR=str(args.scale))
             config = Path(env["XDG_CONFIG_HOME"])
             qt = config / "TXTReader/TXTReader.conf"
             rust = config / "txtreader-rust/history.json"
@@ -506,6 +528,8 @@ def main():
     parser.add_argument("--scroll-steps", type=int)
     parser.add_argument("--round-trip", choices=("line", "half"), help="用中文样书测量逐行或半页往返的位移与耗时")
     parser.add_argument("--auto-scroll-seconds", type=int, help="单独测量 F5 滚动期间的正文变化间隔和 CPU 占用")
+    parser.add_argument("--scale", type=float, choices=(1, 1.25, 1.5, 2), default=1,
+                        help="自动滚动时的界面缩放倍数，默认 1")
     parser.add_argument("--ms-per-pixel", type=int, help="自动滚动每逻辑像素的毫秒数，默认 60")
     parser.add_argument("--search", action="store_true", help="滚动后测量书尾词和常见词的首次高亮")
     profile = parser.add_mutually_exclusive_group()
@@ -547,8 +571,8 @@ def main():
             parser.error("自动滚动每像素时间应为不小于 3 的 32 位正整数")
         if args.auto_scroll_seconds * 1000 < 3 * args.ms_per_pixel:
             parser.error("测量时长至少要覆盖三次像素移动")
-    elif args.ms_per_pixel is not None:
-        parser.error("--ms-per-pixel 需要 --auto-scroll-seconds")
+    elif args.ms_per_pixel is not None or args.scale != 1:
+        parser.error("--ms-per-pixel 和 --scale 需要 --auto-scroll-seconds")
     if args.search_profile and (args.startup_only or args.open_only or args.crlf or args.search or args.scroll_steps is not None):
         parser.error("搜索基准使用独立样书和固定操作序列，只能单独测量")
     if args.startup_only and (args.open_only or args.crlf):
@@ -564,8 +588,9 @@ def main():
     if not os.getenv("TXTREADER_BENCH_DESKTOP"):
         env = dict(os.environ, TXTREADER_BENCH_DESKTOP="1", GDK_BACKEND="x11")
         env.pop("WAYLAND_DISPLAY", None)
+        screen = f"{round(1280 * args.scale)}x{round(900 * args.scale)}x24"
         command = [
-            "xvfb-run", "-a", "-s", "-screen 0 1280x900x24 -noreset",
+            "xvfb-run", "-a", "-s", f"-screen 0 {screen} -noreset",
             "dbus-run-session", "--config-file=" + str(Path(__file__).with_name("session.conf").resolve()),
             "--", sys.executable, *sys.argv,
         ]
