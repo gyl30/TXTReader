@@ -3340,12 +3340,15 @@ class test_reader : public QObject
             check_scroll(500);
         }
 
-        const auto dialogue = QStringLiteral("哈哈哈哈哈，他望着远处的灯火，低声说道。").repeated(800);
+        const auto dialogue = QStringLiteral("哈哈哈哈哈，他望着远处的灯火，低声说道。  天亮了。").repeated(800);
         r.open_and_wait(write_file("scroll-matches.txt", dialogue.toUtf8()));
-        for (const QString& keyword : {QStringLiteral("的"), QStringLiteral("说道"), QStringLiteral("哈哈")})
+        for (const QString& keyword : {QStringLiteral("的"), QStringLiteral("说道"), QStringLiteral("哈哈"), QStringLiteral("。  ")})
         {
             r.view->set_search_highlight(keyword, {0, dialogue.indexOf(keyword)});
             r.settle();
+            check_scroll(0);
+            check_scroll(2);
+            check_scroll(1);
             check_scroll(12000);
             check_scroll(12033);
             check_scroll(11996);

@@ -250,7 +250,9 @@ void novel_view::paintEvent(QPaintEvent* event)
     const text_position selection_start_pos = std::min(selection_start_, selection_end_);
     const text_position selection_end_pos = std::max(selection_start_, selection_end_);
     const bool selection_visible = has_selection();
-    const bool clip_to_text = damage.rectCount() > 1 && !selection_visible && search_keyword_.isEmpty();
+    // 选区和空白字符的高亮可能超出行末字形。
+    const bool clip_to_text = damage.rectCount() > 1 && !selection_visible &&
+                              std::none_of(search_keyword_.cbegin(), search_keyword_.cend(), [](QChar ch) { return ch.isSpace(); });
 
     const auto& blocks = layout_.blocks();
     for (auto index = layout_.index_at(top); index < blocks.size(); ++index)
