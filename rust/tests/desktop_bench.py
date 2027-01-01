@@ -17,7 +17,7 @@ from Xlib.ext import xtest
 import desktop
 
 
-MEMORY_QUERIES = {"sparse": "x", "dense": "a", "repeated": "aa"}
+SEARCH_QUERIES = {"sparse": "x", "dense": "a", "repeated": "aa"}
 
 
 def search_body(profile):
@@ -118,19 +118,34 @@ def press(server, name):
     return sent
 
 
-def search_once(server, proc, window, query):
-    def highlighted():
+def search_once(server, proc, window, query, *, last=False):
+    def highlight_top():
         # 两版默认纸色下的当前命中均为 #7A5230，采样范围避开侧栏和输入框。
         shot = window.get_image(290, 110, 700, 560, X.ZPixmap, 0xffffffff)
-        return shot.data.count(bytes((48, 82, 122))) > 125
+        color = bytes((48, 82, 122))
+        if shot.data.count(color) > 125:
+            return 110 + shot.data.find(color) // (700 * 4)
 
     for name in ("slash", "BackSpace", *query):
         sleep(0.04)
         press(server, name)
     sleep(0.04)
-    wait_frame(proc, lambda: not highlighted(), 3, "上一次搜索高亮未消失")
+    wait_frame(proc, lambda: highlight_top() is None, 3, "上一次搜索高亮未消失")
     sent = press(server, "Return")
-    wait_frame(proc, highlighted, 5, f"未显示 {query} 的正文高亮")
+    first = wait_frame(proc, highlight_top, 5, f"未显示 {query} 的正文高亮")
+    if last:
+        # 首批结果出现后立即向前回绕。两份样书的首尾高亮至少相隔 100 像素。
+        shift = server.keysym_to_keycode(XK.string_to_keysym("Shift_L"))
+        xtest.fake_input(server, X.KeyPress, shift)
+        press(server, "n")
+        xtest.fake_input(server, X.KeyRelease, shift)
+        server.flush()
+
+        def wrapped():
+            top = highlight_top()
+            return top is not None and abs(top - first) >= 100
+
+        wait_frame(proc, wrapped, 5, "Shift+N 未从首个命中回绕到末项")
     return round((monotonic() - sent) * 1000, 1)
 
 
@@ -260,7 +275,7 @@ def read_book(server, window, proc, book, args, home):
     window.set_input_focus(X.RevertToParent, X.CurrentTime)
     xtest.fake_input(server, X.MotionNotify, x=1220, y=870)
     server.sync()
-    if args.open_only or args.search_memory:
+    if args.open_only or args.search_profile:
         sleep(0.5)
         status = Path(f"/proc/{proc.pid}/status").read_text().splitlines()
         peak_kib = next(int(line.split()[1]) for line in status if line.startswith("VmHWM:"))
@@ -317,8 +332,12 @@ def sample(server, binary, book, args):
                 result = welcome(window, proc, start)
             else:
                 result = read_book(server, window, proc, book, args, Path(home))
+                if args.search_last:
+                    query = SEARCH_QUERIES[args.search_last]
+                    result.update(search_profile=args.search_last,
+                                  last_highlight_ms=search_once(server, proc, window, query, last=True))
                 if args.search_memory:
-                    query = MEMORY_QUERIES[args.search_memory]
+                    query = SEARCH_QUERIES[args.search_memory]
                     before = proc.memory_info().rss
                     first = search_once(server, proc, window, query)
                     sleep(1)
@@ -355,18 +374,22 @@ def main():
     parser.add_argument("--auto-scroll-seconds", type=int, help="单独测量 F5 滚动期间的正文变化间隔和 CPU 占用")
     parser.add_argument("--ms-per-pixel", type=int, help="自动滚动每逻辑像素的毫秒数，默认 60")
     parser.add_argument("--search", action="store_true", help="滚动后测量书尾词和常见词的首次高亮")
-    parser.add_argument("--search-memory", choices=MEMORY_QUERIES,
-                        help="在独立进程中测量首次高亮一秒后的常驻内存增量")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--search-memory", choices=SEARCH_QUERIES,
+                         help="在独立进程中测量首次高亮一秒后的常驻内存增量")
+    profile.add_argument("--search-last", choices=("dense", "repeated"),
+                         help="首项高亮后立即按 Shift+N，测量从提交搜索到末项高亮的时间")
     parser.add_argument("--switches", type=int, help="在同一进程交替打开两份不同正文，每次使用新路径")
     args = parser.parse_args()
+    args.search_profile = args.search_memory or args.search_last
     if args.switches is not None:
         if args.switches < 1:
             parser.error("--switches 必须为正数")
-        if (args.startup_only or args.open_only or args.crlf or args.search or args.search_memory
+        if (args.startup_only or args.open_only or args.crlf or args.search or args.search_profile
                 or args.scroll_steps is not None or args.auto_scroll_seconds is not None):
             parser.error("--switches 使用固定操作序列，只能单独测量")
     if args.auto_scroll_seconds is not None:
-        if args.startup_only or args.open_only or args.search or args.search_memory or args.scroll_steps is not None:
+        if args.startup_only or args.open_only or args.search or args.search_profile or args.scroll_steps is not None:
             parser.error("--auto-scroll-seconds 只能单独测量")
         if args.ms_per_pixel is None:
             args.ms_per_pixel = 60
@@ -376,8 +399,8 @@ def main():
             parser.error("测量时长至少要覆盖三次像素移动")
     elif args.ms_per_pixel is not None:
         parser.error("--ms-per-pixel 需要 --auto-scroll-seconds")
-    if args.search_memory and (args.startup_only or args.open_only or args.crlf or args.search or args.scroll_steps is not None):
-        parser.error("--search-memory 使用独立样书和固定操作序列，只能单独测量")
+    if args.search_profile and (args.startup_only or args.open_only or args.crlf or args.search or args.scroll_steps is not None):
+        parser.error("--search-memory 和 --search-last 使用独立样书和固定操作序列，只能单独测量")
     if args.startup_only and (args.open_only or args.crlf):
         parser.error("--startup-only 不能与 --open-only 或 --crlf 同时使用")
     if (args.startup_only or args.open_only) and (args.search or args.scroll_steps is not None):
@@ -409,7 +432,7 @@ def main():
     server = display.Display()
     with tempfile.TemporaryDirectory() as root:
         books = {0: None} if args.startup_only else {
-            size: novel(Path(root), size, args.search, args.crlf, args.search_memory) for size in args.sizes
+            size: novel(Path(root), size, args.search, args.crlf, args.search_profile) for size in args.sizes
         }
         for run in range(args.rounds):
             for size, book in books.items():
